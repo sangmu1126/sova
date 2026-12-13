@@ -262,3 +262,13 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 두 실행 모두 자체 PostgreSQL 파일과 전용 저장소 컨테이너·볼륨을 정리했다. 검증 범위는 로컬 대상 준비와 미확정 효과 복구까지다. 운영 원격 실행기 종료, 데이터 복사, 트래픽 전환은 별도 범위다.
 
 원문은 `local-dev-records/sova-witness-postgres-stage-dec14-x5lh8ag8/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `dc4e6846260f2b358cc025bf9e17de07679b1ff3230b3614165d0f05c2d91f18`, `8d14b1adbfbed6db3cb9bb0ea7c8e5a4b1c27a850a2f5996716f013e9ff271ba`다. 두 경로의 복구 증거 SHA-256은 `d2a8644bb41e4fbd0f8045c7ade0194c8de175da67ba9eed1328e13f7466f912`로 동일하다.
+
+### 12월 14일 대상 스키마와 쓰기 차단의 원자적 적용
+
+이전 코드는 스키마를 커밋한 뒤 별도 트랜잭션에서 쓰기 권한을 회수했다. 시험 전용 대상에서 쓰기 역할이 존재하지 않는 상태를 만들었을 때 PostgreSQL이 권한 회수를 거부했고 먼저 만든 주문 테이블은 남았다. 기준 시험은 24개 통과와 이 회귀 1개 실패로 끝났다.
+
+`4e74401`은 대상 스키마 생성과 테이블·시퀀스·DB 접속 권한 회수를 하나의 명시적 트랜잭션에서 처리한다. 자동 커밋을 쓰는 연결에서도 실패 뒤 주문 테이블이 남지 않았다. 정상 처리 뒤 응답 유실 경로는 여전히 조회 전용 복구로 확정했으며, 대상 준비 1회·확인 읽기 1회와 원본 경로 유지 조건을 통과했다. 직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다.
+
+원문은 `local-dev-records/sova-witness-atomic-dec14-RTTPLT/{baseline,verified,legacy}/authority`에 있다. 실패 기준, 수정 후 HTTPS, 수정 후 HTTP 실행 보고서의 SHA-256은 각각 `046badb654432fa6741c264e19e1f65ce0b06abb549ff5501c68350d9ab87668`, `d970a521d892c71123ad7b1339426bddda0aa6d05b510bcc54e194d0e1a696cd`, `09756b55d69e09beacc7ee412803943e38b01d0168da3b5ebafe7dac6870147f`다. 수정 후 두 경로의 복구 증거 SHA-256은 `d0fca7d1201cbe994d59fbc7c417e9ceefef48171c0310b2618d4c6c512efa9f`다.
+
+같은 커밋에서 실제 PostgreSQL 이전·복귀·논리 복제 시험 34개도 통과했다. 실행 원문은 위 경로의 `handoff` 디렉토리에 있다. 실행 보고서 SHA-256은 `c5f3a9051109c17d151449a9a2576a6a5160cafce8e5513dc2e663a5cf5c5e29`다. 전용 PostgreSQL 프로세스 종료와 시험 데이터 디렉토리 제거를 확인했다.
