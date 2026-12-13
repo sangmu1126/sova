@@ -178,21 +178,24 @@ class PostgresOfflineCopyAdapter:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             return self._table_digests(conn), self._sequence_states(conn)
 
-    def _no_access(self, which, *, connect_too):
-        statements = [sql.SQL("REVOKE {} ON ALL TABLES IN SCHEMA public FROM PUBLIC, {}").format(
-            sql.SQL(", ").join(sql.SQL(p) for p in _WRITE), self._writers()),
+    def _revoke_access_statements(self, which):
+        writers = self._writers()
+        return (
+            sql.SQL("REVOKE {} ON ALL TABLES IN SCHEMA public FROM PUBLIC, {}").format(
+                sql.SQL(", ").join(sql.SQL(privilege) for privilege in _WRITE), writers),
             # nextval() changes state too: a fenced writer must not draw numbers.
-            sql.SQL("REVOKE USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public "
-                    "FROM PUBLIC, {}").format(self._writers())]
-        if connect_too:
-            statements.append(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
-                sql.Identifier(self._db(which)), self._writers()))
-        self._execute(which, statements)
+            sql.SQL("REVOKE USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, {}").format(writers),
+            sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
+                sql.Identifier(self._db(which)), writers),
+        )
 
     # -- actions ---------------------------------------------------------------
     def _stage_target(self):
-        self._execute("target", [self.schema_sql])
-        self._no_access("target", connect_too=True)
+        # A failure while fencing must also undo DDL and any grants in it.
+        with self.connect(self.target_db) as conn, conn.transaction():
+            conn.execute(self.schema_sql)
+            for statement in self._revoke_access_statements("target"):
+                conn.execute(statement)
 
     def _check_stage_target(self):
         with self.connect(self.target_db) as conn:
@@ -219,7 +222,7 @@ class PostgresOfflineCopyAdapter:
         return not any(connect.values()), {"source_connectable": connect}
 
     def _fence_source_writes(self):
-        self._no_access("source", connect_too=True)
+        self._execute("source", self._revoke_access_statements("source"))
         with self.connect(self.source_db) as conn:
             conn.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "

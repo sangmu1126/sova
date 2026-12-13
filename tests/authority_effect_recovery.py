@@ -107,6 +107,17 @@ class LocalStageDatabases:
         return {"target_schema_committed": True, "target_writer_fenced": True,
                 "open_adapter_sessions": outstanding}
 
+    def assert_failed_fence_rolls_back(self, command, **config):
+        missing_role = self.role + "_missing"
+        adapter = PostgresOfflineCopyAdapter(
+            command.adapter_id, connect=partial(self.connect, autocommit=True),
+            **(config | {"app_role": missing_role, "schema_sql": SCHEMA + "GRANT INSERT ON orders TO PUBLIC;"}),
+        )
+        with pytest.raises(psycopg.errors.UndefinedObject, match=missing_role):
+            adapter.apply(command)
+        with self.connect(self.target, read_only=True) as conn:
+            assert conn.execute("SELECT to_regclass('public.orders')").fetchone() == (None,)
+
     def assert_writer_placement(self):
         with self.connect(self.source, user=self.role) as conn:
             assert conn.execute(PROBE_INSERT).rowcount == 1
@@ -123,6 +134,7 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, postgres
     route = Route(databases.source)
     config = dict(source_db=databases.source, target_db=databases.target, app_role=databases.role,
                   tables=TABLES, schema_sql=SCHEMA, route=route)
+    databases.assert_failed_fence_rolls_back(command, **config)
     adapter = CommittedStageWithoutReply(
         PostgresOfflineCopyAdapter(command.adapter_id, connect=partial(databases.connect, worker=True), **config),
         PostgresOfflineCopyAdapter(command.adapter_id, connect=partial(databases.connect, read_only=True), **config),
@@ -207,6 +219,7 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, postgres
     return {
         "effect_journal_statuses": statuses,
         "postgresql_stage_applies": adapter.completed_applies,
+        "failed_fence_rolled_back_schema": True,
         "response_fault": "executor_acknowledgement_lost_after_sql_commit",
         "independent_source_target_servers": databases.independent_servers,
         **observation,

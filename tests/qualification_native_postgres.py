@@ -716,6 +716,7 @@ def main(argv=None):
                     "resumed_effect": {
                         "effect_journal_statuses": ["prepared", "in_flight", "unknown", "confirmed_applied"],
                         "postgresql_stage_applies": 1,
+                        "failed_fence_rolled_back_schema": True,
                         "response_fault": "executor_acknowledgement_lost_after_sql_commit",
                         "independent_source_target_servers": True,
                         "target_schema_committed": True,
