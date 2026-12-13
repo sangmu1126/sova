@@ -668,6 +668,25 @@ def main(argv=None):
         if args.suite == "attachment-rotation":
             expected_tests = 5 if storage_ca is None else 4
             report["passed"] = report["passed"] and counts["tests"] == expected_tests and counts["skipped"] == 0
+        if args.suite == "authority":
+            receipts = {}
+            for phase, persisted in (("after-storage", 1), ("before-storage", 0)):
+                path = output / f"authority-connection-loss-{phase}.json"
+                expected = {
+                    "fault": "tls_socket_closed_before_final_http_response",
+                    "downstream_put_requests": 1,
+                    "sdk_error_type": "ConnectionClosedError",
+                    "sdk_attempts": 1,
+                    "store_http_status": 200 if persisted else None,
+                    "retained_versions": persisted,
+                    "postgres_decisions": persisted,
+                }
+                if path.is_file():
+                    raw = path.read_bytes()
+                    if json.dumps(json.loads(raw), sort_keys=True) == json.dumps(expected, sort_keys=True):
+                        receipts[phase] = sha256(raw).hexdigest()
+            report["authority_connection_loss_sha256"] = receipts
+            report["passed"] = report["passed"] and counts["skipped"] == 0 and len(receipts) == 2
         if args.suite == "platform-exit":
             evidence = output / "customer-operations-after-platform-exit.json"
             report["passed"] = report["passed"] and evidence.is_file()

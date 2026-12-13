@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import json
 import os
+from pathlib import Path
 from uuid import uuid4
 
 from authority_write_transport import interrupted_witness_put
@@ -195,7 +196,8 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
                 assert len(replies) == 1
                 status, version = replies[0]
                 assert status == 200 and version not in {None, "", "null"}
-                assert [row["VersionId"] for row in versions(store)] == [version]
+                retained = versions(store)
+                assert [row["VersionId"] for row in retained] == [version]
                 assert handoff["store"].current(handoff["app"], unit) == opened
                 assert witnessed.latest(handoff["app"], unit) == opened.document
             else:
@@ -203,12 +205,27 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
                     handoff["coordinator"].open(
                         handoff["revision"], handoff["plan"], actor_id="coordinator",
                     )
-                assert replies == [] and versions(store) == []
+                retained = versions(store)
+                assert replies == [] and retained == []
                 assert handoff["store"].current(handoff["app"], unit) is None
             assert requests == ["PUT"]
             assert sdk_errors == [(ConnectionClosedError, 1)]
             history = handoff["store"].history(handoff["app"], unit)
             assert [(rev, action) for rev, action, _, _ in history] == ([(1, "opened")] if forward else [])
+            if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+                phase = "after-storage" if forward else "before-storage"
+                receipt = {
+                    "fault": "tls_socket_closed_before_final_http_response",
+                    "downstream_put_requests": len(requests),
+                    "sdk_error_type": sdk_errors[0][0].__name__,
+                    "sdk_attempts": sdk_errors[0][1],
+                    "store_http_status": replies[0][0] if replies else None,
+                    "retained_versions": len(retained),
+                    "postgres_decisions": len(history),
+                }
+                with (Path(directory) / f"authority-connection-loss-{phase}.json").open("x") as output:
+                    json.dump(receipt, output, sort_keys=True)
+                    output.write("\n")
 
 
 def test_a_preexisting_locked_entry_without_append_metadata_is_read_and_extended(store):
