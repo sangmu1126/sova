@@ -252,3 +252,13 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 시험 관측자가 자식 프로세스 종료와 해당 파일을 확인한 뒤 조회 전용 복구권을 발급했다. 이 권한으로 쓰기 실행을 요청하면 거부됐으며, 읽기 한 번으로 원래 명령이 `confirmed_applied`에 도달했다. 다시 서명한 단계 근거를 반영한 뒤 의사결정 원장은 `TARGET_PREPARED`로 한 단계 전진했고 Object Lock과 PostgreSQL의 마지막 결정이 일치했다. 새 실행 세대에서 같은 의도의 명령은 기존 영수증을 반환했다. 최종 파일에 남은 변경은 여전히 1건이었다. 실제 앱 대상 변경과 고객 환경의 원격 요청 종료는 별도 인수 범위다.
 
 직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 원문은 `local-dev-records/sova-witness-resumed-effect-dec14-cplUFE/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `274bfb93292c3da043636609c579e21eba8ef78d1a3fba07e5a872741ced6cb6`, `a459a0399612b447aa1a260bda35f07e0b8967e1936f5b8c9737d0dcb6b03d47`다. 두 경로의 효과 적용·복구 증거 SHA-256은 `6791651b0495bd8a24904871bf0445483d3ae4eac42501c1b807e9b1f7918f5f`다.
+
+### 12월 14일 PostgreSQL 대상 준비 복구와 중복 차단
+
+`ed5b202`에서 서명 근거로 재개한 `stage_target`을 `PostgresOfflineCopyAdapter`로 실행했다. 원본·대상·제어 원장은 단일 Apple Silicon 호스트에 띄운 독립 PostgreSQL 세 프로세스다. 각 서버에서 클라이언트 인증서 없는 연결을 거부했다. 대상 주문 테이블이 없는 상태에서 스키마 생성과 쓰기 접근 차단을 커밋했다. 이어 시험 래퍼가 실행기에 반환되는 응답 유실을 주입했다. 앞 단계의 Object Lock 단절은 실제 TLS 소켓 종료이며, PostgreSQL 단계는 SQL 커밋 직후 실행기 경계의 오류 주입이다.
+
+미확정 상태에서는 재실행과 새 쓰기 실행권 발급이 거부됐다. 시험 실행자의 동기 호출이 끝났고 두 DB에서 해당 세션이 0개임을 독립 접속으로 대조한 뒤 조회 전용 복구권을 발급했다. 실제 어댑터의 확인 읽기 1회로 스키마 일치와 대상 쓰기 차단을 확인했다. 원본의 시험 쓰기는 성공 후 롤백됐고, 대상의 같은 역할 로그인은 거부됐다. 경로는 원본을 유지했다. 의사결정 원장은 `TARGET_PREPARED`로 한 단계 전진했다. 같은 의도의 후속 요청은 이전 영수증을 돌려줬으며 대상 준비 호출은 총 1회였다.
+
+직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 두 실행 모두 자체 PostgreSQL 파일과 전용 저장소 컨테이너·볼륨을 정리했다. 검증 범위는 로컬 대상 준비와 미확정 효과 복구까지다. 운영 원격 실행기 종료, 데이터 복사, 트래픽 전환은 별도 범위다.
+
+원문은 `local-dev-records/sova-witness-postgres-stage-dec14-x5lh8ag8/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `dc4e6846260f2b358cc025bf9e17de07679b1ff3230b3614165d0f05c2d91f18`, `8d14b1adbfbed6db3cb9bb0ea7c8e5a4b1c27a850a2f5996716f013e9ff271ba`다. 두 경로의 복구 증거 SHA-256은 `d2a8644bb41e4fbd0f8045c7ade0194c8de175da67ba9eed1328e13f7466f912`로 동일하다.
