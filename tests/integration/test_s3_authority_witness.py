@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from authority_restore_support import register_restore_observer
 from authority_write_transport import interrupted_witness_put
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from handoff_support import admitted_handoff
@@ -19,14 +20,19 @@ import psycopg
 from psycopg.types.json import Jsonb
 import pytest
 
+from sova.adapters.postgres_effects import PostgresEffectJournal
+from sova.adapters.postgres_execution import PostgresExecutionOwnership
+from sova.adapters.postgres_operations import PostgresOperationRepository
 from sova.adapters.s3_authority_witness import S3ObjectLockAuthorityWitness
-from sova.domain.contracts import ContractError, canonical_json
+from sova.domain.contracts import ContractError, EffectStatus, canonical_json
 from sova.domain.handoff_authority import (
     ROLLBACK_RECOVERY,
     AuthorityRollbackDetected,
     EffectOutcome,
     HandoffState,
 )
+from sova.domain.operations import OperationRequest
+from sova.ports.operations import LeaseLost
 from sova.service.config import LedgerConfig
 
 pytestmark = pytest.mark.s3
@@ -241,10 +247,23 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
     factory = configured_witness(postgres_database, bucket, endpoint, upstream_ca)
     handoff = admitted_handoff(postgres_database, now, witness_for=factory)
-    unit = json.loads(handoff["revision"].canonical)["unit"]["unit_digest"]
     app = handoff["app"]
+    revision, plan, coordinator = (handoff[key] for key in ("revision", "plan", "coordinator"))
+    unit = json.loads(revision.canonical)["unit"]["unit_digest"]
     direct = handoff["witness"]
     authority = handoff["store"]
+    lifecycle = handoff["lifecycle"]
+    approval_id = handoff["approval_id"]
+    approval = lifecycle.get_approval(app, approval_id)
+    operation = "witness-outage-recovery"
+    PostgresOperationRepository(lifecycle).submit(OperationRequest(
+        handoff["tenant"], app, operation, plan.plan_id, plan.fingerprint,
+        approval_id, approval.revision, "operator", "witness-outage-qualification",
+    ))
+    ownership = PostgresExecutionOwnership(lifecycle)
+    old_lease = ownership.acquire(app, operation, "old-worker", lease_seconds=180)
+    opened = coordinator.open(revision, plan, actor_id="coordinator")
+    old_command = coordinator.next_command(revision, plan, operation_id=operation, epoch=old_lease.epoch)
 
     with (
         closing(direct.client), closing(direct.write_client),
@@ -257,40 +276,86 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             authority.witness = fault
             try:
                 with pytest.raises(ContractError, match="append could not be confirmed") as unavailable:
-                    handoff["coordinator"].open(
-                        handoff["revision"], handoff["plan"], actor_id="coordinator",
+                    coordinator.apply_effect(
+                        revision, plan, operation_id=old_command.step_id,
+                        outcome=EffectOutcome.EFFECT_UNKNOWN, actor_id="coordinator",
                     )
                 assert isinstance(unavailable.value.__cause__, ConnectionClosedError)
                 assert requests == ["PUT"] and len(dropped_reads) >= 1
                 assert len(replies) == 1 and replies[0][0] == 200
                 before_recovery = authority.history(app, unit)
-                assert before_recovery == ()
+                assert [(rev, action) for rev, action, _, _ in before_recovery] == [(opened.revision, "opened")]
             finally:
                 authority.witness = direct
 
         retained = versions(store)
-        assert [row["VersionId"] for row in retained] == [replies[0][1]]
+        assert len(retained) == 2
+        assert replies[0][1] in {row["VersionId"] for row in retained}
         with pytest.raises(AuthorityRollbackDetected):
             authority.current(app, unit)
         previous = direct.latest(app, unit)
         assert previous is not None
-        recovered = authority.recover(app, unit, handoff["revision"], actor_id="recovery")
+        recovered = authority.recover(app, unit, revision, actor_id="recovery")
         assert recovered.state == HandoffState.SAFE_HOLD and recovered.reason == ROLLBACK_RECOVERY
         assert recovered.epoch == previous["epoch"] + 1 and recovered.revision == previous["revision"] + 1
         assert authority.current(app, unit) == recovered
+        with pytest.raises(LeaseLost):
+            ownership.renew(old_lease)
+        with pytest.raises(ContractError, match="does not allow a new command"):
+            coordinator.next_command(revision, plan, operation_id=operation, epoch=old_lease.epoch)
+        outcome = EffectOutcome.EFFECT_NOT_APPLIED
+        with pytest.raises(ContractError, match="Fresh signed rollback settlement"):
+            coordinator.reconcile(revision, plan, outcome=outcome, actor_id="coordinator")
+
+        attest = register_restore_observer(coordinator, handoff["connect"], recovered, plan)
+        attest(EffectOutcome.EFFECT_CONFIRMED)
+        with pytest.raises(ContractError, match="Fresh signed rollback settlement"):
+            coordinator.reconcile(revision, plan, outcome=outcome, actor_id="coordinator")
+        attest(outcome, observed_at=authority.rollback_hold_started(recovered) - timedelta(seconds=1))
+        with pytest.raises(ContractError, match="Fresh signed rollback settlement"):
+            coordinator.reconcile(revision, plan, outcome=outcome, actor_id="coordinator")
+        assert authority.current(app, unit) == recovered
+        attest(outcome)
+        resumed = coordinator.reconcile(revision, plan, outcome=outcome, actor_id="coordinator")
+        assert resumed.state == opened.state and resumed.next_operation == opened.next_operation
+        assert resumed.epoch == recovered.epoch
+        assert authority.current(app, unit) == resumed and direct.latest(app, unit) == resumed.document
+        handoff["complete_feeds"]()
+
+        with pytest.raises(LeaseLost):
+            PostgresEffectJournal(ownership, old_lease).reserve(old_command)
+        new_lease = ownership.acquire(app, operation, "replacement-worker")
+        assert new_lease.epoch > old_lease.epoch and new_lease.token != old_lease.token
+        new_journal = PostgresEffectJournal(ownership, new_lease)
+        with pytest.raises(ContractError, match="epoch cannot mutate"):
+            new_journal.reserve(old_command)
+        with lifecycle.transaction() as conn:
+            assert ownership.pending(conn, app) == ()
+        replacement = coordinator.next_command(revision, plan, operation_id=operation, epoch=new_lease.epoch)
+        assert replacement.step_id == old_command.step_id and replacement.fencing_epoch == new_lease.epoch
+        coordinator.require_current_dispatch(revision, plan, replacement)
+        assert new_journal.reserve(replacement).status == EffectStatus.PREPARED
         assert [(rev, action) for rev, action, _, _ in authority.history(app, unit)] == [
-            (recovered.revision, "recovery_incarnation"),
+            (opened.revision, "opened"), (recovered.revision, "recovery_incarnation"),
+            (resumed.revision, "reconciled"),
         ]
-        assert len(versions(store)) == 2
+        assert len(versions(store)) == 4
         write_connection_receipt("readback-outage", {
             "fault": "tls_socket_closed_during_write_and_confirmation",
             "downstream_put_requests": len(requests),
             "confirmation_connections_closed": len(dropped_reads),
             "store_http_status": replies[0][0],
             "retained_versions_before_recovery": len(retained),
-            "postgres_decisions_before_recovery": len(before_recovery),
+            "postgres_transitions_before_recovery": len(before_recovery) - 1,
             "recovered_state": str(recovered.state),
             "recovery_epoch_delta": recovered.epoch - previous["epoch"],
+            "missing_proof_denied": True,
+            "different_outcome_proof_denied": True,
+            "proof_before_hold_denied": True,
+            "fresh_signed_proof_resumed_same_step": True,
+            "old_lease_denied": True,
+            "old_command_under_replacement_lease_denied": True,
+            "replacement_command_prepared": True,
         })
 
 

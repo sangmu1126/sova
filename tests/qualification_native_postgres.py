@@ -451,7 +451,8 @@ def main(argv=None):
     sources.extend(repo / test for test in tests)
     if args.suite == "authority":
         sources.extend(repo / "tests" / name for name in (
-            "authority_write_transport.py", "handoff_support.py", "postgres_fixtures.py", "s3_fixtures.py",
+            "authority_restore_support.py", "authority_write_transport.py", "handoff_support.py",
+            "postgres_fixtures.py", "s3_fixtures.py",
         ))
     if args.suite == "core":
         sources.extend(repo / "tests" / path for path in (
@@ -694,10 +695,17 @@ def main(argv=None):
                     "fault": "tls_socket_closed_during_write_and_confirmation",
                     "downstream_put_requests": 1,
                     "store_http_status": 200,
-                    "retained_versions_before_recovery": 1,
-                    "postgres_decisions_before_recovery": 0,
+                    "retained_versions_before_recovery": 2,
+                    "postgres_transitions_before_recovery": 0,
                     "recovered_state": "SAFE_HOLD",
                     "recovery_epoch_delta": 1,
+                    "missing_proof_denied": True,
+                    "different_outcome_proof_denied": True,
+                    "proof_before_hold_denied": True,
+                    "fresh_signed_proof_resumed_same_step": True,
+                    "old_lease_denied": True,
+                    "old_command_under_replacement_lease_denied": True,
+                    "replacement_command_prepared": True,
                 }
                 if (type(closed) is int and 1 <= closed <= 4
                         and json.dumps(outage, sort_keys=True) == json.dumps(expected, sort_keys=True)):

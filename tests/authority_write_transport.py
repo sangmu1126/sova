@@ -66,10 +66,17 @@ def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca
             requested = urlsplit(self.path)
             query = parse_qs(requested.query, keep_blank_values=True, max_num_fields=4)
             encoding = query.pop("encoding-type", [])
+            bucket_query = (
+                requested.path in {f"/{bucket}", f"/{bucket}/"}
+                and set(query) in ({"object-lock"}, {"versioning"}, {"versions", "prefix"})
+            )
+            version_query = (
+                requested.path.startswith(f"/{bucket}/authority-witness/")
+                and set(query) == {"versionId"}
+            )
             if (not drop_confirmation or requested.scheme or requested.netloc or requested.fragment
-                    or requested.path not in {f"/{bucket}", f"/{bucket}/"}
                     or encoding not in ([], ["url"])
-                    or set(query) not in ({"object-lock"}, {"versioning"}, {"versions", "prefix"})):
+                    or not (bucket_query or version_query)):
                 self.send_error(400)
                 return
             if replies and "versions" in query:
