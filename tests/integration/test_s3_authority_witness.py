@@ -5,11 +5,13 @@ delete, shorten, hide and rewrite witnessed entries for real. Every entry is
 locked for an hour in a disposable container; nothing outside it is touched.
 """
 
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import json
 import os
 from uuid import uuid4
 
+from authority_write_transport import interrupted_witness_put
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from handoff_support import admitted_handoff
 import psycopg
@@ -109,24 +111,29 @@ def test_a_concurrent_append_is_refused_not_overwritten(store):
     assert witness(store).latest(APP, UNIT) == {"revision": 2, "by": "second"}
 
 
+def configured_witness(postgres_database, bucket, endpoint, ca_file=None):
+    access, secret = os.environ["SOVA_TEST_S3_ROOT"].split(":", 1)
+    settings = {"endpoint": endpoint, "addressing_style": "path", "retention_seconds": 3600,
+                "access_key_id": access, "secret_access_key": secret}
+    if ca_file is not None:
+        settings["ca_file"] = str(ca_file)
+    return LedgerConfig(
+        database_url=postgres_database[0], registry_verifier_version="fixture-registry",
+        evidence_verifier="fixture-verifier", evidence_issuer="fixture-issuer",
+        witness=f"s3://{bucket}", witness_s3=settings,
+    ).witness_for()
+
+
 @pytest.mark.postgres
 def test_a_lost_witness_put_reply_commits_matching_authority_once(
     postgres_database, now, store, monkeypatch,
 ):
     client, bucket = store
     endpoint = client.meta.endpoint_url
-    access, secret = os.environ["SOVA_TEST_S3_ROOT"].split(":", 1)
-    settings = {"endpoint": endpoint, "addressing_style": "path", "retention_seconds": 3600,
-                "access_key_id": access, "secret_access_key": secret}
-    if endpoint.startswith("https://"):
-        settings["ca_file"] = os.environ["SOVA_TEST_S3_CA_FILE"]
+    ca_file = os.environ["SOVA_TEST_S3_CA_FILE"] if endpoint.startswith("https://") else None
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
-    config = LedgerConfig(
-        database_url=postgres_database[0], registry_verifier_version="fixture-registry",
-        evidence_verifier="fixture-verifier", evidence_issuer="fixture-issuer",
-        witness=f"s3://{bucket}", witness_s3=settings,
-    )
-    handoff = admitted_handoff(postgres_database, now, witness_for=config.witness_for())
+    factory = configured_witness(postgres_database, bucket, endpoint, ca_file)
+    handoff = admitted_handoff(postgres_database, now, witness_for=factory)
     writer = handoff["witness"].write_client
     writes = []
     requests = []
@@ -150,6 +157,58 @@ def test_a_lost_witness_put_reply_commits_matching_authority_once(
     assert handoff["witness"].latest(handoff["app"], opened.unit_digest) == opened.document
     history = handoff["store"].history(handoff["app"], opened.unit_digest)
     assert [(revision, action) for revision, action, _, _ in history] == [(1, "opened")]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("forward", [True, False], ids=["after-storage", "before-storage"])
+def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
+    postgres_database, now, store, monkeypatch, tmp_path, forward,
+):
+    client, bucket = store
+    endpoint = client.meta.endpoint_url
+    upstream_ca = os.environ["SOVA_TEST_S3_CA_FILE"] if endpoint.startswith("https://") else None
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
+    factory = configured_witness(postgres_database, bucket, endpoint, upstream_ca)
+    handoff = admitted_handoff(postgres_database, now, witness_for=factory)
+    unit = json.loads(handoff["revision"].canonical)["unit"]["unit_digest"]
+    witnessed = handoff["witness"]
+    original_writer = witnessed.write_client
+    sdk_errors = []
+
+    def observe(caught_exception, attempts, **_):
+        sdk_errors.append((type(caught_exception), attempts))
+
+    with (
+        closing(witnessed.client),
+        closing(original_writer),
+        interrupted_witness_put(endpoint, bucket, tmp_path, forward=forward, upstream_ca=upstream_ca)
+        as (fault_endpoint, fault_ca, requests, replies),
+    ):
+        fault_client = configured_witness(postgres_database, bucket, fault_endpoint, fault_ca)(handoff["tenant"])
+        with closing(fault_client.client), closing(fault_client.write_client) as writer:
+            writer.meta.events.register("needs-retry.s3.PutObject", observe)
+            witnessed.write_client = writer
+            if forward:
+                opened = handoff["coordinator"].open(
+                    handoff["revision"], handoff["plan"], actor_id="coordinator",
+                )
+                assert len(replies) == 1
+                status, version = replies[0]
+                assert status == 200 and version not in {None, "", "null"}
+                assert [row["VersionId"] for row in versions(store)] == [version]
+                assert handoff["store"].current(handoff["app"], unit) == opened
+                assert witnessed.latest(handoff["app"], unit) == opened.document
+            else:
+                with pytest.raises(ContractError, match="append could not be confirmed"):
+                    handoff["coordinator"].open(
+                        handoff["revision"], handoff["plan"], actor_id="coordinator",
+                    )
+                assert replies == [] and versions(store) == []
+                assert handoff["store"].current(handoff["app"], unit) is None
+            assert requests == ["PUT"]
+            assert sdk_errors == [(ConnectionClosedError, 1)]
+            history = handoff["store"].history(handoff["app"], unit)
+            assert [(rev, action) for rev, action, _, _ in history] == ([(1, "opened")] if forward else [])
 
 
 def test_a_preexisting_locked_entry_without_append_metadata_is_read_and_extended(store):

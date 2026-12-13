@@ -451,7 +451,7 @@ def main(argv=None):
     sources.extend(repo / test for test in tests)
     if args.suite == "authority":
         sources.extend(repo / "tests" / name for name in (
-            "handoff_support.py", "postgres_fixtures.py", "s3_fixtures.py",
+            "authority_write_transport.py", "handoff_support.py", "postgres_fixtures.py", "s3_fixtures.py",
         ))
     if args.suite == "core":
         sources.extend(repo / "tests" / path for path in (
