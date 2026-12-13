@@ -451,7 +451,7 @@ def main(argv=None):
     sources.extend(repo / test for test in tests)
     if args.suite == "authority":
         sources.extend(repo / "tests" / name for name in (
-            "authority_restore_support.py", "authority_write_transport.py", "handoff_support.py",
+            "authority_effect_recovery.py", "authority_restore_support.py", "authority_write_transport.py", "handoff_support.py",
             "postgres_fixtures.py", "s3_fixtures.py",
         ))
     if args.suite == "core":
@@ -707,6 +707,17 @@ def main(argv=None):
                     "old_lease_denied": True,
                     "old_command_under_replacement_lease_denied": True,
                     "replacement_command_prepared": True,
+                    "resumed_effect": {
+                        "effect_journal_statuses": ["prepared", "in_flight", "unknown", "confirmed_applied"],
+                        "subprocess_exit": 44,
+                        "applied_artifacts": 1,
+                        "readbacks": 1,
+                        "authority_state": "TARGET_PREPARED",
+                        "authority_step_delta": 1,
+                        "replay_blocked_during_uncertainty": True,
+                        "recovery_lease_mutation_denied": True,
+                        "historical_receipt_reused": True,
+                    },
                 }
                 if (type(closed) is int and 1 <= closed <= 4
                         and json.dumps(outage, sort_keys=True) == json.dumps(expected, sort_keys=True)):

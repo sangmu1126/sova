@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from authority_effect_recovery import qualify_resumed_effect
 from authority_restore_support import register_restore_observer
 from authority_write_transport import interrupted_witness_put
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
@@ -342,6 +343,10 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             (resumed.revision, "reconciled"),
         ]
         assert len(versions(store)) == 4
+        effect_receipt = qualify_resumed_effect(
+            handoff, ownership, new_lease, replacement, resumed, tmp_path / "staged-artifact",
+        )
+        assert len(versions(store)) == 6
         write_connection_receipt("readback-outage", {
             "fault": "tls_socket_closed_during_write_and_confirmation",
             "downstream_put_requests": len(requests),
@@ -359,6 +364,7 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             "old_lease_denied": True,
             "old_command_under_replacement_lease_denied": True,
             "replacement_command_prepared": True,
+            "resumed_effect": effect_receipt,
         })
 
 
