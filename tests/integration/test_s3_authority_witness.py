@@ -183,7 +183,7 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
         closing(witnessed.client),
         closing(original_writer),
         interrupted_witness_put(endpoint, bucket, tmp_path, forward=forward, upstream_ca=upstream_ca)
-        as (fault_endpoint, fault_ca, requests, replies),
+        as (fault_endpoint, fault_ca, requests, replies, dropped_reads),
     ):
         fault_client = configured_witness(postgres_database, bucket, fault_endpoint, fault_ca)(handoff["tenant"])
         with closing(fault_client.client), closing(fault_client.write_client) as writer:
@@ -209,6 +209,7 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
                 assert replies == [] and retained == []
                 assert handoff["store"].current(handoff["app"], unit) is None
             assert requests == ["PUT"]
+            assert dropped_reads == []
             assert sdk_errors == [(ConnectionClosedError, 1)]
             history = handoff["store"].history(handoff["app"], unit)
             assert [(rev, action) for rev, action, _, _ in history] == ([(1, "opened")] if forward else [])
@@ -226,6 +227,58 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
                 with (Path(directory) / f"authority-connection-loss-{phase}.json").open("x") as output:
                     json.dump(receipt, output, sort_keys=True)
                     output.write("\n")
+
+
+@pytest.mark.postgres
+def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
+    postgres_database, now, store, monkeypatch, tmp_path,
+):
+    client, bucket = store
+    endpoint = client.meta.endpoint_url
+    upstream_ca = os.environ["SOVA_TEST_S3_CA_FILE"] if endpoint.startswith("https://") else None
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
+    factory = configured_witness(postgres_database, bucket, endpoint, upstream_ca)
+    handoff = admitted_handoff(postgres_database, now, witness_for=factory)
+    unit = json.loads(handoff["revision"].canonical)["unit"]["unit_digest"]
+    app = handoff["app"]
+    direct = handoff["witness"]
+    authority = handoff["store"]
+
+    with (
+        closing(direct.client), closing(direct.write_client),
+        interrupted_witness_put(endpoint, bucket, tmp_path, forward=True, upstream_ca=upstream_ca,
+                                drop_confirmation=True)
+        as (fault_endpoint, fault_ca, requests, replies, dropped_reads),
+    ):
+        fault = configured_witness(postgres_database, bucket, fault_endpoint, fault_ca)(handoff["tenant"])
+        with closing(fault.client), closing(fault.write_client):
+            authority.witness = fault
+            try:
+                with pytest.raises(ContractError, match="append could not be confirmed") as unavailable:
+                    handoff["coordinator"].open(
+                        handoff["revision"], handoff["plan"], actor_id="coordinator",
+                    )
+                assert isinstance(unavailable.value.__cause__, ConnectionClosedError)
+                assert requests == ["PUT"] and len(dropped_reads) >= 1
+                assert len(replies) == 1 and replies[0][0] == 200
+                assert authority.history(app, unit) == ()
+            finally:
+                authority.witness = direct
+
+        retained = versions(store)
+        assert [row["VersionId"] for row in retained] == [replies[0][1]]
+        with pytest.raises(AuthorityRollbackDetected):
+            authority.current(app, unit)
+        previous = direct.latest(app, unit)
+        assert previous is not None
+        recovered = authority.recover(app, unit, handoff["revision"], actor_id="recovery")
+        assert recovered.state == HandoffState.SAFE_HOLD and recovered.reason == ROLLBACK_RECOVERY
+        assert recovered.epoch == previous["epoch"] + 1 and recovered.revision == previous["revision"] + 1
+        assert authority.current(app, unit) == recovered
+        assert [(rev, action) for rev, action, _, _ in authority.history(app, unit)] == [
+            (recovered.revision, "recovery_incarnation"),
+        ]
+        assert len(versions(store)) == 2
 
 
 def test_a_preexisting_locked_entry_without_append_metadata_is_read_and_extended(store):

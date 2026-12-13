@@ -29,7 +29,7 @@ import hashlib
 import json
 from uuid import uuid4
 
-from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 
@@ -195,7 +195,10 @@ class S3ObjectLockAuthorityWitness:
     def _reconcile_append(self, key):
         # Only the exact, unique retained version can settle an uncertain PUT.
         # Another writer may have appended identical bytes with a different ID.
-        versions = self._versions(key)
+        try:
+            versions = self._versions(key)
+        except (BotoCoreError, ClientError) as error:
+            raise ContractError("Authority witness append could not be confirmed") from error
         if set(versions) != {key}:
             raise ContractError("Authority witness append could not be confirmed")
         return versions[key]

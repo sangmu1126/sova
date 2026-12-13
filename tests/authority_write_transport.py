@@ -6,13 +6,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import socket
 import ssl
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from qualification_postgres import certificates
 
 
 @contextmanager
-def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca=None):
+def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca=None, drop_confirmation=False):
     gateway = urlsplit(endpoint)
     if (gateway.scheme not in {"http", "https"}
             or gateway.hostname not in {"127.0.0.1", "::1", "localhost"}
@@ -21,7 +21,7 @@ def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca
     certificates(directory)
     server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_tls.load_cert_chain(directory / "server/server.pem", directory / "server/server-key.pem")
-    requests, replies = [], []
+    requests, replies, dropped_reads = [], [], []
 
     class DropReply(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -29,6 +29,15 @@ def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca
 
         def log_message(self, *_):
             pass
+
+        def drop_connection(self):
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+        def headers_for_upstream(self):
+            # Preserve the Host that the SDK used to sign the request.
+            return {key: value for key, value in self.headers.items()
+                    if key.lower() not in {"connection", "expect"}}
 
         def do_PUT(self):
             requested = urlsplit(self.path)
@@ -46,17 +55,41 @@ def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca
                 return
             requests.append(self.command)
             if forward:
-                headers = {key: value for key, value in self.headers.items()
-                           if key.lower() not in {"connection", "expect"}}
-                # Preserve the signed Host and request path. The upstream CA
-                # is the same explicitly registered CA as the direct reader's.
                 with closing(connect_upstream()) as upstream:
-                    upstream.request("PUT", self.path, body=body, headers=headers)
+                    upstream.request("PUT", self.path, body=body, headers=self.headers_for_upstream())
                     with upstream.getresponse() as response:
                         response.read(1024)
                         replies.append((response.status, response.getheader("x-amz-version-id")))
-            self.close_connection = True
-            self.connection.shutdown(socket.SHUT_RDWR)
+            self.drop_connection()
+
+        def do_GET(self):
+            requested = urlsplit(self.path)
+            query = parse_qs(requested.query, keep_blank_values=True, max_num_fields=4)
+            if (not drop_confirmation or requested.scheme or requested.netloc or requested.fragment
+                    or requested.path != f"/{bucket}"
+                    or set(query) not in ({"object-lock"}, {"versioning"}, {"versions", "prefix"})):
+                self.send_error(400)
+                return
+            if replies and "versions" in query:
+                dropped_reads.append(self.command)
+                self.drop_connection()
+                return
+            with closing(connect_upstream()) as upstream:
+                upstream.request("GET", self.path, headers=self.headers_for_upstream())
+                with upstream.getresponse() as response:
+                    body = response.read(262145)
+                    if len(body) > 262144:
+                        self.send_error(502)
+                        return
+                    self.send_response_only(response.status)
+                    for key, value in response.getheaders():
+                        if key.lower() not in {"connection", "transfer-encoding", "content-length"}:
+                            self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
 
     def connect_upstream():
         if gateway.scheme == "https":
@@ -71,7 +104,7 @@ def interrupted_witness_put(endpoint, bucket, directory, *, forward, upstream_ca
         serving = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         serving.start()
         try:
-            yield f"https://127.0.0.1:{server.server_port}", directory / "ca.pem", requests, replies
+            yield f"https://127.0.0.1:{server.server_port}", directory / "ca.pem", requests, replies, dropped_reads
         finally:
             server.shutdown()
             serving.join(timeout=6)
