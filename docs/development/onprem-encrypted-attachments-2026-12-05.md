@@ -222,3 +222,17 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 `44377d8`에서 개인 Mac에 띄운 실제 Versity와 TLS PostgreSQL로 시험했다. 프로덕션 설정 경로에서 생성한 SDK 클라이언트를 사용했고, 실제 Versity가 PUT을 완료한 뒤 SDK 호출 경계에서 응답 유실을 주입했다. HTTP 전송 이벤트 1회, 잠긴 객체 버전 1개, 동일한 PostgreSQL 결정 이벤트 1건을 확인했다. 별도 시험에서는 객체 버전이 없는 상태와 다른 시도가 동일 본문을 먼저 보존한 상태를 모두 차단했다. 이전 형식의 잠긴 기록을 조회하고 다음 버전을 붙이는 시험도 통과했다.
 
 같은 소스에서 원장 21개, 첨부 자격 교체 4개, 독립 TLS PostgreSQL 간 첨부 이전·복귀 3개가 통과했다. 전후 CA 지문과 소스, DB 시계, DB 파일·전용 저장소 정리를 확인했다. 원문은 `local-dev-records/sova-authority-trust-roundtrip-dec13-JjWxzV/native`에 있다. 원장·자격 교체·이전 복귀 보고서의 SHA-256은 각각 `a065f46a3621136084e1cd581f5115920f09f0f757abf2aaee63ce713414c91d`, `b73c6be3b1aabfae5335a70d7a492c988934cfe1732ff621d4c74474dc39d25c`, `719ec1ee2e1660d2dde4ac3b83a1447fc7e3a2534e2c345936d4e9e6ddbf5205`다. 운영 네트워크 중단과 고객 소유 저장소는 별도 인수 대상이다. [S3 조건부 쓰기와 버전](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
+
+### 12월 13일 원장 TLS 연결 단절과 복구 보류
+
+`899ac7a`로 실제 Versity와 TLS PostgreSQL을 연결했다. 전용 시험 중계가 최종 HTTP 응답 전에 실제 TLS 소켓을 닫았다. 저장 요청은 서명된 원본 그대로 등록된 시험 버킷에만 전달했다. SDK 예외는 중계 소켓에서 발생했고, 처리는 프로덕션 설정 경로에서 만든 클라이언트로 실행했다.
+
+| 단절 시점 | 준비한 단절 | 잠긴 객체 버전 | PostgreSQL 결과 |
+| --- | --- | ---: | --- |
+| 저장 전 | 중계가 본문을 받은 뒤 저장소로 전달하기 전에 TLS 종료 | 0 | 결정 0건 |
+| 저장 후 | Versity의 HTTP 200·버전을 확인하고, 클라이언트 응답 전에 TLS 종료 | 1 | 확인 읽기 뒤 결정 1건 |
+| 저장 후, 확인 조회도 단절 | 쓰기 응답과 확인 GET 연결 4회를 종료 | 1 | 자동 확정 0건. 연결 복구 후 원장 불일치를 감지하고 명시적 복구로 실행 세대를 1 높여 `SAFE_HOLD`에 진입 |
+
+세 경우 모두 쓰기 요청 1회를 확인했다. 실제 원장 기록 뒤 별도로 보존된 버전을 읽는 중 오류가 발생한 경우에도 미확정으로 처리했다. 초기 중계는 SDK가 버전 목록에 덧붙이는 인코딩 항목을 허용하지 않아 확인 조회 단절 경로까지 도달하지 못했다. 이 시험기 제약을 수정한 뒤 두 저장소 경로에서 원장 시험 각각 25개가 통과했다. 두 경로 모두 앱에서 시험 중계까지는 TLS를 사용했다. 중계 뒤 Versity는 직접 HTTPS와 기존 전용 로컬 HTTP 설정으로 각각 실행했다.
+
+직접 HTTPS 원문은 `local-dev-records/sova-witness-wire-final-dec13-EHfF80/native/authority`, 기존 HTTP는 `local-dev-records/sova-witness-wire-http-origin-dec13-MLluNT/native/authority`에 있다. 실행 보고서 SHA-256은 각각 `5d6614486f574442346945d0de59765d865272582d83cb18c1890b084b4b5873`, `7db676feda6248ab471164e83849903b59b5da34fe97b8a845762f33f47d09e1`이다. 감독기가 세 증거 파일의 판정과 지문을 대조했다. 실제 운영망과 고객 저장소는 별도 인수 대상이다.
