@@ -14,6 +14,8 @@ S3 witness 기록을 추가할 때 버킷의 Object Lock과 버전 보존 설정
 
 사설 S3 witness는 `https://` 주소와 컨테이너에 마운트한 CA PEM의 절대 경로를 `ca_file`에 지정한다. API와 작업자 모두 같은 신뢰 파일을 사용한다. 연결할 때 서버 인증서와 호스트 이름을 검증한다.
 
+원장 쓰기 클라이언트는 SDK 자동 재시도를 끈다. 응답이 유실되면 같은 객체 키의 버전 목록과 잠긴 기록을 조회한다. 쓰기 시도 ID, 본문, 보존 기간, 단일 버전이 모두 일치해야 PostgreSQL 결정을 확정한다. 409·412·권한 거부는 실패로 처리한다. 다른 시도의 기록이나 불명확한 결과는 해당 결정을 중단하고 기존 원장 불일치 복구 절차로 다룬다. 기존 작성 기록은 쓰기 시도 ID가 없어도 본문·버전·잠금으로 읽는다. [SDK 요청 횟수](https://docs.aws.amazon.com/boto3/latest/guide/retries.html#available-configuration-options)
+
 ## 구성
 
 - `base/`: 환경에 무관한 매니페스트. namespace, 이미지, 설정값은 overlay가 정한다.
