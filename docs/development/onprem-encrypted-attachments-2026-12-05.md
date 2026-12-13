@@ -214,3 +214,11 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 `414ccbf`에서 서비스 설정의 `ca_file`을 사용해 사설 HTTPS witness를 연결할 수 있다. 실제 Versity에서 다른 CA로는 연결을 거부하고, 등록한 CA로는 원장 기록을 추가·재조회했다. 원문은 `local-dev-records/sova-object-version-final-dec13-noIZzt`와 `local-dev-records/sova-witness-config-tls-dec13-VmVGZ8/versioned-verified`에 있다. 버전 보존이 빠진 버킷의 관측 SHA-256은 `7abff6d29b013572a65c5837b5bd8277ac0e384babc519cc0fe238e44833074e`, 서비스 설정의 CA 검증은 `ea5fb652041d42db59b124315fe754d8552d5e6c2ed440029f8075512fbeca42`다. [운영 마운트와 권한](../../deploy/kubernetes/README.md)
 
 같은 `414ccbf`에서 버전 보존을 켠 Versity와 독립 TLS PostgreSQL로 원장 시험 17개를 통과했다. 원장 내용·잠금 대조, 경합, 보존 중 삭제·기간 축소 거부와 DB 복원 뒤 원장 비교가 포함된다. DB와 전용 컨테이너·볼륨을 제거했다. 실행 보고서는 `local-dev-records/sova-witness-config-tls-dec13-VmVGZ8/authority/authority/run.json`에 있으며 SHA-256은 `0c0f31b1e0d66adccf4c9e0c5e7235dbc9538bdcc222b9cf5d19d6fde3825880`이다.
+
+### 12월 13일 원장 쓰기 응답 유실과 재확인
+
+`73dbccc`는 이전 의사결정 원장에 시도마다 별도 ID를 저장하며, 운영 쓰기 클라이언트의 SDK 재시도를 한 번의 최초 요청으로 제한한다. 응답 유실이나 지정한 일시 서버 오류가 나면 정확한 키의 버전을 조회한다. 하나의 잠긴 버전에서 시도 ID·본문·보존 기간이 일치해야 변경을 확정한다. 기록이 없거나 다른 시도의 ID인 경우 확정을 차단한다. 기존 버전 형식은 계속 읽고 연결할 수 있다.
+
+`44377d8`에서 개인 Mac에 띄운 실제 Versity와 TLS PostgreSQL로 시험했다. 프로덕션 설정 경로에서 생성한 SDK 클라이언트를 사용했고, 실제 Versity가 PUT을 완료한 뒤 SDK 호출 경계에서 응답 유실을 주입했다. HTTP 전송 이벤트 1회, 잠긴 객체 버전 1개, 동일한 PostgreSQL 결정 이벤트 1건을 확인했다. 별도 시험에서는 객체 버전이 없는 상태와 다른 시도가 동일 본문을 먼저 보존한 상태를 모두 차단했다. 이전 형식의 잠긴 기록을 조회하고 다음 버전을 붙이는 시험도 통과했다.
+
+같은 소스에서 원장 21개, 첨부 자격 교체 4개, 독립 TLS PostgreSQL 간 첨부 이전·복귀 3개가 통과했다. 전후 CA 지문과 소스, DB 시계, DB 파일·전용 저장소 정리를 확인했다. 원문은 `local-dev-records/sova-authority-trust-roundtrip-dec13-JjWxzV/native`에 있다. 원장·자격 교체·이전 복귀 보고서의 SHA-256은 각각 `a065f46a3621136084e1cd581f5115920f09f0f757abf2aaee63ce713414c91d`, `b73c6be3b1aabfae5335a70d7a492c988934cfe1732ff621d4c74474dc39d25c`, `719ec1ee2e1660d2dde4ac3b83a1447fc7e3a2534e2c345936d4e9e6ddbf5205`다. 운영 네트워크 중단과 고객 소유 저장소는 별도 인수 대상이다. [S3 조건부 쓰기와 버전](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
