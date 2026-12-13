@@ -703,6 +703,7 @@ def main(argv=None):
                     "different_outcome_proof_denied": True,
                     "proof_before_hold_denied": True,
                     "fresh_signed_proof_resumed_same_step": True,
+                    "old_lease_current_before_recovery": True,
                     "old_lease_denied": True,
                     "old_command_under_replacement_lease_denied": True,
                     "replacement_command_prepared": True,

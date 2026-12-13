@@ -295,6 +295,8 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             authority.current(app, unit)
         previous = direct.latest(app, unit)
         assert previous is not None
+        with lifecycle.transaction() as conn:
+            ownership.require_current(conn, old_lease)
         recovered = authority.recover(app, unit, revision, actor_id="recovery")
         assert recovered.state == HandoffState.SAFE_HOLD and recovered.reason == ROLLBACK_RECOVERY
         assert recovered.epoch == previous["epoch"] + 1 and recovered.revision == previous["revision"] + 1
@@ -353,6 +355,7 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             "different_outcome_proof_denied": True,
             "proof_before_hold_denied": True,
             "fresh_signed_proof_resumed_same_step": True,
+            "old_lease_current_before_recovery": True,
             "old_lease_denied": True,
             "old_command_under_replacement_lease_denied": True,
             "replacement_command_prepared": True,
