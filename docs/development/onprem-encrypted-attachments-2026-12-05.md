@@ -244,3 +244,11 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 보류 해제에는 복구 세대와 결과에 결속된 독립 시험 검증자의 서명을 사용했다. 증거가 없는 경우, 같은 세대의 다른 결과를 서명한 경우, 보류 전에 관측한 경우를 거부했다. 보류 뒤 관측한 새 서명 근거로 같은 단계가 재개됐고, PostgreSQL과 Object Lock 원장의 마지막 결정을 대조했다. 재개 뒤에도 기존 실행권은 거부됐으며 새 실행권에 이전 명령을 넣는 시도도 거부됐다. 새 실행권과 새 명령의 조합만 효과 원장의 `PREPARED` 상태에 도달했다. 실제 이전 효과 적용은 이 시험 범위 밖이다.
 
 직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 원문은 `local-dev-records/sova-witness-signed-resume-final-dec14-r4apfK/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `6b3b7a55ead8dbb7d4bf2568c0037b939d92fa7f2d08a840d72c176c1509fd3a`, `f0dd5d562fde011b22d76efde940102c862e30647f298dd26933454f52ce69cc`다. 두 실행이 확인한 복구·재개 결과의 증거 SHA-256은 `e82ba00ecd5209f7225d1b8283b225d190dac073ff215926f68b53bab17a3057`이다.
+
+### 12월 14일 재개한 효과의 적용과 중복 차단
+
+`d6b1d24`의 후속 시험은 서명 근거로 재개한 `stage_target` 명령을 실제 효과 실행기와 PostgreSQL 원장으로 실행했다. 전용 시험 어댑터의 자식 프로세스는 로컬 파일에 한 줄을 쓰고 `fsync`를 마친 직후 종료했다. 효과 원장은 `prepared → in_flight → unknown`이 됐고, 같은 명령을 다시 요청해도 작업을 재실행할 수 없었다. 미확정 기록이 있는 동안에는 일반 실행권을 새로 받을 수 없었다.
+
+시험 관측자가 자식 프로세스 종료와 해당 파일을 확인한 뒤 조회 전용 복구권을 발급했다. 이 권한으로 쓰기 실행을 요청하면 거부됐으며, 읽기 한 번으로 원래 명령이 `confirmed_applied`에 도달했다. 다시 서명한 단계 근거를 반영한 뒤 의사결정 원장은 `TARGET_PREPARED`로 한 단계 전진했고 Object Lock과 PostgreSQL의 마지막 결정이 일치했다. 새 실행 세대에서 같은 의도의 명령은 기존 영수증을 반환했다. 최종 파일에 남은 변경은 여전히 1건이었다. 실제 앱 대상 변경과 고객 환경의 원격 요청 종료는 별도 인수 범위다.
+
+직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 원문은 `local-dev-records/sova-witness-resumed-effect-dec14-cplUFE/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `274bfb93292c3da043636609c579e21eba8ef78d1a3fba07e5a872741ced6cb6`, `a459a0399612b447aa1a260bda35f07e0b8967e1936f5b8c9737d0dcb6b03d47`다. 두 경로의 효과 적용·복구 증거 SHA-256은 `6791651b0495bd8a24904871bf0445483d3ae4eac42501c1b807e9b1f7918f5f`다.
