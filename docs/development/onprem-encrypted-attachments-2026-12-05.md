@@ -236,3 +236,11 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 세 경우 모두 쓰기 요청 1회를 확인했다. 실제 원장 기록 뒤 별도로 보존된 버전을 읽는 중 오류가 발생한 경우에도 미확정으로 처리했다. 초기 중계는 SDK가 버전 목록에 덧붙이는 인코딩 항목을 허용하지 않아 확인 조회 단절 경로까지 도달하지 못했다. 이 시험기 제약을 수정한 뒤 두 저장소 경로에서 원장 시험 각각 25개가 통과했다. 두 경로 모두 앱에서 시험 중계까지는 TLS를 사용했다. 중계 뒤 Versity는 직접 HTTPS와 기존 전용 로컬 HTTP 설정으로 각각 실행했다.
 
 직접 HTTPS 원문은 `local-dev-records/sova-witness-wire-final-dec13-EHfF80/native/authority`, 기존 HTTP는 `local-dev-records/sova-witness-wire-http-origin-dec13-MLluNT/native/authority`에 있다. 실행 보고서 SHA-256은 각각 `5d6614486f574442346945d0de59765d865272582d83cb18c1890b084b4b5873`, `7db676feda6248ab471164e83849903b59b5da34fe97b8a845762f33f47d09e1`이다. 감독기가 세 증거 파일의 판정과 지문을 대조했다. 실제 운영망과 고객 저장소는 별도 인수 대상이다.
+
+### 12월 14일 복구 보류 해제와 기존 실행 권한 차단
+
+`5ccaaab`에서 실제 Versity·PostgreSQL에 이전 단위를 개시하고 유효한 실행 권한으로 명령을 발급했다. 다음 결정의 저장 응답과 확인 조회 4회를 시험 중계에서 실제 TLS 소켓 종료로 끊었다. 저장소는 기존 개시와 새 결정 두 버전을 보존했고, PostgreSQL에는 미확정 상태 전이가 추가되지 않았다. 연결을 복구한 뒤 기존 실행권이 여전히 유효함을 별도로 확인했다. 명시적 복구가 `SAFE_HOLD`를 기록하고 기존 실행권을 만료시켰다.
+
+보류 해제에는 복구 세대와 결과에 결속된 독립 시험 검증자의 서명을 사용했다. 증거가 없는 경우, 같은 세대의 다른 결과를 서명한 경우, 보류 전에 관측한 경우를 거부했다. 보류 뒤 관측한 새 서명 근거로 같은 단계가 재개됐고, PostgreSQL과 Object Lock 원장의 마지막 결정을 대조했다. 재개 뒤에도 기존 실행권은 거부됐으며 새 실행권에 이전 명령을 넣는 시도도 거부됐다. 새 실행권과 새 명령의 조합만 효과 원장의 `PREPARED` 상태에 도달했다. 실제 이전 효과 적용은 이 시험 범위 밖이다.
+
+직접 HTTPS와 기존 로컬 HTTP 저장소에서 각각 25개가 통과했다. 원문은 `local-dev-records/sova-witness-signed-resume-final-dec14-r4apfK/{verified,legacy}/authority`에 있다. HTTPS·HTTP 실행 보고서 SHA-256은 각각 `6b3b7a55ead8dbb7d4bf2568c0037b939d92fa7f2d08a840d72c176c1509fd3a`, `f0dd5d562fde011b22d76efde940102c862e30647f298dd26933454f52ce69cc`다. 두 실행이 확인한 복구·재개 결과의 증거 SHA-256은 `e82ba00ecd5209f7225d1b8283b225d190dac073ff215926f68b53bab17a3057`이다.
