@@ -204,6 +204,21 @@ def run_test(command, env, log, *, timeout):
                     proc.wait(timeout=5)
 
 
+def owned_object_storage(parser):
+    keys = ("SOVA_TEST_S3_ENDPOINTS", "SOVA_TEST_S3_ROOT", "SOVA_TEST_S3_WRITERS")
+    env = {key: os.environ.get(key, "") for key in keys}
+    endpoint = re.fullmatch(r"(https?)://127\.0\.0\.1:([0-9]{1,5})", env[keys[0]])
+    if not all(env.values()) or endpoint is None or not 1 <= int(endpoint[2]) <= 65535:
+        parser.error("A single run-owned loopback object store is required")
+    if endpoint[1] != "https":
+        return env, None
+    ca = Path(os.environ.get("SOVA_TEST_S3_CA_FILE", ""))
+    if not ca.is_absolute() or not ca.is_file():
+        parser.error("Direct HTTPS storage requires an absolute SOVA_TEST_S3_CA_FILE")
+    env["SOVA_TEST_S3_CA_FILE"] = str(ca)
+    return env, ca
+
+
 def main(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-bin", type=Path, required=True)
@@ -275,24 +290,15 @@ def main(argv=None):
         )
         selector = None
     elif args.suite in ("attachment-rotation", "consultation-transition"):
-        keys = ("SOVA_TEST_S3_ENDPOINTS", "SOVA_TEST_S3_ROOT", "SOVA_TEST_S3_WRITERS",
-                "SOVA_TEST_OPENBAO_BINARY")
-        suite_env = {key: os.environ.get(key, "") for key in keys}
-        openbao = Path(suite_env["SOVA_TEST_OPENBAO_BINARY"])
-        storage_endpoint = re.fullmatch(r"(https?)://127\.0\.0\.1:([0-9]{1,5})", suite_env[keys[0]])
-        if (not all(suite_env.values()) or storage_endpoint is None
-                or not 1 <= int(storage_endpoint[2]) <= 65535
-                or not openbao.is_absolute() or not openbao.is_file()
+        suite_env, storage_ca = owned_object_storage(parser)
+        openbao = Path(os.environ.get("SOVA_TEST_OPENBAO_BINARY", ""))
+        if (not openbao.is_absolute() or not openbao.is_file()
                 or not re.fullmatch(r"[a-f0-9]{64}", args.openbao_sha256 or "")):
-            parser.error("Encrypted attachment tests require a run-owned loopback store and pinned native OpenBao")
-        if storage_endpoint[1] == "https":
-            storage_ca = Path(os.environ.get("SOVA_TEST_S3_CA_FILE", ""))
-            if not storage_ca.is_absolute() or not storage_ca.is_file():
-                parser.error("Direct HTTPS storage requires an absolute SOVA_TEST_S3_CA_FILE")
-            suite_env["SOVA_TEST_S3_CA_FILE"] = str(storage_ca)
+            parser.error("Encrypted attachment tests require pinned native OpenBao")
         with openbao.open("rb") as executable:
             if file_digest(executable, "sha256").hexdigest() != args.openbao_sha256:
                 parser.error("OpenBao binary differs from the qualification pin")
+        suite_env["SOVA_TEST_OPENBAO_BINARY"] = str(openbao)
         suite_env["SOVA_TEST_AGENT_MTLS"] = "1"
         if args.suite == "attachment-rotation":
             tests = ("tests/integration/test_onprem_object_encryption.py",)
@@ -368,12 +374,7 @@ def main(argv=None):
                      "SOVA_TEST_LOCAL_TRIVY": str(args.scanner_tool.resolve())}
     elif args.suite == "authority":
         tests, selector = ("tests/integration/test_s3_authority_witness.py",), None
-        keys = ("SOVA_TEST_S3_ENDPOINTS", "SOVA_TEST_S3_ROOT", "SOVA_TEST_S3_WRITERS")
-        suite_env = {key: os.environ.get(key, "") for key in keys}
-        if (not all(suite_env.values()) or not re.fullmatch(r"https?://127\.0\.0\.1:[0-9]{1,5}", suite_env[keys[0]])):
-            parser.error("Authority requires a single run-owned loopback object store")
-        if ca_file := os.environ.get("SOVA_TEST_S3_CA_FILE"):
-            suite_env["SOVA_TEST_S3_CA_FILE"] = ca_file
+        suite_env, storage_ca = owned_object_storage(parser)
     else:
         from qualification_workspace_oidc import OPTIMIZED_IMAGE
 
@@ -433,9 +434,11 @@ def main(argv=None):
     generated = []
     if args.suite in ("attachment-rotation", "consultation-transition"):
         report["s3_tls_path"] = "direct" if storage_ca is not None else "relay"
-        if storage_ca is not None:
-            with storage_ca.open("rb") as trust:
-                report["s3_trust_sha256"] = file_digest(trust, "sha256").hexdigest()
+    if args.suite == "authority":
+        report["s3_tls_path"] = "direct" if storage_ca is not None else "http-fixture"
+    if storage_ca is not None:
+        with storage_ca.open("rb") as trust:
+            report["s3_trust_sha256"] = file_digest(trust, "sha256").hexdigest()
     if identity_owner:
         report["identity_owner"] = identity_owner
         with args.browser_executable.open("rb") as executable:
@@ -446,6 +449,10 @@ def main(argv=None):
         "qualification_intake_client.py", "handoff_drive.py",
     )]
     sources.extend(repo / test for test in tests)
+    if args.suite == "authority":
+        sources.extend(repo / "tests" / name for name in (
+            "handoff_support.py", "postgres_fixtures.py", "s3_fixtures.py",
+        ))
     if args.suite == "core":
         sources.extend(repo / "tests" / path for path in (
             "security_patch_support.py", "oidc_fixture.py", "ai_quality_samples.py",
