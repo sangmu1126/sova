@@ -1,69 +1,132 @@
-"""Run a durable local test effect and settle a lost acknowledgement."""
+"""Settle a lost acknowledgement of actual PostgreSQL target preparation."""
 
 from datetime import timedelta
+from functools import partial
 from hashlib import sha256
-import subprocess
-import sys
+import os
+from uuid import uuid4
 
+import psycopg
+from psycopg import sql
 import pytest
 
 from sova.adapters.postgres_effects import PostgresEffectJournal
+from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
 from sova.application.effects import EffectExecutor, UncertainEffect
 from sova.application.execution_recovery import ExecutionRecovery
-from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
+from sova.domain.contracts import ContractError, EffectStatus, canonical_json
 from sova.domain.execution import ExecutionMode, QuiescenceProof, pending_digest
 from sova.domain.handoff_authority import EffectOutcome, HandoffState
 from sova.ports.execution import RecoveryRequired
+from sova.qualification.order_schema import PROBE_INSERT, SCHEMA, TABLES
+from postgres_business import Route
 from support import permit_for
 
 
-_COMMIT_THEN_EXIT = """
-import os
-from pathlib import Path
-import sys
+class CommittedStageWithoutReply:
+    """Inject failure at the executor boundary after the synchronous SQL commits."""
 
-with Path(sys.argv[1]).open("a", encoding="ascii") as artifact:
-    artifact.write("staged\\n")
-    artifact.flush()
-    os.fsync(artifact.fileno())
-os._exit(44)
-"""
-
-
-class LocalStageArtifact:
-    """The test subprocess performs one synchronous write without replying."""
-
-    def __init__(self, command, path):
-        self.adapter_id = command.adapter_id
-        self.intent = command.intent_fingerprint
-        self.path = path
-        self.process_exits, self.readbacks = [], 0
+    def __init__(self, writer, reader):
+        self.adapter_id = writer.adapter_id
+        self.writer, self.reader = writer, reader
+        self.completed_applies = self.readbacks = 0
 
     def validate(self, command):
-        if command.action != "stage_target" or command.intent_fingerprint != self.intent:
-            raise ContractError("The test artifact is bound to one stage_target intent")
+        self.writer.validate(command)
 
     def apply(self, command):
-        result = subprocess.run([sys.executable, "-c", _COMMIT_THEN_EXIT, str(self.path)],
-                                timeout=5, check=False, stdin=subprocess.DEVNULL)
-        self.process_exits.append(result.returncode)
-        if result.returncode != 44:
-            raise ContractError("Test subprocess did not reach the lost-acknowledgement boundary")
-        raise ConnectionError("Test subprocess did not return an acknowledgement")
+        self.writer.apply(command)
+        self.completed_applies += 1
+        raise ConnectionError("Test acknowledgement lost after target preparation committed")
 
     def readback(self, command, now):
         self.readbacks += 1
-        content = self.path.read_bytes()
-        status = EffectStatus.APPLIED if content == b"staged\n" else EffectStatus.UNKNOWN
-        return EffectObservation(command.scope, command.fingerprint, status, now,
-                                 canonical_json({"artifact_sha256": sha256(content).hexdigest()}))
+        return self.reader.readback(command, now)
 
 
-def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact_path):
+class LocalStageDatabases:
+    def __init__(self, postgres_database):
+        control, _ = postgres_database
+        dedicated_source = os.environ.get("SOVA_TEST_AUTHORITY_SOURCE_DSN")
+        dedicated_target = os.environ.get("SOVA_TEST_AUTHORITY_TARGET_DSN")
+        assert bool(dedicated_source) == bool(dedicated_target)
+        suffix = uuid4().hex[:12]
+        self.source, self.target, self.role = (f"authority_{kind}_{suffix}" for kind in ("src", "tgt", "app"))
+        self.session = f"authority-stage-{suffix}"
+        self.dsns = {self.source: dedicated_source or control, self.target: dedicated_target or control}
+
+        def cluster_identity(dsn, expected_label):
+            with psycopg.connect(dsn) as conn:
+                return conn.execute(
+                    "SELECT system_identifier FROM pg_control_system() WHERE current_setting('cluster_name')=%s",
+                    (expected_label,),
+                ).fetchone()[0]
+
+        source_id = cluster_identity(self.dsns[self.source], "sova-authority-source" if dedicated_source
+                                     else "sova-persistence-test")
+        target_id = cluster_identity(self.dsns[self.target], "sova-authority-target" if dedicated_target
+                                     else "sova-persistence-test")
+        assert (source_id != target_id) == bool(dedicated_source)
+        self.independent_servers = source_id != target_id
+
+        for dsn in set(self.dsns.values()):
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(self.role)))
+        for database, dsn in self.dsns.items():
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+        with self.connect(self.source) as conn:
+            conn.execute(SCHEMA)
+            conn.execute(sql.SQL("GRANT INSERT ON orders TO {}").format(sql.Identifier(self.role)))
+        with self.connect(self.target, read_only=True) as conn:
+            assert conn.execute("SELECT to_regclass('public.orders')").fetchone() == (None,)
+
+    def connect(self, database, *, read_only=False, worker=False, **kwargs):
+        conn = psycopg.connect(
+            self.dsns[database], dbname=database, application_name=self.session if worker else "authority-observer",
+            **kwargs,
+        )
+        conn.read_only = read_only
+        return conn
+
+    def observe_stage(self):
+        """Separate sessions check the committed schema, writer fence and drained worker connections."""
+        with self.connect(self.target, read_only=True) as conn:
+            target_rows, target_can_connect = conn.execute(
+                "SELECT count(*), has_database_privilege(%s, current_database(), 'CONNECT') FROM orders",
+                (self.role,),
+            ).fetchone()
+        outstanding = 0
+        for database in self.dsns:
+            with self.connect(database, read_only=True) as conn:
+                outstanding += conn.execute(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name=%s AND datname=current_database()",
+                    (self.session,),
+                ).fetchone()[0]
+        assert (target_rows, target_can_connect, outstanding) == (0, False, 0)
+        return {"target_schema_committed": True, "target_writer_fenced": True,
+                "open_adapter_sessions": outstanding}
+
+    def assert_writer_placement(self):
+        with self.connect(self.source, user=self.role) as conn:
+            assert conn.execute(PROBE_INSERT).rowcount == 1
+            conn.rollback()
+        with pytest.raises(psycopg.OperationalError, match="permission denied for database"):
+            self.connect(self.target, user=self.role).close()
+
+
+def qualify_resumed_effect(handoff, ownership, lease, command, resumed, postgres_database):
     revision, plan, coordinator = (handoff[key] for key in ("revision", "plan", "coordinator"))
     authority, lifecycle = handoff["store"], handoff["lifecycle"]
     app, operation = command.scope.application_id, command.operation_id
-    adapter = LocalStageArtifact(command, artifact_path)
+    databases = LocalStageDatabases(postgres_database)
+    route = Route(databases.source)
+    config = dict(source_db=databases.source, target_db=databases.target, app_role=databases.role,
+                  tables=TABLES, schema_sql=SCHEMA, route=route)
+    adapter = CommittedStageWithoutReply(
+        PostgresOfflineCopyAdapter(command.adapter_id, connect=partial(databases.connect, worker=True), **config),
+        PostgresOfflineCopyAdapter(command.adapter_id, connect=partial(databases.connect, read_only=True), **config),
+    )
 
     def executor(current_lease):
         journal = PostgresEffectJournal(ownership, current_lease)
@@ -72,10 +135,10 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact
 
     worker = executor(lease)
     assert worker.journal.get(command).status == EffectStatus.PREPARED
-    with pytest.raises(UncertainEffect):
+    with pytest.raises(UncertainEffect) as uncertain:
         worker.execute(command, permit_for(command), adapter)
-    assert adapter.process_exits == [44] and adapter.readbacks == 0
-    assert artifact_path.read_bytes() == b"staged\n"
+    assert isinstance(uncertain.value.__cause__, ConnectionError)
+    assert adapter.completed_applies == 1 and adapter.readbacks == 0
     unknown = worker.journal.get(command)
     assert unknown.status == EffectStatus.UNKNOWN
     held = coordinator.advance_from_ledger(revision, plan, effect=unknown, actor_id="replacement-worker")
@@ -90,17 +153,17 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact
         pending = ownership.pending(conn, app)
         observed_at, = conn.execute("SELECT clock_timestamp()").fetchone()
     assert pending == (command.fingerprint,)
-    # The independent fixture checks a joined subprocess and a synchronous file
-    # write. This qualification does not issue a remote worker settlement proof.
-    observation = {"process_exits": adapter.process_exits, "artifact": sha256(artifact_path.read_bytes()).hexdigest()}
+    # This fixture knows the synchronous call returned and no extra sender was
+    # started. Its database checks do not establish quiescence for remote workers.
+    observation = databases.observe_stage()
     proof = QuiescenceProof(
         lease.tenant_id, app, operation, lease.epoch, pending_digest(pending),
         sha256(canonical_json(observation).encode()).hexdigest(), observed_at, observed_at + timedelta(minutes=1),
     )
 
     def authenticate(candidate):
-        if (candidate != proof or adapter.process_exits != [44] or artifact_path.read_bytes() != b"staged\n"):
-            raise ContractError("Local test subprocess settlement does not match")
+        if candidate != proof or adapter.completed_applies != 1 or databases.observe_stage() != observation:
+            raise ContractError("Local PostgreSQL settlement does not match")
 
     recovery = ExecutionRecovery(ownership, authenticate_proof=authenticate).acquire(proof, "local-observer")
     assert recovery.mode == ExecutionMode.RECONCILE
@@ -110,7 +173,7 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact
     settled = observer.reconcile(command, permit_for(command), adapter)
     assert settled.command == command and settled.status == EffectStatus.APPLIED
     assert settled.observation.command_digest == command.fingerprint
-    assert adapter.readbacks == 1 and adapter.process_exits == [44]
+    assert adapter.readbacks == 1 and adapter.completed_applies == 1
     ownership.release(recovery)
 
     for obligation_id in handoff["ops"][held.next_operation]["required_evidence"]:
@@ -128,8 +191,9 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact
     duplicate = plan.command(command.step_id, operation_id=operation, epoch=following.epoch)
     assert executor(following).execute(duplicate, permit_for(duplicate), adapter) == settled
     ownership.release(following)
-    recorded = artifact_path.read_bytes().splitlines()
-    assert recorded == [b"staged"] and adapter.process_exits == [44] and adapter.readbacks == 1
+    assert adapter.completed_applies == 1 and adapter.readbacks == 1
+    assert databases.observe_stage() == observation and route.get() == databases.source
+    databases.assert_writer_placement()
     with lifecycle.transaction() as conn:
         events = conn.execute(
             """SELECT status FROM sova_control.effect_events
@@ -142,8 +206,13 @@ def qualify_resumed_effect(handoff, ownership, lease, command, resumed, artifact
     )]
     return {
         "effect_journal_statuses": statuses,
-        "subprocess_exit": adapter.process_exits[0],
-        "applied_artifacts": len(recorded),
+        "postgresql_stage_applies": adapter.completed_applies,
+        "response_fault": "executor_acknowledgement_lost_after_sql_commit",
+        "independent_source_target_servers": databases.independent_servers,
+        **observation,
+        "source_writer_probe_succeeded": True,
+        "target_writer_login_denied": True,
+        "route_stayed_on_source": True,
         "readbacks": adapter.readbacks,
         "authority_state": str(advanced.state),
         "authority_step_delta": advanced.next_operation - resumed.next_operation,

@@ -344,7 +344,7 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
         ]
         assert len(versions(store)) == 4
         effect_receipt = qualify_resumed_effect(
-            handoff, ownership, new_lease, replacement, resumed, tmp_path / "staged-artifact",
+            handoff, ownership, new_lease, replacement, resumed, postgres_database,
         )
         assert len(versions(store)) == 6
         write_connection_receipt("readback-outage", {

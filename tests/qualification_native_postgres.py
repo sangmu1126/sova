@@ -103,6 +103,8 @@ def start(root, side, stack, *, pg, output, env, stopped, transport_denials):
     label, database = {
         "control": ("sova-persistence-test", "sova_test"),
         "consultation-target": ("sova-persistence-target-test", "sova_target_test"),
+        "authority-source": ("sova-authority-source", None),
+        "authority-target": ("sova-authority-target", None),
     }.get(side, (f"sova-intake-{side}", None))
     options = {
         "listen_addresses": "127.0.0.1",
@@ -411,7 +413,7 @@ def main(argv=None):
     report = {
         "suite": args.suite,
         "case": args.journey_case,
-        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in ("intake", "program")
+        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in ("intake", "program", "authority")
         else "one PostgreSQL server with isolated fixture databases on the host",
         "architecture": platform.machine(),
         "host_os": platform.system(),
@@ -452,7 +454,7 @@ def main(argv=None):
     if args.suite == "authority":
         sources.extend(repo / "tests" / name for name in (
             "authority_effect_recovery.py", "authority_restore_support.py", "authority_write_transport.py", "handoff_support.py",
-            "postgres_fixtures.py", "s3_fixtures.py",
+            "postgres_business.py", "postgres_fixtures.py", "s3_fixtures.py",
         ))
     if args.suite == "core":
         sources.extend(repo / "tests" / path for path in (
@@ -545,6 +547,7 @@ def main(argv=None):
                 "intake": ("control", "source", "target"),
                 "program": ("control", "source", "target"),
                 "consultation-transition": ("control", "consultation-target"),
+                "authority": ("control", "authority-source", "authority-target"),
             }.get(args.suite, ("control",))
             servers = {
                 side: start(
@@ -591,6 +594,9 @@ def main(argv=None):
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
+            if args.suite == "authority":
+                local.update(SOVA_TEST_AUTHORITY_SOURCE_DSN=servers["authority-source"],
+                             SOVA_TEST_AUTHORITY_TARGET_DSN=servers["authority-target"])
             target_monitor = None
             if args.suite == "consultation-transition":
                 target = servers["consultation-target"]
@@ -709,8 +715,15 @@ def main(argv=None):
                     "replacement_command_prepared": True,
                     "resumed_effect": {
                         "effect_journal_statuses": ["prepared", "in_flight", "unknown", "confirmed_applied"],
-                        "subprocess_exit": 44,
-                        "applied_artifacts": 1,
+                        "postgresql_stage_applies": 1,
+                        "response_fault": "executor_acknowledgement_lost_after_sql_commit",
+                        "independent_source_target_servers": True,
+                        "target_schema_committed": True,
+                        "target_writer_fenced": True,
+                        "open_adapter_sessions": 0,
+                        "source_writer_probe_succeeded": True,
+                        "target_writer_login_denied": True,
+                        "route_stayed_on_source": True,
                         "readbacks": 1,
                         "authority_state": "TARGET_PREPARED",
                         "authority_step_delta": 1,
