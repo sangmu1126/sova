@@ -159,17 +159,20 @@ class LedgerConfig:
             keys = ({"aws_access_key_id": s3["access_key_id"],
                      "aws_secret_access_key": s3["secret_access_key"]}
                     if s3.get("access_key_id") else {})
-            client = boto3.client(
-                "s3", endpoint_url=endpoint, region_name=s3.get("region", "us-east-1"),
-                config=Config(connect_timeout=5, read_timeout=15,
-                              retries={"max_attempts": 3, "mode": "standard"},
-                              s3={"addressing_style": s3.get("addressing_style", "auto")}),
-                **keys, **trust)
+            connection = dict(endpoint_url=endpoint, region_name=s3.get("region", "us-east-1"),
+                              **keys, **trust)
+            read_config = Config(connect_timeout=5, read_timeout=15,
+                                 retries={"max_attempts": 3, "mode": "standard"},
+                                 s3={"addressing_style": s3.get("addressing_style", "auto")})
+            client = boto3.client("s3", config=read_config, **connection)
+            # A lost write response triggers readback rather than a second PUT.
+            write_config = read_config.merge(Config(retries={"total_max_attempts": 1, "mode": "standard"}))
+            write_client = boto3.client("s3", config=write_config, **connection)
             bucket = self.witness[len("s3://"):].strip("/")
             return lambda tenant: S3ObjectLockAuthorityWitness(
                 client, bucket, tenant_id=tenant,
                 retention=timedelta(seconds=int(s3.get("retention_seconds", 86400))),
-                mode=s3.get("mode", "COMPLIANCE"))
+                mode=s3.get("mode", "COMPLIANCE"), write_client=write_client)
         raise ContractError("SOVA_WITNESS is file:<path>, s3://<bucket> or ssh-file:<config path>")
 
 

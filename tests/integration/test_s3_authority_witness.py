@@ -7,9 +7,10 @@ locked for an hour in a disposable container; nothing outside it is touched.
 
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from uuid import uuid4
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from handoff_support import admitted_handoff
 import psycopg
 from psycopg.types.json import Jsonb
@@ -23,6 +24,7 @@ from sova.domain.handoff_authority import (
     EffectOutcome,
     HandoffState,
 )
+from sova.service.config import LedgerConfig
 
 pytestmark = pytest.mark.s3
 APP, UNIT = "orders", "a" * 64
@@ -107,6 +109,92 @@ def test_a_concurrent_append_is_refused_not_overwritten(store):
     assert witness(store).latest(APP, UNIT) == {"revision": 2, "by": "second"}
 
 
+@pytest.mark.postgres
+def test_a_lost_witness_put_reply_commits_matching_authority_once(
+    postgres_database, now, store, monkeypatch,
+):
+    client, bucket = store
+    endpoint = client.meta.endpoint_url
+    access, secret = os.environ["SOVA_TEST_S3_ROOT"].split(":", 1)
+    settings = {"endpoint": endpoint, "addressing_style": "path", "retention_seconds": 3600,
+                "access_key_id": access, "secret_access_key": secret}
+    if endpoint.startswith("https://"):
+        settings["ca_file"] = os.environ["SOVA_TEST_S3_CA_FILE"]
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
+    config = LedgerConfig(
+        database_url=postgres_database[0], registry_verifier_version="fixture-registry",
+        evidence_verifier="fixture-verifier", evidence_issuer="fixture-issuer",
+        witness=f"s3://{bucket}", witness_s3=settings,
+    )
+    handoff = admitted_handoff(postgres_database, now, witness_for=config.witness_for())
+    writer = handoff["witness"].write_client
+    writes = []
+    requests = []
+
+    def count_request(**_):
+        requests.append("PUT")
+
+    def lose_reply(parsed, **_):
+        writes.append(parsed["VersionId"])
+        raise ConnectionClosedError(endpoint_url=endpoint)
+
+    writer.meta.events.register("before-send.s3.PutObject", count_request)
+    writer.meta.events.register("after-call.s3.PutObject", lose_reply)
+    assert writer.meta.config.retries["total_max_attempts"] == 1
+    opened = handoff["coordinator"].open(
+        handoff["revision"], handoff["plan"], actor_id="coordinator",
+    )
+    assert requests == ["PUT"]
+    assert len(writes) == 1
+    assert [version["VersionId"] for version in versions(store)] == writes
+    assert handoff["witness"].latest(handoff["app"], opened.unit_digest) == opened.document
+    history = handoff["store"].history(handoff["app"], opened.unit_digest)
+    assert [(revision, action) for revision, action, _, _ in history] == [(1, "opened")]
+
+
+def test_a_preexisting_locked_entry_without_append_metadata_is_read_and_extended(store):
+    w = witness(store)
+    client, bucket = store
+    entry = {"tenant_id": "tenant-a", "application_id": APP, "unit_digest": UNIT,
+             "action": "opened", "record": {"revision": 1}, "seq": 1, "prev": "0" * 64}
+    client.put_object(
+        Bucket=bucket, Key=w._prefix(APP, UNIT) + "000000000001.json",
+        Body=canonical_json(entry).encode(), ObjectLockMode="COMPLIANCE",
+        ObjectLockRetainUntilDate=datetime.now(UTC) + HOUR,
+    )
+    assert w.latest(APP, UNIT) == {"revision": 1}
+    w.append(APP, UNIT, "transition", {"revision": 2})
+    assert w.latest(APP, UNIT) == {"revision": 2}
+    assert len(versions(store)) == 2
+
+
+@pytest.mark.parametrize("concurrent_write", [False, True], ids=["absent", "identical-competing-write"])
+def test_an_ambiguous_append_requires_its_own_retained_version(store, monkeypatch, concurrent_write):
+    client, _ = store
+    first, other = witness(store), witness(store)
+    put = client.put_object
+    payload = {"revision": 1}
+    attempts = 0
+
+    def uncertain(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if concurrent_write:
+            with monkeypatch.context() as other_writer:
+                other_writer.setattr(client, "put_object", put)
+                other.append(APP, UNIT, "opened", payload)
+        raise ReadTimeoutError(endpoint_url=client.meta.endpoint_url)
+
+    message = "identity does not match" if concurrent_write else "could not be confirmed"
+    with monkeypatch.context() as lost_reply:
+        lost_reply.setattr(client, "put_object", uncertain)
+        with pytest.raises(ContractError, match=message):
+            first.append(APP, UNIT, "opened", payload)
+    assert attempts == 1
+    assert first.latest(APP, UNIT) == (payload if concurrent_write else None)
+    assert len(versions(store)) == int(concurrent_write)
+
+
 def test_unlocked_storage_or_entries_are_not_a_witness(s3_stores, store):
     client = s3_stores["root"]("target")
     plain = "plain-" + uuid4().hex[:12]
@@ -173,8 +261,8 @@ def test_append_compares_retained_body_and_stops_on_disagreement(store, monkeypa
     read = w._locked_body
 
     def inconsistent_read(key, version):
-        _, mode, lock_until = read(key, version)
-        return b'{}', mode, lock_until
+        _, mode, lock_until, append_id = read(key, version)
+        return b'{}', mode, lock_until, append_id
 
     with monkeypatch.context() as stub:
         stub.setattr(w, "_locked_body", inconsistent_read)

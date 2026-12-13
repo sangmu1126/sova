@@ -27,8 +27,9 @@ import base64
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+from uuid import uuid4
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 
@@ -36,11 +37,12 @@ _GENESIS = "0" * 64
 _MODES = ("COMPLIANCE", "GOVERNANCE")
 _MAX_ENTRY_BYTES = 262144
 _ENTRY_FIELDS = {"tenant_id", "application_id", "unit_digest", "action", "record", "seq", "prev"}
+_APPEND_ID_METADATA = "sova-append-id"
 
 
 class S3ObjectLockAuthorityWitness:
     def __init__(self, client, bucket, *, tenant_id, retention, mode="COMPLIANCE",
-                 max_entries=10_000, clock=lambda: datetime.now(UTC)):
+                 max_entries=10_000, clock=lambda: datetime.now(UTC), write_client=None):
         if mode not in _MODES:
             raise ContractError("Object Lock mode required")
         if not isinstance(retention, timedelta) or retention < timedelta(hours=1):
@@ -48,6 +50,7 @@ class S3ObjectLockAuthorityWitness:
         if type(max_entries) is not int or not 1 <= max_entries <= 100_000:
             raise ContractError("Bounded witness length required")
         self.client, self.bucket = client, bucket
+        self.write_client = client if write_client is None else write_client
         self.tenant_id = identifier(tenant_id, "tenant_id")
         self.retention, self.mode = retention, mode
         self.max_entries, self.clock = max_entries, clock
@@ -108,7 +111,7 @@ class S3ObjectLockAuthorityWitness:
             body = stream.read(_MAX_ENTRY_BYTES + 1)
             if len(body) > _MAX_ENTRY_BYTES:
                 raise ContractError("Authority witness entry exceeds its size bound")
-            return body, mode, utc(until)
+            return body, mode, utc(until), response.get("Metadata", {}).get(_APPEND_ID_METADATA)
         finally:
             stream.close()
 
@@ -121,7 +124,7 @@ class S3ObjectLockAuthorityWitness:
             key = f"{prefix}{number:012d}.json"
             if key not in versions:
                 raise ContractError("Authority witness sequence has a gap")
-            body, _, until = self._locked_body(key, versions[key])
+            body, _, until, _ = self._locked_body(key, versions[key])
             try:
                 entry = json.loads(body)
             except (ValueError, RecursionError) as error:
@@ -160,26 +163,42 @@ class S3ObjectLockAuthorityWitness:
             "seq": seq, "prev": previous}, limit=_MAX_ENTRY_BYTES).encode()
         until = self.clock() + self.retention
         key = f"{prefix}{seq:012d}.json"
+        append_id = uuid4().hex
         try:
-            put = self.client.put_object(
+            put = self.write_client.put_object(
                 Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*",
                 ContentType="application/json", ObjectLockMode=self.mode,
                 ObjectLockRetainUntilDate=until,
+                Metadata={_APPEND_ID_METADATA: append_id},
                 ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode())
         except ClientError as error:
-            # Someone else appended this sequence number first: never overwrite.
-            raise ContractError("Authority witness append refused") from error
-        # Verify the retained version's contents, not just a successful PUT or HEAD.
-        version = put.get("VersionId")
+            if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") not in {500, 502, 503, 504}:
+                raise ContractError("Authority witness append refused") from error
+            version = self._reconcile_append(key)
+        except (ConnectionClosedError, ReadTimeoutError):
+            version = self._reconcile_append(key)
+        else:
+            version = put.get("VersionId")
         if not isinstance(version, str) or not version or version == "null":
             raise ContractError("Authority witness append missing its version")
-        retained, mode, locked_until = self._locked_body(key, version)
+        retained, mode, locked_until, stored_append_id = self._locked_body(key, version)
+        if stored_append_id != append_id:
+            raise ContractError("Authority witness append identity does not match")
         if retained != body:
             raise ContractError("Authority witness entry differs after append")
-        if mode != self.mode or locked_until < until - timedelta(seconds=1):
+        if (mode != self.mode or locked_until < until - timedelta(seconds=1)
+                or locked_until <= self.clock()):
             raise ContractError("Authority witness entry stored without its lock")
         if self._versions(key) != {key: version}:
             raise ContractError("Authority witness entry version changed after append")
+
+    def _reconcile_append(self, key):
+        # Only the exact, unique retained version can settle an uncertain PUT.
+        # Another writer may have appended identical bytes with a different ID.
+        versions = self._versions(key)
+        if set(versions) != {key}:
+            raise ContractError("Authority witness append could not be confirmed")
+        return versions[key]
 
     def latest(self, application_id, unit_digest):
         _, _, latest = self._chain(application_id, unit_digest)

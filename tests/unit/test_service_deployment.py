@@ -51,7 +51,8 @@ def test_secrets_are_read_from_mounted_files_never_from_the_environment(tmp_path
 
 
 def test_s3_witness_pins_the_registered_private_ca(tmp_path, monkeypatch):
-    client = Mock()
+    read_client, write_client = Mock(), Mock()
+    client = Mock(side_effect=[read_client, write_client])
     monkeypatch.setattr("boto3.client", client)
     ca = write(tmp_path, "witness-ca.pem", "test registration")
     settings = {"endpoint": "https://witness.internal:7070", "ca_file": ca}
@@ -60,9 +61,13 @@ def test_s3_witness_pins_the_registered_private_ca(tmp_path, monkeypatch):
         SOVA_WITNESS_S3_FILE=write(tmp_path, "witness.json", json.dumps(settings)),
     )
     witness = ServiceConfig.from_env(env).witness_for()("tenant-a")
-    assert witness.client is client.return_value
-    assert client.call_args.kwargs["verify"] == ca
-    assert client.call_args.kwargs["endpoint_url"] == settings["endpoint"]
+    assert witness.client is read_client and witness.write_client is write_client
+    read_config, write_config = (call.kwargs for call in client.call_args_list)
+    for created in (read_config, write_config):
+        assert created["verify"] == ca
+        assert created["endpoint_url"] == settings["endpoint"]
+    assert read_config["config"].retries["max_attempts"] == 3
+    assert write_config["config"].retries["total_max_attempts"] == 1
     client.reset_mock()
 
     for invalid in (
