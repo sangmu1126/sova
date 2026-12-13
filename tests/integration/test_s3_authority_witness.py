@@ -125,6 +125,13 @@ def configured_witness(postgres_database, bucket, endpoint, ca_file=None):
     ).witness_for()
 
 
+def write_connection_receipt(phase, receipt):
+    if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        with (Path(directory) / f"authority-connection-loss-{phase}.json").open("x") as output:
+            json.dump(receipt, output, sort_keys=True)
+            output.write("\n")
+
+
 @pytest.mark.postgres
 def test_a_lost_witness_put_reply_commits_matching_authority_once(
     postgres_database, now, store, monkeypatch,
@@ -213,20 +220,15 @@ def test_a_closed_witness_tls_connection_settles_only_a_retained_write(
             assert sdk_errors == [(ConnectionClosedError, 1)]
             history = handoff["store"].history(handoff["app"], unit)
             assert [(rev, action) for rev, action, _, _ in history] == ([(1, "opened")] if forward else [])
-            if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
-                phase = "after-storage" if forward else "before-storage"
-                receipt = {
-                    "fault": "tls_socket_closed_before_final_http_response",
-                    "downstream_put_requests": len(requests),
-                    "sdk_error_type": sdk_errors[0][0].__name__,
-                    "sdk_attempts": sdk_errors[0][1],
-                    "store_http_status": replies[0][0] if replies else None,
-                    "retained_versions": len(retained),
-                    "postgres_decisions": len(history),
-                }
-                with (Path(directory) / f"authority-connection-loss-{phase}.json").open("x") as output:
-                    json.dump(receipt, output, sort_keys=True)
-                    output.write("\n")
+            write_connection_receipt("after-storage" if forward else "before-storage", {
+                "fault": "tls_socket_closed_before_final_http_response",
+                "downstream_put_requests": len(requests),
+                "sdk_error_type": sdk_errors[0][0].__name__,
+                "sdk_attempts": sdk_errors[0][1],
+                "store_http_status": replies[0][0] if replies else None,
+                "retained_versions": len(retained),
+                "postgres_decisions": len(history),
+            })
 
 
 @pytest.mark.postgres
@@ -261,7 +263,8 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
                 assert isinstance(unavailable.value.__cause__, ConnectionClosedError)
                 assert requests == ["PUT"] and len(dropped_reads) >= 1
                 assert len(replies) == 1 and replies[0][0] == 200
-                assert authority.history(app, unit) == ()
+                before_recovery = authority.history(app, unit)
+                assert before_recovery == ()
             finally:
                 authority.witness = direct
 
@@ -279,6 +282,16 @@ def test_a_witness_readback_outage_requires_recovery_after_connectivity_returns(
             (recovered.revision, "recovery_incarnation"),
         ]
         assert len(versions(store)) == 2
+        write_connection_receipt("readback-outage", {
+            "fault": "tls_socket_closed_during_write_and_confirmation",
+            "downstream_put_requests": len(requests),
+            "confirmation_connections_closed": len(dropped_reads),
+            "store_http_status": replies[0][0],
+            "retained_versions_before_recovery": len(retained),
+            "postgres_decisions_before_recovery": len(before_recovery),
+            "recovered_state": str(recovered.state),
+            "recovery_epoch_delta": recovered.epoch - previous["epoch"],
+        })
 
 
 def test_a_preexisting_locked_entry_without_append_metadata_is_read_and_extended(store):

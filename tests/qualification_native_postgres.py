@@ -685,8 +685,25 @@ def main(argv=None):
                     raw = path.read_bytes()
                     if json.dumps(json.loads(raw), sort_keys=True) == json.dumps(expected, sort_keys=True):
                         receipts[phase] = sha256(raw).hexdigest()
+            outage_receipt = output / "authority-connection-loss-readback-outage.json"
+            if outage_receipt.is_file():
+                raw = outage_receipt.read_bytes()
+                outage = json.loads(raw)
+                closed = outage.pop("confirmation_connections_closed", None)
+                expected = {
+                    "fault": "tls_socket_closed_during_write_and_confirmation",
+                    "downstream_put_requests": 1,
+                    "store_http_status": 200,
+                    "retained_versions_before_recovery": 1,
+                    "postgres_decisions_before_recovery": 0,
+                    "recovered_state": "SAFE_HOLD",
+                    "recovery_epoch_delta": 1,
+                }
+                if (type(closed) is int and 1 <= closed <= 4
+                        and json.dumps(outage, sort_keys=True) == json.dumps(expected, sort_keys=True)):
+                    receipts["readback-outage"] = sha256(raw).hexdigest()
             report["authority_connection_loss_sha256"] = receipts
-            report["passed"] = report["passed"] and counts["skipped"] == 0 and len(receipts) == 2
+            report["passed"] = report["passed"] and counts["skipped"] == 0 and len(receipts) == 3
         if args.suite == "platform-exit":
             evidence = output / "customer-operations-after-platform-exit.json"
             report["passed"] = report["passed"] and evidence.is_file()
