@@ -179,18 +179,21 @@ class S3ObjectLockAuthorityWitness:
             version = self._reconcile_append(key)
         else:
             version = put.get("VersionId")
-        if not isinstance(version, str) or not version or version == "null":
-            raise ContractError("Authority witness append missing its version")
-        retained, mode, locked_until, stored_append_id = self._locked_body(key, version)
-        if stored_append_id != append_id:
-            raise ContractError("Authority witness append identity does not match")
-        if retained != body:
-            raise ContractError("Authority witness entry differs after append")
-        if (mode != self.mode or locked_until < until - timedelta(seconds=1)
-                or locked_until <= self.clock()):
-            raise ContractError("Authority witness entry stored without its lock")
-        if self._versions(key) != {key: version}:
-            raise ContractError("Authority witness entry version changed after append")
+        try:
+            if not isinstance(version, str) or not version or version == "null":
+                raise ContractError("Authority witness append missing its version")
+            retained, mode, locked_until, stored_append_id = self._locked_body(key, version)
+            if stored_append_id != append_id:
+                raise ContractError("Authority witness append identity does not match")
+            if retained != body:
+                raise ContractError("Authority witness entry differs after append")
+            if (mode != self.mode or locked_until < until - timedelta(seconds=1)
+                    or locked_until <= self.clock()):
+                raise ContractError("Authority witness entry stored without its lock")
+            if self._versions(key) != {key: version}:
+                raise ContractError("Authority witness entry version changed after append")
+        except (BotoCoreError, ClientError) as error:
+            raise ContractError("Authority witness append could not be confirmed") from error
 
     def _reconcile_append(self, key):
         # Only the exact, unique retained version can settle an uncertain PUT.

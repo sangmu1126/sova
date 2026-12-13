@@ -413,6 +413,23 @@ def test_append_compares_retained_body_and_stops_on_disagreement(store, monkeypa
     assert w.latest(APP, UNIT) == {"revision": 1}
 
 
+def test_a_retained_version_read_failure_leaves_the_write_unconfirmed(store, monkeypatch):
+    w = witness(store)
+    client, _ = store
+
+    def lose_version_read(**_):
+        raise ReadTimeoutError(endpoint_url=client.meta.endpoint_url)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(client, "get_object", lose_version_read)
+        with pytest.raises(ContractError, match="append could not be confirmed") as unconfirmed:
+            w.append(APP, UNIT, "opened", {"revision": 1})
+        assert isinstance(unconfirmed.value.__cause__, ReadTimeoutError)
+
+    assert len(versions(store)) == 1
+    assert w.latest(APP, UNIT) == {"revision": 1}
+
+
 def test_oversized_locked_record_is_refused(store):
     w = witness(store)
     client, bucket = store
