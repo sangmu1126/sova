@@ -255,6 +255,8 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 
 `0a2e899`를 고정한 Chromium에서 Keycloak 로그인과 TLS PostgreSQL을 사용해 합성 계측 기록을 조회했다. 공유 호스트의 50.25kWh 가운데 40%인 20.100kWh가 귀속됐고, 전력비는 4.02 USD, 총비용은 22.27 USD로 표시됐다. 계측기 식별자의 비노출, 청구 통화와 다른 추정 통화의 분리, 전용 시험 자원 정리를 확인했다. 계측값과 요금표는 합성 입력이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/onprem-cost-browser.qjTU8v/results`이며 실행 보고서 SHA-256은 `569f343d339e3be3bd3052ce13d6628e1ad14fd2321f26fe725da22c86e9423b`다.
 
+`73cbd59`에서는 비용 추정의 관측 시각·유효 기한과 전력 계량 시작·종료를 따로 표시한다. 새 추정에 과거 계량을 사용한 경우에도 실제 계량 날짜가 보인다. 비용 관측 이후까지 이어지는 계량 기간을 화면에서 거부한다. 실제 Chromium·Keycloak·TLS PostgreSQL에서 동일한 합성 계량 자료의 720시간을 API와 화면에서 대조했다. 관련 백엔드 시험 56개, 콘솔 시험 133개, 브라우저 시험 1개가 통과했다. 전용 DB·인증 컨테이너·네트워크를 회수했다. 실행 보고서 SHA-256은 `62b20d93dfdd1b3db669cee6a8fbb2aa7a5f871607bf68d79e7c8fa7785c60bb`다.
+
 `a653ccc`에서 실제 Collector·Prometheus 저장 시험 두 개와 Alertmanager 전달 시험 두 개를 다시 통과했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/latest-collector.eV7Avo`다. 두 실행의 보고서 SHA-256은 각각 `928fd9b9c7242582afd8a4dba45938213c99c66d0e1b1278c931e1d5fa368f15`와 `9eb84ca664d913bab09f304ef8d12e3582c8324d53e61db1bf442e83d148a647`이다.
 
 ### 개인 GCP 시험에서 관측한 구성의 추정비
