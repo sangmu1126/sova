@@ -138,20 +138,43 @@ def test_an_unreachable_issuer_fails_closed():
     (400, [{"error": "invalid_grant"}], False),
 ])
 def test_only_an_explicit_oauth_grant_refusal_proves_identity_denial(status, body, expected):
+    probe, source = grant_probe(status, body)
+    assert probe.cross_tenant_denied(ISSUER, "outsider", "fixture-password")[0] is expected
+    assert probe.refresh_not_portable(source, ISSUER, "member", "fixture-password")[0] is expected
+
+
+def grant_probe(status, body, *, source_refresh_status=200, source_subject='s-1'):
     source = ISSUER + "-source"
+    numbers = KEY.public_key().public_numbers()
 
     def handle(request):
         if request.method == "GET":
+            if request.url.path.endswith('/certs'):
+                return httpx.Response(200, json={"keys": [
+                    {"kty": "RSA", "kid": "k1", "n": _uint(numbers.n), "e": _uint(numbers.e)}]})
             discovered = str(request.url).removesuffix("/.well-known/openid-configuration")
-            return httpx.Response(200, json={"issuer": discovered, "token_endpoint": discovered + "/token"})
+            return httpx.Response(200, json={"issuer": discovered, "token_endpoint": discovered + "/token",
+                                             "jwks_uri": discovered + "/certs"})
         if str(request.url) == source + "/token":
-            assert parse_qs(request.content.decode())["grant_type"] == ["password"]
-            return httpx.Response(200, json={"refresh_token": "synthetic-source-refresh"})
+            grant = parse_qs(request.content.decode())
+            if grant['grant_type'] == ['password']:
+                return httpx.Response(200, json={"refresh_token": "synthetic-source-refresh",
+                                                 "id_token": token(iss=source)})
+            assert grant['refresh_token'] == ['synthetic-source-refresh']
+            if source_refresh_status == 200:
+                return httpx.Response(200, json={"id_token": token(iss=source, sub=source_subject)})
+            return httpx.Response(source_refresh_status, json={"error": "invalid_grant"})
         return httpx.Response(status, json=body)
 
-    probe = probes(transport=httpx.MockTransport(handle))
-    assert probe.cross_tenant_denied(ISSUER, "outsider", "fixture-password")[0] is expected
-    assert probe.refresh_not_portable(source, ISSUER, "member", "fixture-password")[0] is expected
+    return probes(transport=httpx.MockTransport(handle)), source
+
+
+@pytest.mark.parametrize('source_status,subject', [(400, 's-1'), (200, 'different-subject')])
+def test_refresh_denial_requires_the_same_token_and_subject_to_work_at_its_issuer(source_status, subject):
+    probe, source = grant_probe(400, {'error': 'invalid_grant'}, source_refresh_status=source_status,
+                                source_subject=subject)
+    passed, evidence = probe.refresh_not_portable(source, ISSUER, 'member', 'fixture-password')
+    assert not passed and evidence['source_control_confirmed'] is False
 
 
 def test_discovery_failure_is_not_a_tenant_policy_denial():

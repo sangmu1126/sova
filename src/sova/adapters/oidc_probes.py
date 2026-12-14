@@ -114,6 +114,8 @@ class OidcProbes:
                                     "password": password, "scope": "openid"})
 
     def refresh(self, issuer, refresh_token):
+        if type(refresh_token) is not str or not 1 <= len(refresh_token) <= 32768:
+            return None, "invalid_refresh_credential"
         return self._token(issuer, {"grant_type": "refresh_token",
                                     "refresh_token": refresh_token})
 
@@ -171,6 +173,15 @@ class OidcProbes:
         except (ContractError, KeyError) as failure:
             return None, f"verification failed: {failure}"
 
+    def _refreshed_subject(self, issuer, refresh_token):
+        refreshed, error = self.refresh(issuer, refresh_token)
+        if refreshed is None:
+            return None, error
+        try:
+            return self.verify(issuer, refreshed["id_token"])["sub"], None
+        except (ContractError, KeyError) as failure:
+            return None, f"verification failed: {failure}"
+
     # -- probes ----------------------------------------------------------------
     def fresh_login(self, issuer, username, password):
         """IAM-02: a new sign-in at ``issuer`` yields a verified ID token."""
@@ -185,28 +196,32 @@ class OidcProbes:
         result, error = self._signed_in(issuer, username, password)
         if result is None:
             return False, {"probe": "fresh_refresh", "issuer": issuer, "outcome": error}
-        refreshed, error = self.refresh(issuer, result[0]["refresh_token"])
-        if refreshed is None:
+        subject, error = self._refreshed_subject(issuer, result[0].get("refresh_token"))
+        if subject is None:
             return False, {"probe": "fresh_refresh", "issuer": issuer, "outcome": error}
-        try:
-            claims = self.verify(issuer, refreshed["id_token"])
-        except (ContractError, KeyError) as failure:
-            return False, {"probe": "fresh_refresh", "issuer": issuer,
-                           "outcome": f"verification failed: {failure}"}
-        return claims["sub"] == result[1]["sub"], {
+        same_subject = subject == result[1]["sub"]
+        return same_subject, {
             "probe": "fresh_refresh", "issuer": issuer, "outcome": "verified",
-            "same_subject": claims["sub"] == result[1]["sub"]}
+            "same_subject": same_subject}
 
     def refresh_not_portable(self, source, target, username, password):
         """A refresh token from the source is refused by the target (the reason
         the contract may never assume portability, §8.1)."""
-        tokens, error = self.login(source, username, password)
-        if tokens is None:
-            return False, {"probe": "refresh_not_portable", "outcome": f"source: {error}"}
-        refreshed, error = self.refresh(target, tokens["refresh_token"])
-        return refreshed is None and error == _GRANT_REFUSED, {
+        source_login, error = self._signed_in(source, username, password)
+        if source_login is None:
+            return False, {"probe": "refresh_not_portable", "outcome": f"source: {error}",
+                           "source_control_confirmed": False}
+        tokens, claims = source_login
+        refresh_token = tokens.get("refresh_token")
+        refreshed, error = self.refresh(target, refresh_token)
+        source_control_confirmed = False
+        if refreshed is None and error == _GRANT_REFUSED:
+            subject, _ = self._refreshed_subject(source, refresh_token)
+            source_control_confirmed = subject == claims["sub"]
+        return source_control_confirmed, {
             "probe": "refresh_not_portable",
-            "outcome": "accepted" if refreshed is not None else error}
+            "outcome": "accepted" if refreshed is not None else error,
+            "source_control_confirmed": source_control_confirmed}
 
     def cross_tenant_denied(self, issuer, username, password):
         """IAM-04: another tenant's account cannot sign in at this issuer."""
