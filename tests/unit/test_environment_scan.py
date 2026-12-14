@@ -24,16 +24,21 @@ def specimen(tmp_path, monkeypatch):
             info = tarfile.TarInfo("blobs/sha256/" + value.removeprefix("sha256:"))
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content))
-    scan = {"Metadata": {"ImageID": manifest_digest, "DiffIDs": ["sha256:" + "a" * 64]},
-            "Results": [{"Target": "local unit fixture", "Vulnerabilities": []}]}
+    scan = {"SchemaVersion": 2, "ArtifactType": "container_image", "Trivy": {"Version": "0.76.2"},
+            "CreatedAt": now.isoformat(),
+            "Metadata": {"ImageID": manifest_digest, "DiffIDs": ["sha256:" + "a" * 64],
+                         "OS": {"Family": "alpine", "Name": "3.24.4"}},
+            "Results": [{"Target": "local unit fixture", "Class": "os-pkgs", "Type": "alpine",
+                         "Packages": [{"Name": "haproxy", "Version": "3.4.8-r0"}], "Vulnerabilities": []}]}
     (tmp_path / "scan.json").write_text(json.dumps(scan))
-    summary = {"preflight": "PASS", "counts": {"HIGH": 0, "UNKNOWN": 0}, "observed_at": now.isoformat(),
+    summary = {"preflight": "PASS", "counts": dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0),
+               "observed_at": now.isoformat(),
                "manifest_digest": manifest_digest, "config_digest": config_digest,
                "scanner_report_sha256": hashlib.sha256((tmp_path / "scan.json").read_bytes()).hexdigest(),
                "suppression_used": False, "vulnerability_db": {"UpdatedAt": (now - timedelta(hours=1)).isoformat(),
                "NextUpdate": (now + timedelta(hours=1)).isoformat()}}
     (tmp_path / "scan-summary.json").write_text(json.dumps(summary))
-    image = {"manifest_digest": manifest_digest, "config_digest": config_digest,
+    image = {"kind": "proxy", "manifest_digest": manifest_digest, "config_digest": config_digest,
              "archive_sha256": hashlib.sha256((tmp_path / "canary.oci.tar").read_bytes()).hexdigest()}
     (tmp_path / "image.json").write_text(json.dumps(image))
     monkeypatch.setattr(module, "PROXY_DIGEST", manifest_digest)
@@ -45,7 +50,11 @@ def test_exact_manifest_config_archive_and_fresh_report_are_bound(specimen):
     assert module.verify_scan(path, now)["manifest_digest"] == module.PROXY_DIGEST
 
 
-@pytest.mark.parametrize("change", ["stale_db", "stale_scan", "suppressed", "report_changed", "archive_changed", "manifest_changed", "different_proxy", "findings", "empty_results"])
+@pytest.mark.parametrize("change", [
+    "stale_db", "stale_scan", "report_predates_db", "suppressed", "report_changed", "archive_changed",
+    "manifest_changed", "different_proxy", "findings", "unrecognized_severity", "empty_results",
+    "empty_packages", "scanner_error", "cross_kind", "incomplete_summary",
+])
 def test_bad_or_stale_evidence_is_never_replaced_with_an_old_pass(specimen, change):
     module, path, now = specimen
     summary = json.loads((path / "scan-summary.json").read_text())
@@ -67,12 +76,28 @@ def test_bad_or_stale_evidence_is_never_replaced_with_an_old_pass(specimen, chan
         (path / "image.json").write_text(json.dumps(image))
     elif change == "different_proxy":
         module.PROXY_DIGEST = "sha256:" + "d" * 64
+    elif change == "cross_kind":
+        image = json.loads((path / "image.json").read_text())
+        image["kind"] = "app"
+        (path / "image.json").write_text(json.dumps(image))
+    elif change == "incomplete_summary":
+        del summary["counts"]["UNKNOWN"]
     else:
         scan = json.loads((path / "scan.json").read_text())
-        if change == "findings":
-            scan["Results"][0]["Vulnerabilities"] = [{"Severity": "MEDIUM"}]
-        else:
+        if change in ("findings", "unrecognized_severity"):
+            scan["Results"][0]["Vulnerabilities"] = [{
+                "VulnerabilityID": "fixture-advisory", "PkgName": "haproxy", "InstalledVersion": "3.4.8-r0",
+                "Severity": "MEDIUM" if change == "findings" else "UNREVIEWED",
+            }]
+        elif change == "empty_results":
             scan["Results"] = []
+        elif change == "empty_packages":
+            scan["Results"][0]["Packages"] = []
+        elif change == "scanner_error":
+            scan["Errors"] = ["registry unavailable"]
+        else:
+            assert change == "report_predates_db"
+            scan["CreatedAt"] = (now - timedelta(hours=2)).isoformat()
         (path / "scan.json").write_text(json.dumps(scan))
         summary["scanner_report_sha256"] = hashlib.sha256((path / "scan.json").read_bytes()).hexdigest()
     (path / "scan-summary.json").write_text(json.dumps(summary))

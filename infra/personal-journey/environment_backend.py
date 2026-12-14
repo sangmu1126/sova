@@ -50,7 +50,7 @@ os.execv(cri[0], cri + ['exec', rows[0]['id'], 'psql', '-qXAt', '-v', 'ON_ERROR_
 
 def verify_scan(image_dir, now):
     from prepare_canary import artifact
-    from scan_built_image import bind_config
+    from scan_built_image import bind_config, count_scanned_findings
 
     image = artifact(image_dir)
     summary = json.loads((image_dir / "scan-summary.json").read_text())
@@ -58,14 +58,16 @@ def verify_scan(image_dir, now):
     report = json.loads(report_path.read_text())
     db = summary["vulnerability_db"]
     at = datetime.fromisoformat(summary["observed_at"])
-    if (not at <= now <= at + timedelta(hours=24)
-            or not datetime.fromisoformat(db["UpdatedAt"].replace("Z", "+00:00")) <= now
-            < datetime.fromisoformat(db["NextUpdate"].replace("Z", "+00:00"))
+    collected = datetime.fromisoformat(report["CreatedAt"])
+    updated = datetime.fromisoformat(db["UpdatedAt"])
+    expires = min(datetime.fromisoformat(db["NextUpdate"]), collected + timedelta(hours=24))
+    if (not updated <= collected <= at <= now < expires
             or summary.get("suppression_used") is not False
-            or summary["scanner_report_sha256"] != digest(report_path)
-            or any(x.get("Vulnerabilities") for x in report.get("Results", []))
-            or not report.get("Results")):
+            or summary["scanner_report_sha256"] != digest(report_path)):
         raise Refused("Fresh unsuppressed exact-image scan required")
+    actual = count_scanned_findings(image["kind"], report)
+    if actual != summary["counts"] or any(actual.values()):
+        raise Refused("Image package findings differ from the accepted zero-finding summary")
     bind_config(image, report, image_dir / "canary.oci.tar")
     with tarfile.open(image_dir / "canary.oci.tar") as archive:
         member = archive.extractfile("blobs/sha256/" + image["manifest_digest"].removeprefix("sha256:"))

@@ -11,9 +11,68 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+
+
+SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+_ALPINE = ("os-pkgs", "alpine")
+_PYTHON = ("lang-pkgs", "python-pkg")
+_REQUIRED_PACKAGE_GROUPS = {
+    "app": {_ALPINE, _PYTHON},
+    "db": {_ALPINE},
+    "postgres": {_ALPINE},
+    "proxy": {_ALPINE},
+}
+
+
+def count_scanned_findings(image_kind, scan):
+    """Accept only the package coverage required by these fixed canaries."""
+    try:
+        expected = _REQUIRED_PACKAGE_GROUPS[image_kind]
+        release = scan["Metadata"]["OS"]
+        results = scan["Results"]
+        if (type(scan["SchemaVersion"]) is not int or scan["SchemaVersion"] != 2
+                or scan["ArtifactType"] != "container_image" or scan.get("Errors")
+                or release["Family"] != "alpine" or release.get("EOSL")
+                or not re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}", release["Name"])
+                or not re.fullmatch(r"0\.[0-9]+\.[0-9]+", scan["Trivy"]["Version"])
+                or type(results) is not list or not len(expected) <= len(results) <= 32):
+            raise ValueError("Complete Alpine image scan required")
+        groups = {}
+        counts = dict.fromkeys(SEVERITIES, 0)
+        for result in results:
+            group = result["Class"], result["Type"]
+            rows = result["Packages"]
+            findings = result.get("Vulnerabilities", [])
+            if (group not in expected or result.get("ExperimentalModifiedFindings")
+                    or type(rows) is not list or not 1 <= len(rows) <= 4096
+                    or type(findings) is not list or len(findings) > 2048):
+                raise ValueError("Complete scanner package and finding lists required")
+            packages = set()
+            for package in rows:
+                name, version = package["Name"], package["Version"]
+                if (not all(type(value) is str and 0 < len(value) <= 512 for value in (name, version))
+                        or package.get("Epoch") or package.get("Release")):
+                    raise ValueError("Unknown installed-package representation")
+                packages.add((name, version))
+            seen = groups.setdefault(group, set())
+            if len(packages) != len(rows) or seen & packages:
+                raise ValueError("Repeated package identity in image scan")
+            seen.update(packages)
+            for finding in findings:
+                advisory, severity = finding["VulnerabilityID"], finding["Severity"]
+                if (type(advisory) is not str or not 0 < len(advisory) <= 512 or severity not in counts
+                        or (finding["PkgName"], finding["InstalledVersion"]) not in packages):
+                    raise ValueError("Finding severity or installed package cannot be verified")
+                counts[severity] += 1
+        if groups.keys() != expected:
+            raise ValueError("Required package coverage is absent from the image scan")
+        return counts
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("Invalid image scanner report") from None
 
 
 def bind_config(image, scan, archive):
@@ -81,15 +140,15 @@ def main():
             or any(old["counts"].values())
         ):
             raise ValueError("Do not derive a passing receipt from a blocked image")
-        if any(
-            r.get("Vulnerabilities") for r in scan.get("Results", [])
-        ) or not scan.get("Results"):
-            raise ValueError("Actual raw scan must have results and zero findings")
+        counts = count_scanned_findings(image["kind"], scan)
+        if any(counts.values()):
+            raise ValueError("Actual raw scan must have zero findings")
         a.derive_output.mkdir(mode=0o700, exist_ok=False)
         for name in ("image.json", "canary.oci.tar", "scan.json"):
             os.link(a.image / name, a.derive_output / name)
         summary = {
             **old,
+            "counts": counts,
             "config_digest": binding["config_digest"],
             "config_binding": binding,
             "derived_from_summary_sha256": hashlib.sha256(
@@ -181,24 +240,14 @@ def main():
     result.check_returncode()
     scan = json.loads((a.image / "scan.json").read_text())
     binding = bind_config(image, scan, a.image / "canary.oci.tar")
-    vulnerabilities = [
-        v for r in scan.get("Results", []) for v in r.get("Vulnerabilities", [])
-    ]
-    if (
-        not scan.get("Results")
-        or scan.get("Metadata", {}).get("OS", {}).get("Family") != "alpine"
-    ):
-        raise ValueError("Expected actual Alpine package scan results required")
-    counts = {
-        s: sum(v["Severity"] == s for v in vulnerabilities)
-        for s in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-    }
+    counts = count_scanned_findings(image["kind"], scan)
+    finding_count = sum(counts.values())
     summary = {
         "manifest_digest": image["manifest_digest"],
         "config_digest": binding["config_digest"],
         "config_binding": binding,
         "counts": counts,
-        "preflight": "BLOCK" if vulnerabilities else "PASS",
+        "preflight": "BLOCK" if finding_count else "PASS",
         "observed_at": datetime.now(UTC).isoformat(),
         "vulnerability_db": metadata,
         "vulnerability_db_metadata_sha256": hashlib.sha256(
@@ -216,7 +265,7 @@ def main():
         json.dumps(
             {
                 "manifest": image["manifest_digest"],
-                "findings": len(vulnerabilities),
+                "findings": finding_count,
                 "preflight": summary["preflight"],
             }
         )
