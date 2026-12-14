@@ -81,7 +81,8 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
     ))
     private_file(mount / "client.token", token)
     private_file(mount / "config.json", json.dumps({
-        "version": 1, "application_id": handoff.app, **scope, "side": "target", "deployment_digest": digest,
+        "version": 1, "application_id": handoff.app, "tenant_id": scope["tenant_id"], "run_id": scope["run_id"],
+        "side": "target", "deployment_digest": digest,
         "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
     }))
 
