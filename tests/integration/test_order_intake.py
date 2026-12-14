@@ -744,7 +744,8 @@ def independent_business(control_dsn, *, aws_source=None):
                     sql.Identifier(role), sql.Literal(password)))
     for name, dsn in hosts.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            if not aws_source or name != names["src"]:
+                conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             if name == names["other"]:
                 conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
             else:
