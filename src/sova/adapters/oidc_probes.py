@@ -54,8 +54,13 @@ def _grant_url(value):
 
 
 class OidcProbes:
-    def __init__(self, *, client_id, timeout=10.0, clock=time.time, transport=None):
+    def __init__(self, *, client_id, timeout=10.0, clock=time.time, transport=None, trusted_audiences=()):
+        if (type(trusted_audiences) is not tuple or len(trusted_audiences) > 16
+                or any(type(value) is not str or not 1 <= len(value) <= 255
+                       for value in (client_id, *trusted_audiences))):
+            raise ContractError("Expected a registered client and bounded trusted audiences")
         self.client_id, self.timeout, self.clock = client_id, timeout, clock
+        self.trusted_audiences = frozenset((client_id, *trusted_audiences))
         self.transport = transport  # an httpx transport; the network when None
 
     def _http(self):
@@ -114,12 +119,14 @@ class OidcProbes:
 
     def verify(self, issuer, id_token):
         """Claims of a verified ID token; ContractError when anything is off."""
+        if type(id_token) is not str or len(id_token) > 32768:
+            raise ContractError("Expected a bounded ID token")
         try:
             header_b64, payload_b64, signature_b64 = id_token.split(".")
             header, claims = json.loads(_b64(header_b64)), json.loads(_b64(payload_b64))
         except ValueError as error:
             raise ContractError("Malformed ID token") from error
-        if header.get("alg") != "RS256":
+        if type(header) is not dict or type(claims) is not dict or header.get("alg") != "RS256":
             raise ContractError("Only RS256 ID tokens are accepted")
         try:
             with self._http() as http:
@@ -137,14 +144,21 @@ class OidcProbes:
                           padding.PKCS1v15(), hashes.SHA256())
         except InvalidSignature as error:
             raise ContractError("ID token signature does not verify") from error
-        audience = claims.get("aud")
-        audience = [audience] if isinstance(audience, str) else list(audience or ())
+        raw_audience = claims.get("aud")
+        audience = [raw_audience] if type(raw_audience) is str else raw_audience
+        if (type(audience) is not list or not audience or len(audience) > len(self.trusted_audiences)
+                or any(type(value) is not str or value not in self.trusted_audiences for value in audience)
+                or len(set(audience)) != len(audience) or self.client_id not in audience
+                or ((len(audience) > 1 or "azp" in claims) and claims.get("azp") != self.client_id)):
+            raise ContractError("ID token issued for a different or unregistered audience")
         now = self.clock()
-        if claims.get("iss") != issuer or self.client_id not in audience:
-            raise ContractError("ID token issued by or for someone else")
+        subject = claims.get("sub")
+        if (claims.get("iss") != issuer or type(subject) is not str or not 1 <= len(subject) <= 255
+                or not subject.isascii() or not subject.isprintable() or not subject.strip()):
+            raise ContractError("ID token issuer or subject differs from the required contract")
         issued, expires = claims.get("iat"), claims.get("exp")
         if (type(issued) is not int or type(expires) is not int
-                or issued > now + _SKEW or expires <= now - _SKEW):
+                or issued >= expires or issued > now + _SKEW or expires <= now - _SKEW):
             raise ContractError("ID token outside its lifetime")
         return claims
 

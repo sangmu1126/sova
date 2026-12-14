@@ -62,7 +62,8 @@ def probes(**kwargs):
 
 def test_a_valid_token_verifies():
     assert probes().verify(ISSUER, token())["sub"] == "s-1"
-    assert probes().verify(ISSUER, token(aud=["other", "orders-web"]))["sub"] == "s-1"
+    assert probes(trusted_audiences=("registered-other",)).verify(
+        ISSUER, token(aud=["registered-other", "orders-web"], azp="orders-web"))["sub"] == "s-1"
 
 
 @pytest.mark.parametrize("claims", [
@@ -72,10 +73,24 @@ def test_a_valid_token_verifies():
     {"iat": NOW + 600},
     {"exp": None},
     {"iat": "yesterday"},
+    {"iat": NOW + 15, "exp": NOW + 10},
+    {"sub": None},
+    {"sub": ""},
+    {"azp": "another-client"},
+    {"aud": ["orders-web", "unregistered-other"], "azp": "orders-web"},
+    {"aud": {"orders-web": True}},
+    {"aud": ["orders-web", None]},
 ])
 def test_a_correctly_signed_token_with_wrong_claims_is_refused(claims):
     with pytest.raises(ContractError):
         probes().verify(ISSUER, token(**claims))
+
+
+@pytest.mark.parametrize('extra', [{}, {'azp': 'registered-other'}])
+def test_shared_registered_audience_requires_the_correct_authorized_party(extra):
+    with pytest.raises(ContractError):
+        probes(trusted_audiences=('registered-other',)).verify(
+            ISSUER, token(aud=['orders-web', 'registered-other'], **extra))
 
 
 def test_unsigned_unknown_key_and_other_signer_are_refused():
