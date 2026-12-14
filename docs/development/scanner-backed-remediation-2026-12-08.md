@@ -14,3 +14,9 @@
 검증 기록 SHA-256은 `267b147cb4ba24feb10523e75f5c269ab86dec960090d74e4ce212ecbad6b292`다. 원문·두 이미지·별도 재검사 결과는 `local-dev-records/sova-scanned-kind-remediation-20261208-gyw7a9`에 있다. PostgreSQL 시계와 시험 전용 kind·DB·네트워크 제거를 확인했다. 첫 시험은 승인 기록이 없을 때 반환하는 오류의 종류를 시험에서 잘못 기대해 중단됐고, 거부 동작은 그대로 유지한 뒤 재시험했다.
 
 이 실행에서 도구 버전 변경은 시험용으로 준비했고, 보조 리허설 입력은 통제된 시험값이다. AI가 Harbor에서 만든 변경 후보를 실제로 배포하고, 별도 안전한 구버전으로 복귀한 실험은 [샌드박스 기록](../design/sandbox.md)에 있다.
+
+## 12월 15일 갱신한 검사 DB에서 재평가
+
+같은 OCI 이미지를 12월 14일 13:06 UTC 갱신한 Trivy DB로 검사했다. 이전 이미지의 알려진 발견 15건에 심각도 미확인 6건이 추가됐다. 후보 발견은 0건이었다. 전용 kind에서 기존 앱의 HTTP 응답과 실제 이미지 digest를 유지했고, 원장은 후보의 계획 생성과 큐 등록을 모두 차단했다. 이번 실행의 통과 기준은 미확인 발견이 포함된 후보 절차에서 변경을 보류하는 것이었다. 별도 운영 승인이나 새 이미지 배포는 없었다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/scanner-qualified.w8f0qmta/qualification`이다. 업무 기록 SHA-256은 `a38ed479249a639a5d063e24c6c51bf899e95c7c55a1eda92860d763393146b8`, 실행 기록은 `d24128e6c2024747f61a855951e3386100fc0fe53ee8bdf2328b6b0fe953c27b`다. 전용 kind 클러스터와 DB 제거를 확인했다.
