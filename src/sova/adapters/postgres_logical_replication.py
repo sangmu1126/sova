@@ -276,20 +276,28 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._confirmed_position(conn, position)
 
     def _apply_final_changes(self):
+        self._require_source_fenced()
         self._verify_source_reader()
-        self._publication()
+        publication, slot = self._publication(), self._slot()
         subscription = self._subscription()
-        if subscription is not None:
-            if not subscription["enabled"]:
-                return  # readback remains UNKNOWN while replication is paused
-            # Each poll sees a current slot position without repeated TLS setup.
-            with self._autocommit("source") as conn:
-                position = conn.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
-                deadline = time.monotonic() + self.final_sync_wait_seconds
-                while not self._confirmed_position(conn, position):
-                    if time.monotonic() >= deadline:
-                        return  # left running for repair; the readback stays UNKNOWN
-                    time.sleep(0.05)
+        if subscription is None or not subscription["enabled"]:
+            # During a retry, cleanup might already have disabled or removed the
+            # subscriber. Preserve the remaining WAL unless parity is proven.
+            if subscription is not None or publication is not None or slot is not None:
+                equal, _ = self._final_content_equal()
+                if equal:
+                    self.release_replication()
+            return
+        if publication is None or slot is None:
+            return
+        # Each poll sees a current slot position without repeated TLS setup.
+        with self._autocommit("source") as conn:
+            position = conn.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
+            deadline = time.monotonic() + self.final_sync_wait_seconds
+            while not self._confirmed_position(conn, position):
+                if time.monotonic() >= deadline:
+                    return  # left running for repair; the readback stays UNKNOWN
+                time.sleep(0.05)
         with self.connect(self.target_db) as target:
             self._copy_sequences(target)
         self.release_replication()
@@ -324,11 +332,15 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(
                     sql.Identifier(self.name)))
 
-    def _check_apply_final_changes(self):
+    def _final_content_equal(self):
         source, source_sequences = self._content_and_sequences("source")
         target, target_sequences = self._content_and_sequences("target")
-        released, detail = self.replication_released()
         rows = {t: [source[t]["rows"], target[t]["rows"]] for t in source}
-        return source == target and source_sequences == target_sequences and released, {
+        return source == target and source_sequences == target_sequences, {
             "rows": rows, "content_equal": source == target,
-            "sequences_equal": source_sequences == target_sequences, "replication_left": detail}
+            "sequences_equal": source_sequences == target_sequences}
+
+    def _check_apply_final_changes(self):
+        equal, content = self._final_content_equal()
+        released, detail = self.replication_released()
+        return equal and released, {**content, "replication_left": detail}

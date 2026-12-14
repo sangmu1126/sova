@@ -176,6 +176,25 @@ def test_an_aborted_handoff_releases_the_slot(cdc_world, logical):
     assert world.can_write("source", "app")  # the source was never paused
 
 
+def test_missing_subscriber_keeps_uncopied_changes_and_their_repair_path(cdc_world, logical):
+    world = cdc_world
+    adapter = world.adapter()
+    for action in ("stage_target", "start_sync"):
+        apply(adapter, action)
+    subscriber = sql.Identifier(adapter.name)
+    with logical["connect"](logical["names"]["tgt"]) as conn:
+        conn.autocommit = True
+        conn.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(subscriber))
+        conn.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name=NONE)").format(subscriber))
+        conn.execute(sql.SQL("DROP SUBSCRIPTION {}").format(subscriber))
+    super(LogicalReplicationWorld, world).business_write(3)
+    for action in ("pause_admission", "fence_source_writes", "apply_final_changes"):
+        apply(adapter, action)
+    assert readback(adapter, "apply_final_changes") == EffectStatus.UNKNOWN
+    assert adapter._publication() is not None and adapter._slot() is not None
+    assert not world.can_write("target", "app")
+
+
 def test_a_logical_replication_handoff_completes_through_the_control_plane(
         postgres_database, logical):
     names, app = logical["names"], logical["app"]
