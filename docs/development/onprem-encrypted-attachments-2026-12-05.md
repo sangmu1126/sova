@@ -207,6 +207,12 @@ ARM64 Versity의 전용 버킷과 실제 TLS OpenBao Agent를 같은 시험에 �
 
 SDK 계측을 포함한 중계 실행 중 앱의 Transit 인증서를 40회 교체했고 마지막 키 버전은 163이었다. 지속 시험과 실제 스토리지 자격·인증서 거부 시험이 모두 통과했다. 앞서 관측한 TLS 오류는 재현되지 않아 원인은 미확정이다. 원문은 `local-dev-records/sova-attachment-observer-dec13-M3jdvC/dense`에 있다. 상태 파일과 JUnit SHA-256은 각각 `99ac45a8a5e290c2e04c1b71bc40afebf276ec6aabab608e23a08a536b9446f4`, `0b990531ab31db803aad97f96a0bb49cf5f7736a1f2937a2f8e43348c82570d7`이다. 고정 소스와 OpenBao 실행 파일의 해시, 시험 컨테이너와 볼륨 제거를 확인했다.
 
+### 12월 15일 브라우저 재접속 뒤 첨부 확인
+
+파일 업로드 결과가 미확정이면, 같은 탭에서 새로고침한 뒤 같은 파일을 다시 선택해 기존 첨부 ID로 확인할 수 있다. 탭의 세션 저장소에는 방·첨부 ID와 세션의 키로 계산한 파일 확인값만 보관한다. 확인이 끝나거나 세션이 바뀌면 탭의 확인 기록을 제거한다.
+
+`a565019`의 실제 Chromium 상담 앱과 TLS PostgreSQL에서 PUT을 한 번 커밋시킨 직후 시험 서버가 응답을 HTTP 503으로 바꿨다. 새로고침 뒤 내용이 다른 파일은 요청을 보내기 전에 거부됐다. 원래 파일은 같은 ID로 HTTP 200을 받았고 실제 내려받은 파일과 원문이 같았다. 저장 객체, 완료 DB 행, 첨부 감사 기록은 각각 한 건이었다. 이 브라우저 시험은 로컬 파일 저장소와 합성 자료를 사용했다. 전용 DB와 파일 정리까지 확인했으며 원문 `local-dev-records/sova-dec15-production-BxRjzDff/attachment-browser.XAE415/results/run.json`의 SHA-256은 `4f371122b05602022bca09953f8b29f9f634fe77cd7fde13673c9bceaf23ed4b`다.
+
 ### 12월 13일 이전 원장의 버전 보존과 사설 CA
 
 Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Versity에서는 버전 관리 상태와 쓰기 버전이 모두 없었다. `c63d1af`부터 실제 원장 항목을 추가하기 전에 Object Lock과 버전 보존을 함께 조회한다. 이 환경에서 원장을 추가하려는 호출을 거부하고 독립 조회로 기록이 0건임을 확인했다. 버전 보관 경로가 있는 전용 저장소에서는 기록 1건을 추가한 뒤 버전이 지정된 내용과 잠금을 다시 읽었다. [버킷 버전 관리 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html) · [Object Lock 구성 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html)
