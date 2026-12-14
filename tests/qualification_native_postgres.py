@@ -237,7 +237,7 @@ def main(argv=None):
     parser.add_argument("--suite",
                         choices=("intake", "intake-status", "authority", "journey", "history", "ai-upgrade", "ai-model",
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
-                                 "alert-delivery", "independence", "attachment-rotation", "ai-transport",
+                                 "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "program", "collector", "subscription"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
@@ -355,7 +355,7 @@ def main(argv=None):
             "tests/unit/test_handoff_readiness.py",
         )
         selector = None
-    elif args.suite in ("attachment-rotation", "consultation-transition"):
+    elif args.suite in ("attachment-rotation", "attachment-browser", "consultation-transition"):
         suite_env, storage_ca = owned_object_storage(parser)
         openbao = Path(os.environ.get("SOVA_TEST_OPENBAO_BINARY", ""))
         if (not openbao.is_absolute() or not openbao.is_file()
@@ -374,6 +374,22 @@ def main(argv=None):
                                        "unauthorized_storage_principal_and_wrong_cert_hostname"), 420
             if storage_ca is None:
                 selector += " or conditional_conflict_only_reads_the_existing_real_encrypted_attachment"
+        elif args.suite == "attachment-browser":
+            if storage_ca is None or not all(
+                path is not None and path.is_absolute() and path.is_file()
+                for path in (args.browser_node, args.browser_executable)
+            ) or args.browser_tools is None or not args.browser_tools.is_absolute() or not all(
+                (args.browser_tools / name).is_file()
+                for name in ("node_modules/playwright-core/index.mjs", "package-lock.json")
+            ):
+                parser.error("Encrypted attachment browser qualification requires direct TLS storage and explicit local Chromium tools")
+            tests = ("tests/integration/test_onprem_object_encryption.py",)
+            selector = "consultation_browser_confirms_encrypted_upload_after_response_loss"
+            suite_env.update({
+                "SOVA_TEST_CONSULTATION_BROWSER_TOOLS": str(args.browser_tools),
+                "SOVA_TEST_CONSULTATION_BROWSER_EXECUTABLE": str(args.browser_executable),
+                "SOVA_TEST_CONSULTATION_BROWSER_NODE": str(args.browser_node),
+            })
         else:
             tests, selector, suite_timeout = ("tests/integration/test_consultation_data_transition.py",), None, 420
     elif args.suite == "ai-transport":
@@ -515,7 +531,7 @@ def main(argv=None):
         "missing_client_certificate_denied": transport_denials,
     }
     generated = []
-    if args.suite in ("attachment-rotation", "consultation-transition"):
+    if args.suite in ("attachment-rotation", "attachment-browser", "consultation-transition"):
         report["s3_tls_path"] = "direct" if storage_ca is not None else "relay"
     if args.suite == "authority":
         report["s3_tls_path"] = "direct" if storage_ca is not None else "http-fixture"
@@ -524,6 +540,7 @@ def main(argv=None):
             report["s3_trust_sha256"] = file_digest(trust, "sha256").hexdigest()
     if identity_owner:
         report["identity_owner"] = identity_owner
+    if identity_owner or args.suite == "attachment-browser":
         with args.browser_executable.open("rb") as executable:
             report["browser_executable_sha256"] = file_digest(executable, "sha256").hexdigest()
         report["browser_driver_lock_sha256"] = sha256((args.browser_tools / "package-lock.json").read_bytes()).hexdigest()
@@ -597,13 +614,18 @@ def main(argv=None):
         sources.extend(repo / "tests" / path for path in (
             "adapter_conformance.py", "postgres_fixtures.py", "integration/test_order_intake.py",
         ))
-    if args.suite == "attachment-rotation":
+    if args.suite in ("attachment-rotation", "attachment-browser"):
         report["openbao_sha256"] = args.openbao_sha256
         sources.extend(repo / path for path in (
             "tests/integration/test_consultation_workload.py", "tests/postgres_fixtures.py", "tests/s3_fixtures.py",
             "examples/consultation/schema.sql",
         ))
         sources.extend(sorted((repo / "examples/consultation").glob("*.py")))
+    if args.suite == "attachment-browser":
+        sources.extend(repo / "tests" / name for name in (
+            "qualification_consultation_attachment_browser.mjs", "qualification_orders.py",
+        ))
+        sources.extend(repo / "examples/consultation/web" / name for name in ("index.html", "app.js", "style.css"))
     if args.suite == "consultation":
         sources.extend(sorted((repo / "examples/consultation").glob("*.py")))
         sources.append(repo / "tests/postgres_fixtures.py")
@@ -885,6 +907,17 @@ def main(argv=None):
         if args.suite == "attachment-rotation":
             expected_tests = 5 if storage_ca is None else 4
             report["passed"] = report["passed"] and counts["tests"] == expected_tests and counts["skipped"] == 0
+        if args.suite == "attachment-browser":
+            evidence = output / "encrypted-browser-attachment.json"
+            report["passed"] = report["passed"] and counts["tests"] == 1 and counts["skipped"] == 0 and evidence.is_file()
+            if evidence.is_file():
+                raw = evidence.read_bytes()
+                report["encrypted_attachment_browser_sha256"] = sha256(raw).hexdigest()
+                report["passed"] = report["passed"] and json.loads(raw) == {
+                    "initial_status": 503, "replay_status": 200, "different_file_denied_without_request": True,
+                    "downloaded_bytes_match": True, "browser_page_errors": 0, "encrypted_objects": 1,
+                    "ready_rows": 1, "ready_audit_events": 1,
+                }
         if args.suite == "authority":
             receipts = {}
             for phase, persisted in (("after-storage", 1), ("before-storage", 0)):

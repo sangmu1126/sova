@@ -15,7 +15,7 @@ import ssl
 import subprocess
 from threading import Event, Thread
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -1348,6 +1348,88 @@ def test_consultation_attachment_api_remains_usable_during_storage_rotation(
     assert failed.status_code == 503 and failed.json() == {"error": "object_store_unavailable"}
     replace_token(credential_file, json.dumps(second))
     assert app.get(next_uri).content == payload
+
+
+@pytest.mark.postgres
+def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
+    consultation, protected_store, tmp_path,
+):
+    import psycopg
+    from psycopg import sql
+    from starlette.responses import JSONResponse
+
+    from examples.consultation.operator import invite
+    from examples.consultation.service import create_app
+    from qualification_orders import serve
+
+    tools = os.environ.get("SOVA_TEST_CONSULTATION_BROWSER_TOOLS")
+    node = os.environ.get("SOVA_TEST_CONSULTATION_BROWSER_NODE")
+    executable = os.environ.get("SOVA_TEST_CONSULTATION_BROWSER_EXECUTABLE")
+    if not all((tools, node, executable)):
+        pytest.skip("Requires the pinned Chromium qualification")
+    objects, gateway, bucket = protected_store
+    if urlsplit(gateway.meta.endpoint_url).scheme != "https":
+        pytest.fail("Browser qualification requires direct HTTPS object storage")
+    browser_tls = tmp_path / "browser-tls"
+    browser_tls.mkdir(mode=0o700)
+    cert, key = certificate(browser_tls)
+    store, schema = consultation["store"], consultation["schema"]
+    with psycopg.connect(consultation["dsn"], autocommit=True) as owner:
+        code = invite(owner, schema, consultation["users"][0]["user_id"],
+                      datetime.now(UTC) + timedelta(minutes=2))
+
+    app = None
+    handled_puts = []
+
+    async def dispatch(scope, receive, send):
+        await app(scope, receive, send)
+
+    content = b"synthetic document for encrypted browser qualification"
+    driver = Path(__file__).resolve().parents[1] / "qualification_consultation_attachment_browser.mjs"
+    with serve(dispatch, certificate=cert, key=key) as origin:
+        app = create_app(store, origin=origin, objects=objects, telemetry=consultation["telemetry"])
+
+        @app.middleware("http")
+        async def lose_first_upload_response(request, call_next):
+            response = await call_next(request)
+            if request.method != "PUT" or "/attachments/" not in request.url.path:
+                return response
+            handled_puts.append(response.status_code)
+            if handled_puts == [200]:
+                return JSONResponse({"error": "object_store_unavailable"}, status_code=503)
+            return response
+
+        result = subprocess.run(
+            [node, str(driver)], input=json.dumps({
+                "tools": tools, "executable": executable, "certificate": str(cert),
+                "origin": origin, "invite": code, "content": base64.b64encode(content).decode("ascii"),
+            }), text=True, capture_output=True, timeout=45, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        receipt = json.loads(result.stdout)
+    assert handled_puts == [200, 200]
+    attachment_id = receipt.pop("attachment_id")
+    assert re.fullmatch(r"[a-f0-9-]{36}", attachment_id)
+    entries = gateway.list_objects_v2(Bucket=bucket).get("Contents", [])
+    assert [entry["Key"] for entry in entries] == [f"{PREFIX}/{attachment_id}"]
+    with gateway.get_object(Bucket=bucket, Key=entries[0]["Key"])["Body"] as stored:
+        ciphertext = stored.read()
+        assert ciphertext.startswith(b"vault:v1:") and content not in ciphertext
+    with psycopg.connect(consultation["dsn"]) as owner:
+        assert owner.execute(
+            sql.SQL("SELECT attachment_id::text FROM {}.attachments WHERE state='ready'").format(sql.Identifier(schema))
+        ).fetchall() == [(attachment_id,)]
+        assert owner.execute(
+            sql.SQL("SELECT count(*) FROM {}.audit WHERE event='attachment_ready'").format(sql.Identifier(schema))
+        ).fetchone() == (1,)
+    assert receipt == {
+        "initial_status": 503, "replay_status": 200, "different_file_denied_without_request": True,
+        "downloaded_bytes_match": True, "browser_page_errors": 0,
+    }
+    Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"], "encrypted-browser-attachment.json").write_text(
+        json.dumps(receipt | {"encrypted_objects": 1, "ready_rows": 1, "ready_audit_events": 1},
+                   sort_keys=True) + "\n",
+    )
 
 
 @pytest.mark.postgres
