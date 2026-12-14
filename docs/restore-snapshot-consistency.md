@@ -58,3 +58,5 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 `a0b034f`부터 복구 파일의 준비·설치·정리에 처음 확인한 운영자 전용 디렉터리의 같은 파일 디스크립터를 쓴다. 다운로드 중 폴더가 옮겨지거나 바뀌거나 공개 권한이 생기면 설치를 중단하고 임시 파일을 정리한다. 같은 이름의 출력이 중간에 생겨도 덮어쓰지 않는다. 이전 구현에서 폴더 변경 시험 세 건이 실패했고, 수정 뒤 출력 경로 시험 다섯 개를 통과했다.
 
 `17421c5`에서 실제 HTTPS 저장소를 재시작하고 PostgreSQL 17의 지정 지점 복구를 다시 실행했다. 지정 시점까지의 주문 두 건을 복원했고 이후 주문을 제외했다. 복구본의 쓰기 차단과 저장소·DB 정리를 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/pitr-directory-retest.SkIXVK`이며 보고서 SHA-256은 `5ada883990cf8e503ed2ec839dfdce4c0a7a4df405225f3177bdbbfb9a210d1c`다.
+
+`c4a57b5`에서 복구와 비용 집계가 같은 안전한 파일 발행 방식을 사용하도록 바꾼 뒤 HTTPS 저장소 재기동과 실제 복구를 다시 통과했다. 복구 경로는 실행 사용자 전용 디렉터리를 계속 요구한다. 실행 보고서 SHA-256은 `f2e3a225939897da58d535dd3b3e8462933fb9f74dd81404a27ecbeb8222b6e1`이며, 시험 저장소 컨테이너와 볼륨은 제거했다.
