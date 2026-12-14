@@ -138,17 +138,23 @@ def project_go_scan(image_layout, *, inventory, profile, database_content_sha256
                              profile.fingerprint, inventory.coverage, tuple(findings), observed, expires)
 
 
-def _package_identity(package, ecosystem):
-    name, version = package["Name"], package["Version"]
+def _package_key(ecosystem, name, version):
     if not all(type(item) is str and 0 < len(item) <= 512 for item in (name, version)):
         raise ContractError("A scanner package is missing a name or version")
+    if ecosystem == "pypi":
+        # PyPA specifies this identity for distribution lookups. Keep the
+        # measured component ID and version in the resulting evidence.
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", name):
+            raise ContractError("Invalid PyPI package name")
+        name = re.sub(r"[-_.]+", "-", name).lower()
+    return ecosystem, name, version
+
+
+def _package_identity(package, ecosystem):
     release, epoch = package.get("Release", ""), package.get("Epoch", 0)
     if ecosystem != "deb" and (epoch or release):
         raise ContractError("Unsupported package version representation")
-    installed = trivy_package_version(package)
-    if len(installed) > 512:
-        raise ContractError("Unsupported package version length")
-    return ecosystem, name, installed
+    return _package_key(ecosystem, package["Name"], trivy_package_version(package))
 
 
 def project_debian_python_scan(image_layout, *, inventory, profile, database_content_sha256, debian_version, **observation):
@@ -179,7 +185,7 @@ def _project_python_scan(image_layout, *, inventory, profile, database_content_s
     if (inventory.image_digest != manifest or profile.scanner_version != scanner
             or profile.database_digest != digest(database_content_sha256) or not inventory.observed_at <= observed < expires):
         raise ContractError("The scan differs from its registered image, inventory or scanner")
-    components = {(item.ecosystem, item.name, item.version): item for item in inventory.components}
+    components = {_package_key(item.ecosystem, item.name, item.version): item for item in inventory.components}
     if (len(components) != len(inventory.components) or {key[0] for key in components} != expected_ecosystems):
         raise ContractError(f"Unique {family} and Python components are required")
     matched, findings, ecosystems = set(), [], set()
@@ -200,7 +206,7 @@ def _project_python_scan(image_layout, *, inventory, profile, database_content_s
             matched.update(keys)
             ecosystems.add(ecosystem)
             for row in rows:
-                package = ecosystem, row["PkgName"], row["InstalledVersion"]
+                package = _package_key(ecosystem, row["PkgName"], row["InstalledVersion"])
                 if package not in keys:
                     raise ContractError("Scanner finding does not match a package in its result")
                 component = components[package]

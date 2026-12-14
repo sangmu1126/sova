@@ -153,7 +153,8 @@ def test_scanner_advisories_require_registered_go_packages_and_keep_coverage(tmp
 
 
 @pytest.mark.parametrize("family", ["debian", "alpine"])
-@pytest.mark.parametrize("case", ["good", "missing-python", "changed-epoch", "foreign-finding", "suppressed", "foreign-os"])
+@pytest.mark.parametrize("case", ["good", "pypi-alias", "pypi-duplicate", "pypi-version", "missing-python",
+                                  "changed-epoch", "foreign-finding", "suppressed", "foreign-os"])
 def test_layered_scan_requires_exact_os_and_application_package_evidence(tmp_path, layout, now, family, case):
     manifest, config, _ = layout
     if family == "debian":
@@ -167,20 +168,29 @@ def test_layered_scan_requires_exact_os_and_application_package_evidence(tmp_pat
     inventory = AssetInventory(
         ResourceScope("tenant", "app", "source", "image"), "revision-one", "1" * 64, manifest["digest"][7:],
         "2" * 64, "3" * 64, "collector", Coverage.PARTIAL,
-        (Component("system-runtime", "system-library", installed, system), Component("python-lib", "library", "1.0", "pypi")),
+        (Component("system-runtime", "system-library", installed, system), Component("python-lib", "library-core", "1.0", "pypi")),
         now - timedelta(seconds=1), now + timedelta(minutes=2),
     )
     profile = ScannerProfile("trivy", "0.76.2", "a" * 64, True, False, case == "suppressed", tuple(Severity))
     finding = {"VulnerabilityID": "TEST-FINDING", "PkgName": "system-library", "InstalledVersion": installed, "Severity": "UNKNOWN"}
     result_family = "unregistered" if case == "foreign-os" else family
     results = [{"Target": "fixture", "Class": "os-pkgs", "Type": result_family, "Packages": [package], "Vulnerabilities": [finding]},
-               {"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg", "Packages": [{"Name": "library", "Version": "1.0"}]}]
+               {"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg",
+                "Packages": [{"Name": "library-core", "Version": "1.0"}]}]
+    if case == "pypi-alias":
+        results[1]["Packages"][0]["Name"] = "Library__Core"
+        results[1]["Vulnerabilities"] = [{"VulnerabilityID": "PYTHON-FINDING", "PkgName": "library.core",
+                                          "InstalledVersion": "1.0", "Severity": "HIGH"}]
+    if case == "pypi-duplicate":
+        results[1]["Packages"].append({"Name": "library_core", "Version": "1.0"})
+    if case == "pypi-version":
+        results[1]["Packages"][0] = {"Name": "Library__Core", "Version": "1.1"}
     if case == "missing-python":
         results.pop()
     if case == "changed-epoch":
         package["Epoch"] = 2
     if case == "foreign-finding":
-        finding["PkgName"] = "library"
+        finding["PkgName"] = "library-core"
     document = {"SchemaVersion": 2, "CreatedAt": now.isoformat(), "Trivy": {"Version": "0.76.2"},
                 "ArtifactType": "container_image", "Metadata": {"ImageID": config["digest"],
                     "DiffIDs": ["sha256:" + "1" * 64], "OS": {"Family": family, "Name": release}}, "Results": results}
@@ -194,10 +204,13 @@ def test_layered_scan_requires_exact_os_and_application_package_evidence(tmp_pat
             manifest_digest=manifest["digest"], report=report, report_digest=hashlib.sha256(report).hexdigest(),
             database_metadata=database, database_digest=hashlib.sha256(database).hexdigest(), now=now)
 
-    if case == "good":
+    if case in ("good", "pypi-alias"):
         result = project()
         assert result.coverage == Coverage.PARTIAL and result.valid_until == inventory.valid_until
-        assert len(result.findings) == 1 and result.findings[0].severity == Severity.UNKNOWN
+        expected = {"system-runtime": Severity.UNKNOWN}
+        if case == "pypi-alias":
+            expected["python-lib"] = Severity.HIGH
+        assert {item.component_id: item.severity for item in result.findings} == expected
     else:
         with pytest.raises(ContractError):
             project()
