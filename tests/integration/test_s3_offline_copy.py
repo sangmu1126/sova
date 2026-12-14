@@ -9,6 +9,7 @@ one is refused, and nothing is ever written. No cloud resource is touched.
 """
 
 import hashlib
+import json
 
 from adapter_conformance import HandoffAdapterConformance, SEQUENCES, apply, readback
 from botocore.exceptions import ClientError
@@ -129,3 +130,57 @@ def test_more_objects_than_the_bound_read_back_unknown_and_refuse_to_copy(s3_sto
     with pytest.raises(ContractError):
         apply(bounded, "copy_content")
     assert world.content("target") != world.content("source")  # nothing half-copied
+
+
+@pytest.mark.parametrize('fence', ['reopened', 'admission-only'])
+def test_target_activation_requires_current_source_write_fence(world, fence):
+    run(world, 'verify_final_state')
+    if fence == 'reopened':
+        world.reopen_source()
+    else:
+        source, bucket = world.root['source'], world.buckets['source']
+        policy = json.loads(source.get_bucket_policy(Bucket=bucket)['Policy'])
+        policy['Statement'] = [statement for statement in policy['Statement']
+                               if statement.get('Sid') != 'SovaHandoffFenceWrites']
+        source.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
+        assert not world.can_write('source', 'app')
+    with pytest.raises(ContractError, match='Source object write fence'):
+        apply(world.adapter(), 'activate_target')
+    assert not world.can_write('target', 'app')
+    assert world.route() == world.route_of('source')
+
+
+def test_target_activation_does_not_grant_a_second_target_writer(world):
+    run(world, 'verify_final_state')
+    world.side('target')[2].open_writer('other')
+    assert world.can_write('target', 'other') and not world.can_write('target', 'app')
+    with pytest.raises(ContractError, match='Unexpected object target writer'):
+        apply(world.adapter(), 'activate_target')
+    assert not world.can_write('target', 'app')
+    assert world.route() == world.route_of('source')
+
+
+def test_route_refuses_reopened_source_even_if_target_is_writable(world):
+    run(world, 'activate_target')
+    world.reopen_source()
+    assert world.can_write('source', 'app') and world.can_write('target', 'app')
+    with pytest.raises(ContractError, match='Single object writer'):
+        apply(world.adapter(), 'commit_route')
+    assert world.route() == world.route_of('source')
+    world.move_route('target')
+    assert readback(world.adapter(), 'commit_route') == EffectStatus.UNKNOWN
+
+
+def test_route_preserves_pending_source_upload_and_refuses_switch(world):
+    run(world, 'activate_target')
+    client, bucket = world.root['source'], world.buckets['source']
+    key = 'exports/pending-cutover.bin'
+    upload = client.create_multipart_upload(Bucket=bucket, Key=key)['UploadId']
+    try:
+        with pytest.raises(ContractError, match='Single object writer'):
+            apply(world.adapter(), 'commit_route')
+        uploads = client.list_multipart_uploads(Bucket=bucket).get('Uploads', ())
+        assert any(item['UploadId'] == upload for item in uploads)
+        assert world.route() == world.route_of('source')
+    finally:
+        client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload)

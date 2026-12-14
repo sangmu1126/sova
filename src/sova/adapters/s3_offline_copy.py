@@ -79,6 +79,7 @@ class S3OfflineCopyAdapter:
         self.adapter_id, self.route = adapter_id, route
         self.sides = {"source": source, "target": target}
         self.app, self.writers = app_principal, writers
+        self.other_writers = tuple(writer for writer in writers if writer != app_principal)
         self.max_objects, self.accept_history_loss = max_objects, accept_history_loss
 
     # -- EffectAdapter -------------------------------------------------------
@@ -247,7 +248,7 @@ class S3OfflineCopyAdapter:
     def _check_verify_return_target(self):
         staged, detail = self._check_stage_target()
         uploads = self._uploads("target")
-        return staged and not uploads, {**detail, "uploads_in_progress": uploads[:20]}
+        return staged and not uploads, {**detail, "pending_upload_count": len(uploads)}
 
     def _start_sync(self):
         self._copy()
@@ -274,7 +275,7 @@ class S3OfflineCopyAdapter:
         denied = self._access("source").denied(self.writers, by="FenceWrites")
         uploads = self._uploads("source")
         return all(denied.values()) and not uploads, {
-            "source_writers_fenced": denied, "uploads_in_progress": uploads[:20]}
+            "source_writers_fenced": denied, "pending_upload_count": len(uploads)}
 
     def _copy(self):
         source, target = self._inventory("source"), self._inventory("target")
@@ -318,20 +319,32 @@ class S3OfflineCopyAdapter:
                                 "history_loss_accepted": self.accept_history_loss}
 
     def _activate_target(self):
+        if not all(self._access("target").denied(self.other_writers).values()):
+            raise ContractError("Unexpected object target writer remains")
+        fenced, _ = self._check_fence_source_writes()
+        if not fenced:
+            raise ContractError("Source object write fence could not be confirmed")
         self._access("target").open_writer(self.app)
 
     def _check_activate_target(self):
         target = self._access("target")
         writable = target.writable_by(self.app)
-        others = target.denied(tuple(w for w in self.writers if w != self.app))
-        source = self._access("source").denied(self.writers)
-        return writable and all(others.values()) and all(source.values()), {
+        others = target.denied(self.other_writers)
+        fenced, source = self._check_fence_source_writes()
+        return writable and all(others.values()) and fenced, {
             "target_writable_by_application": writable, "target_others_denied": others,
-            "source_writers_denied": source}
+            "source_writers_denied": source["source_writers_fenced"],
+            "source_pending_upload_count": source["pending_upload_count"]}
 
     def _commit_route(self):
+        ready, _ = self._check_activate_target()
+        if not ready:
+            raise ContractError("Single object writer could not be confirmed before route change")
         self.route.set(self._ref("target"))
 
     def _check_commit_route(self):
         current = self.route.get()
-        return current == self._ref("target"), {"route": current}
+        if current != self._ref("target"):
+            return False, {"route": current}
+        ready, detail = self._check_activate_target()
+        return ready, {"route": current, **detail}
