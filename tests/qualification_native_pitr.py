@@ -172,7 +172,7 @@ def require_refusal(dsn, **transport):
         pass
 
 
-def run_owned(root, out, pg, env, archive_tools=None):
+def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
@@ -237,7 +237,7 @@ def run_owned(root, out, pg, env, archive_tools=None):
         if archive_tools:
             from qualification_retained_pitr import exchange
 
-            retained = exchange(root, *archive_tools, env, out)
+            retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart)
             run("pg_verifybackup", "--exit-on-error", base, log_name="pg_verifybackup-restored")
             retained["retrieved_base_verified"] = True
             if json.loads(catalog_path.read_bytes()) != catalog:
@@ -300,6 +300,7 @@ def main():
     parser.add_argument("--age-bin", type=Path)
     parser.add_argument("--age-sha256")
     parser.add_argument("--age-keygen-sha256")
+    parser.add_argument("--archive-restart-checkpoint", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
@@ -312,6 +313,10 @@ def main():
     paths = [_REPO / name for name in ("tests/qualification_native_pitr.py", "tests/qualification_postgres.py",
                                        "tests/qualification_source_integrity.py", "src/sova/qualification/order_schema.py")]
     archive_tools = None
+    restart = args.archive_restart_checkpoint
+    if restart and (not args.age_bin or not restart.is_absolute() or not restart.is_dir()
+                    or restart.is_symlink() or restart.stat().st_mode & 0o077):
+        parser.error("Use an owned absolute restart checkpoint directory for a retained store trial")
     if any((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
         if not all((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
             parser.error("Supply the exact age and age-keygen binaries for the retained store trial")
@@ -331,7 +336,7 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
-        result = run_owned(Path(temp), out, pg, env, archive_tools)
+        result = run_owned(Path(temp), out, pg, env, archive_tools, restart)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),

@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -78,7 +79,17 @@ def _extract(bundle, root):
         archive.extractall(root, members=members, filter="data")
 
 
-def exchange(root, age, keygen, env, out):
+def _restart_checkpoint(directory):
+    (directory / "store-restart-requested").touch(mode=0o600, exist_ok=False)
+    deadline = monotonic() + 60
+    while monotonic() < deadline:
+        if (directory / "store-restarted").is_file():
+            return
+        sleep(.2)
+    raise RuntimeError("Owned store restart was not independently confirmed")
+
+
+def exchange(root, age, keygen, env, out, restart=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
     bucket = "sova-pitr-" + uuid4().hex[:20]
@@ -125,6 +136,8 @@ def exchange(root, age, keygen, env, out):
                 path.unlink()
         sealed.unlink()
         bundle.unlink()
+        if restart:
+            _restart_checkpoint(restart)
 
         readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
                                      environment="source-local")
@@ -150,4 +163,5 @@ def exchange(root, age, keygen, env, out):
         "delete_retained_version_denied": True, "shorten_retention_denied": True,
         "scope_digest_and_expiry_refused": True, "unrelated_key_denied": True,
         "original_data_and_backup_removed_before_readback": True,
+        "store_restart_checkpoint_confirmed": restart is not None,
     }
