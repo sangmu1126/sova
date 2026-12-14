@@ -50,3 +50,7 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 `938fa96`에서는 물리 백업·WAL·WAL 목록을 `age`의 복구자 공개키로 암호화하고, 별도 Versity HTTPS 저장소에 Object Lock의 규정 준수 모드로 보관했다. 쓰기 계정은 발행만 하고 복구 계정은 등록된 버전만 읽었다. 저장소 관리자로도 같은 버전 삭제와 보존 기간 단축이 거부됐다. 응답의 버전·보존 기간·길이·SHA-256을 확인한 뒤에만 받아들인다. 잘못된 범위·해시·만료된 영수증, 다른 복구 키는 거부했다. [age v1.4.0 배포](https://github.com/FiloSottile/age/releases/tag/v1.4.0) · [S3 Object Lock의 버전 보존](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
 
 원본 DB를 종료하고 원본 데이터 디렉터리와 로컬 백업·WAL을 지운 뒤 저장소 버전만 받았다. 암호를 푼 베이스를 `pg_verifybackup`으로 다시 검사한 후 지정 지점에서 읽기 전용으로 복구했다. 약 4.57 MB의 전송은 `local-dev-records/sova-dec15-production-BxRjzDff/retained-pitr.bhHfQH`에 기록했다. 실행 SHA-256은 `056e3a034b38ce8eeb3c5207bdebbe2209b709fa9f7884ae0647528b2d8f4822`다. 시험 후 DB, 저장소 컨테이너와 볼륨을 회수했다. 저장소와 복구자는 별도 논리 경계로 검증했고 모두 같은 물리 호스트에서 실행했다.
+
+이어 버전과 사용자 권한을 전용 볼륨에 보관하고 HTTPS 포트를 고정했다. 원본과 로컬 사본을 제거한 뒤 저장소를 중지했다가 다시 띄웠다. 실제 컨테이너의 기동 시각과 같은 접속 주소를 확인한 뒤 복구 계정으로 기존 버전을 받아 복원했다. 원본 세 주문 중 지정 시점까지의 두 건과 업무 결과가 맞았다. 앞선 두 번은 저장소를 재시작한 후 기존 임시 주소로 다시 연결하는 준비 단계에서 멈췄다. 두 실행은 성공에 포함하지 않았으며 모두 전용 자원을 회수했다. 마지막 실행과 재기동 증거는 `local-dev-records/sova-dec15-production-BxRjzDff/retained-restart-pitr.B7mHKb`에 있고 보고서 SHA-256은 `b7a3180dcac6051113fca7a174a068681a7e0a5e32ba124d5c984459d044e276`이다.
+
+저장 어댑터는 운영자가 등록한 백업 ID와 버전 영수증으로 암호화된 파일 하나를 확인한다. 영수증을 공식 계획에 결속하는 승인·감사, 별도 재해 지역의 복구 키와 저장소, 장기 보존 정책, 5 GiB를 넘는 백업의 멀티파트 발행은 별도 인수 항목이다.
