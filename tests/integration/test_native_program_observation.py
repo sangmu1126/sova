@@ -48,7 +48,9 @@ from sova.service.program_observation import _CHANNEL_EVIDENCE_SQL, _channel_ref
 pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 
 
-def test_native_readiness_authenticates_only_the_newest_observation(service, postgres_database):
+def test_native_readiness_authenticates_only_the_newest_observation(service, postgres_database, monkeypatch):
+    from sova.service import program_observation
+
     plane, tenant, app = service["plane"], service["tenant"], service["app"]
     contract = service["world"]["contract"]
     source = ResourceScope(tenant, app, "cloud-a", "orders")
@@ -160,8 +162,23 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
             assert mismatched[governance.obligation_id] == "pass"
         repository.save_envelope(signed(migration, "replacement-observation", observation=at + timedelta(microseconds=5)))
         assert read()[migration.obligation_id] == "pass"
-        repository.save_envelope(signed(migration, "changed-migration",
-            observation=at + timedelta(microseconds=6), revision=replace(revisions, configuration="f" * 64)))
+        actual_envelopes = program_observation._envelopes
+        replaced = False
+
+        def publish_update_during_read(*args, **kwargs):
+            nonlocal replaced
+            snapshot = actual_envelopes(*args, **kwargs)
+            if not replaced:
+                replaced = True
+                repository.save_envelope(signed(migration, "changed-migration",
+                    observation=at + timedelta(microseconds=6), revision=replace(revisions, configuration="f" * 64)))
+            return snapshot
+
+        with monkeypatch.context() as race:
+            race.setattr(program_observation, "_envelopes", publish_update_during_read)
+            moving = client.get(url, headers=headers)
+            assert moving.status_code == 200
+            assert moving.json()["status"] == "unavailable" and moving.json()["report"] is None
         changed = read()
         assert changed[migration.obligation_id] == "unknown"
         assert changed[governance.obligation_id] == "pass"

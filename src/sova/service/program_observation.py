@@ -406,7 +406,8 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         if not _registered_program_matches(program, spec) or not program.issued_at <= utc(clock()) < program.valid_until:
             return unavailable()
         availability = before.document["spec"]["availability"]
-        envelopes, completions = _envelopes(lifecycle, application, _channels(program, issuers), spec, availability)
+        channels = _channels(program, issuers)
+        envelopes, completions = _envelopes(lifecycle, application, channels, spec, availability)
         candidates = tuple(envelope for envelope in envelopes if envelope.evidence.observed_at >= program.issued_at)
         registry = PostgresVerifierRegistry(lifecycle.connect, tenant_id=lifecycle.tenant_id, application_id=application)
         # One read per key per snapshot. Verify each signed result with the
@@ -418,11 +419,6 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                 trusts[key] = registry.latest(*key)
             except (ContractError, RecordNotFound):
                 continue
-        after = registrations.current("service_contract", application)
-        if after is None or (before.digest, before.revision) != (after.digest, after.revision):
-            return unavailable()
-        if any(registry.latest(*key) != trust for key, trust in trusts.items()):
-            return unavailable()
         finish = utc(clock())
         if not now <= finish < program.valid_until:
             return unavailable()
@@ -458,6 +454,15 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             report["run_verification"], subject = _run_verification(
                 programs, lifecycle, application, program, spec["run"], report, finish, authority_for=authority_for,
             )
+        # A newer result or trust revision may arrive while receipts are checked.
+        # Let the next read assess that revision instead of returning superseded PASS.
+        after = registrations.current("service_contract", application)
+        if after is None or (before.digest, before.revision) != (after.digest, after.revision):
+            return unavailable()
+        if any(registry.latest(*key) != trust for key, trust in trusts.items()):
+            return unavailable()
+        if _envelopes(lifecycle, application, channels, spec, availability) != (envelopes, completions):
+            return unavailable()
         if not finish <= utc(clock()) < expiry:
             return unavailable()
         catalog = [{
