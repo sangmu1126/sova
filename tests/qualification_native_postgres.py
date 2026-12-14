@@ -479,6 +479,11 @@ def main(argv=None):
             "src/sova/adapters/postgres_handoff_authority.py",
             "tests/handoff_support.py", "tests/postgres_fixtures.py",
         ))
+    if args.suite == "journey":
+        sources.extend(repo / "tests" / name for name in (
+            "qualification_workspace_orders.py", "qualification_orders.py", "postgres_fixtures.py",
+            "integration/test_order_intake.py", "integration/test_worker_process_journey.py",
+        ))
     if args.suite == "program":
         sources.extend(repo / path for path in (
             "src/sova/qualification/client_completion.py", "src/sova/qualification/http_orders.py",
@@ -649,7 +654,16 @@ def main(argv=None):
             if args.suite == "journey":
                 case = f"workspace-user-journey-{args.journey_case}"
                 journey = json.loads((output / f"{case}.json").read_text())
-                browser_verified = journey["browser"].get("plan_workload_map_visible") is True
+                durable = journey["durable_order"]
+                expected = {"accepted_http_status": 202, "deferred_during_fence": True}
+                if args.journey_case == "unknown":
+                    expected.update(state="accepted", matching_rows=0)
+                else:
+                    expected.update(state="confirmed", served_by="target", matching_rows=1)
+                if args.journey_case == "failback":
+                    expected["visible_after_failback"] = True
+                browser_verified = journey["browser"].get("plan_workload_map_visible") is True and durable == expected
+                report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
             else:
                 case = "workspace-change-history"
                 history = json.loads((output / "change-history-browser/result.json").read_text())

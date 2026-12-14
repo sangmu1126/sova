@@ -20,7 +20,9 @@ from qualification_orders import observe
 from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
 from qualification_workspace_oidc import identity_provider
+from qualification_workspace_orders import fenced_order_probe
 from test_order_http_handoff import http_business as http_business  # noqa: F401
+from test_order_intake import intake_roles as intake_roles
 from test_service_control_plane import request_of
 from test_worker_process_journey import applied_copy_once, orders
 
@@ -47,7 +49,7 @@ def checkpoint(path, process, timeout=60):
 
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
 def test_browser_registers_compiles_independently_approves_and_observes_real_effects(
-        postgres_database, http_business, tmp_path, outcome):
+        postgres_database, http_business, tmp_path, outcome, intake_roles):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
     h = RuntimeJourney(postgres_database, http_business, tmp_path)
     h.case_name = "workspace-user-journey-" + outcome
@@ -95,7 +97,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                             (reverse["snapshot"], reverse["manifest"], reverse["qualification"])],
                     "attestations": [w["sign"](v).document for v in
                         (reverse["snapshot"], reverse["qualification"])]}
-            with orders(h) as (journal, client):
+            with (orders(h) as (journal, client),
+                  fenced_order_probe(h, journal, intake_roles, tmp_path) as durable):
                 assert client.submit(OrderIntent("before", "ui-customer", "before", "10")) == 200
                 browser = subprocess.Popen([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],
                     str(Path(__file__).resolve().parents[1] / "qualification_workspace_browser.mjs")],
@@ -115,6 +118,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 worker = WorkerProcess(h, label="workspace-worker", pause_after="copy_content",
                     stop_before_stabilization=outcome == "failback")
                 worker.wait(worker.ready.exists)
+                durable.accept_while_fenced()
+                report["durable_order"] = {"accepted_http_status": 202, "deferred_during_fence": True}
                 assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
                 if outcome in ("complete", "failback"):
                     worker.release.touch(mode=0o600)
@@ -127,6 +132,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
                     assert h.route.get() == http_business["names"]["tgt"]
+                    durable.confirm_on_target()
+                    report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
                     assert client.submit(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     expected_requests, expected_errors = 3, 1
@@ -147,6 +154,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     report["successor"] = successor.stop()
                     assert h.route.get() == http_business["names"]["src"]
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
+                    assert durable.status()["state"] == "accepted"
+                    assert durable.rows("src") == durable.rows("tgt") == []
+                    report["durable_order"].update(state="accepted", matching_rows=0)
                     expected_requests, expected_errors = 1, 2
                 applied_copy_once(worker.events())
                 private_file(visible / "execution.ready", "{}")
@@ -169,6 +179,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert h.route.get() == http_business["names"]["src"]
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
+                    durable.assert_returned_order()
+                    report["durable_order"]["visible_after_failback"] = True
                     report.update(return_plan_id=return_plan.plan_id, return_admission=reverse_admission,
                         returned_worker=returned_worker.stop(), forward_completed=False)
                     expected_requests = 4
