@@ -1,8 +1,9 @@
 """The PostgreSQL offline-copy adapter against the provider-neutral conformance kit."""
 
 from adapter_conformance import HandoffAdapterConformance
-from adapter_conformance import apply, readback, SEQUENCES
+from adapter_conformance import apply, command, readback, SEQUENCES
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from postgres_world import PostgresWorld
 import psycopg
 import pytest
@@ -240,6 +241,23 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         with world.b["connect"](world.names["tgt"]) as conn:
             assert conn.execute("SELECT id, amount FROM public.orders").fetchall() == [(91, 77)]
             assert conn.execute("SELECT last_value, is_called FROM public.order_number_seq").fetchone() == (92, True)
+
+    def test_prepared_write_blocks_the_fence_without_exposing_its_identifier(self, world):
+        adapter = world.adapter()
+        fence = command(adapter.adapter_id, "fence_source_writes")
+        world.open_pending_write()
+        try:
+            apply(adapter, "pause_admission")
+            adapter.apply(fence)
+            waiting = adapter.readback(fence, datetime.now(UTC))
+            assert waiting.status == EffectStatus.UNKNOWN
+            assert world.pending not in waiting.evidence_json
+            assert waiting.evidence["prepared_transaction_count"] == 1
+        finally:
+            world.resolve_pending_write()
+        resolved = adapter.readback(fence, datetime.now(UTC))
+        assert resolved.status == EffectStatus.APPLIED
+        assert resolved.evidence["prepared_transaction_count"] == 0
 
     @pytest.mark.parametrize("value,called,expected_next", [(60, False, 60), (60, True, 57), (1, True, 100)])
     def test_sequence_handoff_keeps_cached_descending_sequence_state(self, world, value, called, expected_next):

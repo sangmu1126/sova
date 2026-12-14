@@ -328,8 +328,8 @@ class PostgresOfflineCopyAdapter:
                    ), (
                        SELECT count(*) FROM pg_stat_activity
                        WHERE usename = ANY(%s) AND datname = current_database()
-                   ), ARRAY(
-                       SELECT gid FROM pg_prepared_xacts WHERE database = current_database() ORDER BY gid
+                   ), (
+                       SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()
                    )""",
                 (list(self.writer_roles), list(self.writer_roles), list(self.writer_roles)),
             ).fetchone()
@@ -339,7 +339,7 @@ class PostgresOfflineCopyAdapter:
                 and not (connectable or sequences or sessions or prepared or unregistered_writer or unsupported)), {
             "source_writable": writable, "source_connectable_writers": connectable,
             "source_sequence_writes": sequences, "source_sessions": sessions, "source_unregistered_writer": unregistered_writer,
-            "source_unsupported_table_topology": unsupported, "prepared_transactions": prepared}
+            "source_unsupported_table_topology": unsupported, "prepared_transaction_count": prepared}
 
     def _require_source_fenced(self):
         fenced, _ = self._check_fence_source_writes()
