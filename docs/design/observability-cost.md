@@ -234,3 +234,11 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 12월 15일 개인 환경의 청구 설정을 읽기 전용으로 다시 확인했다. AWS의 시험 비용 귀속 태그는 비활성 상태였다. 이전에 시험한 GCP 프로젝트에서 현재 신원에 보이는 내보내기 데이터셋은 없었다. 실제 금액 요청과 설정 변경은 하지 않았다. 두 공급자의 시험 비용은 미확인 상태로 남겼다.
 
 `2ae4ecd`에서는 앱·환경·배포별로 `health_route`를 등록한다. 생략하면 `/health`를 사용한다. 이벤트가 등록한 경로의 HTTP 추적과 같은 요청·응답 시각에 결속됐을 때만 지도에 상태를 표시한다. Prometheus 표본 조회와 경보 규칙에는 같은 경로 라벨을 적용한다. `/healthz` 경로와 다른 경로가 섞이거나 새 로그에 대응할 추적이 없는 경우에는 상태를 확인하지 못한다. 단위 시험 105개와 실제 TLS PostgreSQL 회귀 156개가 통과했고 조건부 시험 5개는 제외됐다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/telemetry-core` 접두사의 실행 폴더에 있다. 보고서 SHA-256은 `7feea3a30f1247e14a4af21eee83d15cdf6f34873b363933ab33e6b82ece17c5`다.
+
+`f762ba9`에서는 관측 저장 트랜잭션 시작 시 전용 DB 로그인과 행 수준 보안을 다시 확인한다. 이미 등록한 운영 로그인에 `BYPASSRLS`를 부여한 경우 기존 DB 검사에서 거부했고, 다른 역할의 멤버십을 부여한 경우 추가한 관측 검사에서 거부했다. 멤버십을 회수한 뒤에는 같은 범위의 관측을 정상 조회했다. 실제 TLS PostgreSQL 시험 157개와 단위 시험 2,005개가 통과했고 별도 조건부 시험 5개는 미실행이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/telemetry-drift-retest.Extyl2`, 실제 DB 보고서 SHA-256은 `b81138c3fbec162970f8927a18a5191c01f5add6d39c3f83b88d8fbfed1551e9`다.
+
+### 개인 AWS 전환·복귀 시험 비용 추정
+
+회수까지 확인한 개인 AWS 시험의 440초 전체 구간에 서울 리전 Linux `t3.small` 한 대, `gp3` 12 GiB, 공인 IPv4 한 개의 공개 단가를 적용했다. 서울의 시간당 인스턴스 요금 0.026 USD와 IPv4 0.005 USD, `gp3`의 GB-월 단가 0.0912 USD를 사용했다. 스토리지 환산에는 월 720시간을 가정했다. 추정 금액은 **0.00397468 USD**다. 적용 시점·상품·단위·원문 SHA-256을 고정했다. 회수 미확인, 다른 OS, 중복·미래·구간 단가, 다른 단위는 계산을 거부했다. [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html)
+
+이 값의 범위는 시험에서 구성한 세 항목이다. 전송량·세금·할인·크레딧은 미측정이며 실제 청구 조회는 별도다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-owned-footprint-estimate.QHfpem`에 있다. 추정 보고서 SHA-256은 `c4434892d40868245141efaef08607af8a200951c2a0b6eb13264d0f7a625a23`, 거부 결과는 `71ae0c88de362d45e7bf32de9218a3979bac7f58d7cb84a64c106d9a6bd81910`이다.
