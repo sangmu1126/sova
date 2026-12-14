@@ -234,15 +234,30 @@ try {
     .getByText(/업무 권한/).waitFor({ timeout: 15000 });
   let linuxMapObserved, browserClockSkewVerified;
   if (c.linuxMap) {
-    const originalClock = c.linuxMap.observed ? await a.evaluateHandle(() => Date.now) : null;
+    // Give the topology clock experiment a fresh auditor session. The initial
+    // operator token has already covered provisioning, approval and cutover.
+    const mapPage = c.linuxMap.observed ? await login(await context(), c.users.approver) : a;
+    if (c.linuxMap.observed) {
+      await mapPage.getByLabel("앱", { exact: true }).selectOption(c.application);
+      await mapPage.getByLabel("계획", { exact: true }).selectOption(compiled.plan_id);
+    }
+    const originalClock = c.linuxMap.observed ? await mapPage.evaluateHandle(() => Date.now) : null;
     try {
       if (originalClock) await originalClock.evaluate(now => { Date.now = () => now() + 60_000; });
-      const observation = a.waitForResponse(response => new URL(response.url()).search === "" &&
+      const observation = mapPage.waitForResponse(response => new URL(response.url()).origin === c.origin &&
+        new URL(response.url()).search === "" &&
         new URL(response.url()).pathname.endsWith(`/plans/${compiled.plan_id}/workload-map`) &&
         response.request().method() === "GET" && response.status() === 200, { timeout: 15000 });
-      await a.getByRole("button", { name: "새로고침", exact: true }).click();
-      await observation;
-      await a.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
+      if (c.linuxMap.observed) await mapPage.getByRole("button", { name: "워크로드·보안", exact: true }).click();
+      const observedMap = await (await observation).json();
+      const target = observedMap.nodes?.find(node => node.name === c.linuxMap.node);
+      await publishCheckpoint("workload-observation.json", {
+        state: ["current", "historical", "unavailable"].includes(observedMap.state) ? observedMap.state : "invalid",
+        target_present: Boolean(target),
+        correlated_target_ready: target?.health?.kind === "sova.workload.ready",
+        read_only: observedMap.authorizes_execution === false,
+      });
+      await mapPage.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
         .filter({ hasText: c.linuxMap.node }).waitFor({ timeout: 15000 });
       if (originalClock) browserClockSkewVerified = true;
     } finally {
@@ -286,7 +301,9 @@ try {
   await a.setViewportSize({ width: 390, height: 844 });
   const overflow = await a.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   await a.screenshot({ path: join(c.directory, "mobile.png"), fullPage: true });
-  if (overflow || errors.length || pkce !== 2 || tokenExchanges !== 2) throw new Error("Browser identity or display boundary failed: " + JSON.stringify({ overflow, errors, pkce, tokenExchanges }));
+  const expectedLogins = c.linuxMap?.observed ? 3 : 2;
+  if (overflow || errors.length || pkce !== expectedLogins || tokenExchanges !== expectedLogins)
+    throw new Error("Browser identity or display boundary failed: " + JSON.stringify({ overflow, errors, pkce, tokenExchanges }));
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
     linux_map_observed: linuxMapObserved, browser_clock_skew_verified: browserClockSkewVerified,
