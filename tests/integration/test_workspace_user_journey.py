@@ -266,6 +266,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 {key: event[key] for key in ("event", "state", "action") if key in event}
                 for event in returned_worker.events() if event["owner"] == returned_worker.owner
             ]
+        edge = getattr(h, "workspace_edge", None)
+        if edge:
+            report["edge_diagnostics"] = edge.diagnostic_files()
         h.stop_api()
         report["api_starts"] = h.starts
         report["api_exits"] = h.exits

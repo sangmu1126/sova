@@ -2,27 +2,31 @@
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+import json
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
+import psycopg
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from qualification_orders import application, serve
 from qualification_postgres import certificates
 from qualification_runtime import private_file
+from qualification_worker import trace
 
 from sova.qualification.order_runtime import FixedDatabase
 from sova.service.route_stores import route_from
 
 
 class WorkspaceEdge:
-    def __init__(self, binary, config, logfile, registration, origin, ca):
+    def __init__(self, binary, config, logfile, registration, origin, ca, failure_log):
         self.binary, self.config, self.logfile = binary, config, logfile
         self.registration, self.origin, self.ca = registration, origin, ca
+        self.failure_log = failure_log
         self.route = route_from(registration)
         self.process = None
 
@@ -54,9 +58,28 @@ class WorkspaceEdge:
         self.stop()
         self.start(expected)
 
+    def diagnostic_files(self):
+        failures = []
+        if self.failure_log.exists():
+            failures = [json.loads(line) for line in self.failure_log.read_text().splitlines()]
+        return {"postgres_failures": failures,
+                "edge_connection_events": Path(self.logfile.name).read_text(errors="replace").splitlines()[-100:]}
 
-def order_backend(handoff, database, side, scope, token):
-    app = application(handoff.business, FixedDatabase(database), scope, token)
+
+def order_backend(handoff, database, side, scope, token, failure_log):
+    @contextmanager
+    def connect_as(name, role):
+        phase = "connect"
+        try:
+            with handoff.business["connect_as"](name, role) as conn:
+                phase = "transaction"
+                yield conn
+        except psycopg.Error as error:
+            trace(failure_log, phase=phase, side=side, error=type(error).__name__, sqlstate=error.sqlstate)
+            raise
+
+    registered = {"connect_as": connect_as, "app": handoff.business["app"]}
+    app = application(registered, FixedDatabase(database), scope, token)
 
     @app.middleware("http")
     async def fixed_side(request: Request, call_next):
@@ -74,6 +97,7 @@ def order_backend(handoff, database, side, scope, token):
 def workspace_edge(handoff, scope, token, binary):
     with TemporaryDirectory(prefix="sova-ui-edge-", dir="/private/tmp") as dirname, ExitStack() as stack:
         root = Path(dirname)
+        failure_log = handoff.directory / "edge-postgres-failures.jsonl"
         names = handoff.business["names"]
         endpoints = {}
         cloud = handoff.business.get("workspace_aws_source")
@@ -85,7 +109,7 @@ def workspace_edge(handoff, scope, token, binary):
             tls.mkdir(mode=0o700)
             certificates(tls)
             origin = stack.enter_context(serve(
-                order_backend(handoff, database, side, scope, token),
+                order_backend(handoff, database, side, scope, token, failure_log),
                 certificate=tls / "server/server.pem", key=tls / "server/server-key.pem",
             ))
             endpoints[side] = (urlsplit(origin).netloc, tls / "ca.pem", "localhost")
@@ -103,11 +127,14 @@ def workspace_edge(handoff, scope, token, binary):
         origin = f"https://localhost:{port}"
         config = private_file(root / "haproxy.cfg", f"""
 global
+    log stdout format raw local0
     maxconn 64
     stats socket {sock_path} mode 0600 level admin
     ssl-default-bind-options ssl-min-ver TLSv1.2
 defaults
     mode http
+    log global
+    log-format "status=%ST termination=%tsc frontend=%ft backend=%b server=%s connect_ms=%Tc response_ms=%Tr total_ms=%Ta"
     timeout connect 3s
     timeout client 10s
     timeout server 10s
@@ -128,7 +155,7 @@ backend unavailable
             "probe": {"url": origin + "/healthz", "header": "x-sova-side", "ca_file": str(ca),
                       "values": {names["src"]: "source", names["tgt"]: "target"}}}
         logfile = stack.enter_context((handoff.directory / "haproxy.log").open("xb"))
-        edge = WorkspaceEdge(binary, config, logfile, registration, origin, ca)
+        edge = WorkspaceEdge(binary, config, logfile, registration, origin, ca, failure_log)
         stack.callback(edge.stop)
         edge.start(names["src"])
         yield edge
