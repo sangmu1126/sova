@@ -233,6 +233,8 @@ Prometheus 조회기는 권한과 크기를 확인한 열린 파일에서만 클
 
 `1d64f3b`는 AWS 태그 귀속 자료에서 공급자가 반환한 소수 문자열을 검증하고, 정밀도를 유지해 일별 금액을 합산한다. 비용과 차감액이 상쇄된 뒤 남은 금액도 보존한다. 지원하는 범위를 벗어난 정밀도·값과 잘못된 통화·기간은 집계에서 거부한다. 청구 응답 계약과 화면 입력 시험 31개가 통과했다. 이번 변경의 시험에는 합성 금액을 사용했다.
 
+`c442256`부터 AWS의 확정 청구 일별 금액이 모두 0이면 같은 계정·기간의 비용 태그 목록에서 등록한 실행 값이 확인돼야 0을 표시한다. 목록이 없거나 값이 비슷한 다른 실행만 나오면 화면에 청구 기간의 실행 태그 미확인으로 표시한다. 실제로 기록된 양수·음수 일별 금액이 상쇄된 경우 확정 순액 0은 표시한다. 응답 계약과 화면 입력 시험 118개, 콘솔 시험 133개와 빌드가 통과했다. 추가 실제 청구 요청은 없었다. 실패와 수정 시험 SHA-256은 `ed202a8fa6eb763787f8db4e69cbde9a6cacd1bbdadcf7ac98d0b58cfcea9fcd`, `120dacc7818934c707cc0064221c0553140f94a445d315da2f95126f32c4ed2d`다. [AWS 비용 태그 조회](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetTags.html) · [비용 태그의 과거 적용 범위](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/cost-allocation-backfill.html)
+
 GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 조회 범위 안에 들어오는 비용만 더한다. 기간 경계에 걸린 비용이나 사용할 수 없는 비용 값이 함께 있으면 콘솔에 부분 합계를 보내지 않는다. SQL 조건과 응답 계약은 합성 자료로 검증했다. 실제 내보내기 조회는 남아 있다. [Google Cloud 상세 비용 필드](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/detailed-usage)
 
 12월 15일 개인 환경의 청구 설정을 읽기 전용으로 다시 확인했다. AWS의 시험 비용 귀속 태그는 비활성 상태였다. 이전에 시험한 GCP 프로젝트에서 현재 신원에 보이는 내보내기 데이터셋은 없었다. 실제 금액 요청과 설정 변경은 하지 않았다. 두 공급자의 시험 비용은 미확인 상태로 남겼다.
