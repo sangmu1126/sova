@@ -253,13 +253,13 @@ def run_owned(root, out, pg, env):
                 "JOIN work_items w ON o.id=w.order_id JOIN idempotency_results r USING (customer,idempotency_key) "
                 "ORDER BY o.idempotency_key").fetchall()
             assert data_rows == [("after-snapshot", "23.45", "done", "confirmed"), ("snapshot", "12.34", "done", "confirmed")]
-            with conn.transaction():
-                try:
+            try:
+                with conn.transaction():
                     conn.execute("INSERT INTO orders VALUES (-1,'restore-customer','unexpected',1)")
-                except psycopg.errors.ReadOnlySqlTransaction:
-                    pass
-                else:
-                    raise RuntimeError("Writes became possible before a separate recovery authorization")
+            except psycopg.errors.ReadOnlySqlTransaction:
+                pass
+            else:
+                raise RuntimeError("Writes became possible before a separate recovery authorization")
         require_refusal(peer, sslcert="", sslkey="")
         require_refusal(peer, sslmode="disable")
         if stop_target() != 0:
@@ -301,6 +301,11 @@ def main():
     source = record_sources(_REPO, paths)
     if source["source_checkout_mismatches"]:
         raise ValueError("Use an immutable committed checkout for recovery verification")
+
+    def interrupt(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
         result = run_owned(Path(temp), out, pg, env)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
