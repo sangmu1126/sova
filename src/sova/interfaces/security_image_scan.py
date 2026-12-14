@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from sova.adapters.kubernetes.https import private_file, private_text
-from sova.adapters.sandbox.trivy_image import project_debian_python_scan
+from sova.adapters.sandbox.trivy_image import project_alpine_python_scan, project_debian_python_scan
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest
 from sova.domain.json_documents import json_document
 from sova_security.adapters.vulnerability_reports import cyclone_inventory
@@ -14,10 +14,12 @@ from sova_security.domain.assessment import Coverage, ScannerProfile, Severity
 
 
 def add_command(commands):
-    command = commands.add_parser("security-project-debian-python-scan",
-        help="Bind a local Debian/Python image, SBOM, database and Trivy report; does not approve or deploy")
-    command.add_argument("--registration", required=True)
-    command.add_argument("--output", required=True)
+    for family, project in (("debian", project_debian_python_scan), ("alpine", project_alpine_python_scan)):
+        command = commands.add_parser(f"security-project-{family}-python-scan",
+            help=f"Bind a local {family.title()}/Python image, SBOM, database and Trivy report")
+        command.add_argument("--registration", required=True)
+        command.add_argument("--output", required=True)
+        command.set_defaults(scan_project=project, scan_version_field=f"{family}_version")
 
 
 def _fields(document, names):
@@ -65,8 +67,9 @@ def _database_pin(spec):
 
 
 def run(args, now):
+    version = args.scan_version_field
     doc = _fields(json_document(private_text(args.registration)),
-                  "layout architecture manifest_digest debian_version sbom report database profile inventory")
+                  f"layout architecture manifest_digest {version} sbom report database profile inventory")
     registration = _fields(doc["inventory"], "scope resource_revision source_digest configuration_digest "
                            "collector_id coverage observed_at valid_until")
     scope = ResourceScope(**_fields(registration["scope"], "tenant_id application_id environment_id resource_id"))
@@ -87,8 +90,8 @@ def run(args, now):
         image_digest=digest(manifest[7:]), configuration_digest=registration["configuration_digest"],
         collector_id=registration["collector_id"], coverage=Coverage(registration["coverage"]),
         observed_at=_timestamp(registration["observed_at"]), valid_until=_timestamp(registration["valid_until"]))
-    result = project_debian_python_scan(_path(doc["layout"]), inventory=inventory, profile=registered_scanner,
-        database_content_sha256=database_pin, debian_version=doc["debian_version"],
+    result = args.scan_project(_path(doc["layout"]), inventory=inventory, profile=registered_scanner,
+        database_content_sha256=database_pin, **{version: doc[version]},
         architecture=doc["architecture"], manifest_digest=manifest, report_digest=doc["report"]["sha256"],
         report=report, database_digest=doc["database"]["metadata"]["sha256"], database_metadata=metadata,
         now=max(now, datetime.now(UTC)))

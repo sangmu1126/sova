@@ -192,7 +192,7 @@ def main(argv=None):
         if args.command == "security-intake-plan":
             from sova.interfaces.security_intake import run as run_intake
             return run_intake(args, now)
-        if args.command == "security-project-debian-python-scan":
+        if args.command in {"security-project-debian-python-scan", "security-project-alpine-python-scan"}:
             from sova.interfaces.security_image_scan import run as run_image_scan
             return run_image_scan(args, now)
         if args.command.startswith("security-program-"):

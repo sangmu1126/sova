@@ -14,7 +14,8 @@ from sova_security.domain.assessment import AssetInventory, ScannerProfile, Seve
 _REPORT_BYTES = 1048576
 _LAYERED_REPORT_BYTES = 8 * _REPORT_BYTES
 _SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_PACKAGE_RESULTS = {("os-pkgs", "debian"): "deb", ("lang-pkgs", "python-pkg"): "pypi"}
+_OS_PACKAGES = {"debian": ("deb", r"[0-9]{1,2}\.[0-9]{1,3}"),
+                "alpine": ("apk", r"[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}")}
 
 
 def _document(raw, expected_digest, limit):
@@ -152,10 +153,26 @@ def _package_identity(package, ecosystem):
 
 def project_debian_python_scan(image_layout, *, inventory, profile, database_content_sha256, debian_version, **observation):
     """Bind Debian/Python dependency observations to a separately registered inventory."""
+    return _project_python_scan(image_layout, inventory=inventory, profile=profile,
+                                database_content_sha256=database_content_sha256, family="debian",
+                                release=debian_version, **observation)
+
+
+def project_alpine_python_scan(image_layout, *, inventory, profile, database_content_sha256, alpine_version, **observation):
+    """Bind Alpine/Python dependency observations to a separately registered inventory."""
+    return _project_python_scan(image_layout, inventory=inventory, profile=profile,
+                                database_content_sha256=database_content_sha256, family="alpine",
+                                release=alpine_version, **observation)
+
+
+def _project_python_scan(image_layout, *, inventory, profile, database_content_sha256, family, release, **observation):
     if not isinstance(inventory, AssetInventory) or not isinstance(profile, ScannerProfile) or not profile.unfiltered:
         raise ContractError("A registered unfiltered scanner and dependency inventory are required")
-    if type(debian_version) is not str or not re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,3}", debian_version):
-        raise ContractError("Expected the registered Debian release")
+    system, release_pattern = _OS_PACKAGES[family]
+    if type(release) is not str or not re.fullmatch(release_pattern, release):
+        raise ContractError(f"Expected the registered {family} release")
+    expected_ecosystems = {system, "pypi"}
+    accepted_results = {("os-pkgs", family): system, ("lang-pkgs", "python-pkg"): "pypi"}
     scan, image, scanner, observed, expires = _bound_scan(image_layout, report_limit=_LAYERED_REPORT_BYTES, **observation)
     manifest = image["manifest_digest"].removeprefix("sha256:")
     expires = min(expires, inventory.valid_until)
@@ -163,16 +180,16 @@ def project_debian_python_scan(image_layout, *, inventory, profile, database_con
             or profile.database_digest != digest(database_content_sha256) or not inventory.observed_at <= observed < expires):
         raise ContractError("The scan differs from its registered image, inventory or scanner")
     components = {(item.ecosystem, item.name, item.version): item for item in inventory.components}
-    if (len(components) != len(inventory.components) or {key[0] for key in components} != {"deb", "pypi"}):
-        raise ContractError("Unique Debian and Python components are required")
+    if (len(components) != len(inventory.components) or {key[0] for key in components} != expected_ecosystems):
+        raise ContractError(f"Unique {family} and Python components are required")
     matched, findings, ecosystems = set(), [], set()
     try:
         os = scan["Metadata"]["OS"]
         results = scan["Results"]
-        if (os["Family"], os["Name"]) != ("debian", debian_version) or type(results) is not list or not 2 <= len(results) <= 32:
-            raise ContractError("Expected a scan with both registered Debian and Python packages")
+        if (os["Family"], os["Name"]) != (family, release) or type(results) is not list or not 2 <= len(results) <= 32:
+            raise ContractError(f"Expected a scan with both registered {family} and Python packages")
         for entry in results:
-            ecosystem = _PACKAGE_RESULTS[entry["Class"], entry["Type"]]
+            ecosystem = accepted_results[entry["Class"], entry["Type"]]
             packages, rows = entry["Packages"], entry.get("Vulnerabilities", [])
             if (entry.get("ExperimentalModifiedFindings") or type(packages) is not list or not 1 <= len(packages) <= 4096
                     or type(rows) is not list or len(rows) > 2048):
@@ -192,8 +209,8 @@ def project_debian_python_scan(image_layout, *, inventory, profile, database_con
     except ContractError:
         raise
     except (KeyError, TypeError, AttributeError, ValueError):
-        raise ContractError("Debian/Python scanner coverage or finding was invalid") from None
-    if matched != components.keys() or ecosystems != {"deb", "pypi"}:
+        raise ContractError(f"{family}/Python scanner coverage or finding was invalid") from None
+    if matched != components.keys() or ecosystems != expected_ecosystems:
         raise ContractError("Scanner package coverage differs from the registered inventory")
     return VulnerabilityScan(inventory.scope, inventory.fingerprint, manifest, observation["report_digest"],
                              profile.scanner_id, scanner, profile.database_digest, profile.fingerprint,
