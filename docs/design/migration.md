@@ -108,6 +108,10 @@ Cloud Run에서는 수동 확장 수가 명시적으로 0이고 성공 조건과
 
 `212f689`부터 시퀀스 비교에 값과 사용 여부, 자료형·시작·증가·최솟값·최댓값·캐시·순환 설정을 함께 넣는다. 증가 간격이나 캐시가 다르면 준비·최종 검증이 보류된다. 쓰기 차단 뒤 설정 차이가 발견되면 목적지의 기존 주문 값과 시퀀스 위치가 보존됐다. 실패와 수정 시험 SHA-256은 `d5dec112b4ce0b2e3ced566d4657ec45dae7a15142bd982e08799ffec3467100`, `30f2ef4b2503ea093d2e4c8b76d40613f010a616dbba38b6c029301be7bccd73`다. [PostgreSQL 시퀀스 카탈로그](https://www.postgresql.org/docs/17/catalog-pg-sequence.html)
 
+`bd45102`부터 경로 전환은 등록 테이블마다 조회·삭제·변경·삽입 권한을 확인한다. 시퀀스 번호 생성·조회 권한이 빠지거나 등록 테이블을 `TRUNCATE`할 수 있으면 보류한다. 실제 PostgreSQL에서 전환 직전 권한 제거를 검증했다. 해당 리비전의 로컬 회귀는 240개 통과, 5개 건너뜀이며 실행 보고서 SHA-256은 `450cfe605b0a01238e88dd5d3c0fc36a15df51d6b7ec531a6190b36669bac8a1`이다.
+
+`e5b4a76`부터 시퀀스 상태를 업무 데이터와 함께 커밋한다. 실제 PostgreSQL에서 지연 외래 키 검사로 복사 커밋을 실패시켰다. 기존 구현은 대상 주문을 보존했지만 시퀀스를 92에서 87로 바꿨다. 수정 후 주문과 시퀀스가 모두 보존됐다. 캐시가 있는 감소 시퀀스의 미사용 값·사용 값·순환 뒤 첫 번호까지 포함한 4개 시험을 통과했다. 집행 역할은 대상 시퀀스를 변경할 수 있어야 하며 잠금 대기에 한도를 둔다. 실패와 수정 시험 SHA-256은 `20dbc86639f0d9999cdc332309aa7a4295f5fa355e34ce99f0a15461d3ce1842`, `7c9ac91c8615b3560bba01bd731d22b85448d3cb48ef414786ffd1de5359c5d2`다. [PostgreSQL 시퀀스 재시작과 트랜잭션](https://www.postgresql.org/docs/17/sql-altersequence.html) · [시퀀스 함수의 롤백 특성](https://www.postgresql.org/docs/17/functions-sequence.html)
+
 `80a1437`은 최종 WAL 위치를 구독자가 확인한 뒤에도 업무 행과 시퀀스를 확인한다. 목적지에서 금액 한 건을 바꾼 실제 DB 시험에서 기존 코드는 불일치가 남았는데도 발행·구독·슬롯을 제거했다. 수정 뒤에는 세 자원을 보존하고 쓰기 전환을 막았다. 금액을 복구한 뒤에만 정리를 완료했다. 실패와 수정 시험 SHA-256은 `4c4cb6c290bd9422c226be8bdc5a10fa33cf6fe6e9a80430639b098ceeda8f4f`, `f1626ee356e1cb95bed6127c1bd921771278dbc7a0e3da988556fab63ebe6d6b`다. 비교가 끝날 때까지의 추가 DB 읽기와 WAL 보존 용량은 실제 운영 부하에서 따로 측정한다. [PostgreSQL 복제 슬롯 상태](https://www.postgresql.org/docs/17/view-pg-replication-slots.html)
 
 `80a1437` 고정 커밋의 TLS PostgreSQL 종합 회귀는 235개 통과, 환경 조건이 필요한 5개 제외였다. DB 종료와 파일 회수도 확인했다. 실행 기록 SHA-256은 `928a902c298a1a8fea7069988d76ce756361518a8258cf7c6ffa9ead96d0a663`이다.
