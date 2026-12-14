@@ -288,7 +288,13 @@ class GcsS3Client:
                 offset += len(pending)
             pending = chunk
         pending = pending or b""
-        return self._put_chunk(session, pending, offset, offset + len(pending))
+        total = offset + len(pending)
+        receipt = self._put_chunk(session, pending, offset, total)
+        if (type(receipt) is not dict
+                or (receipt.get("bucket"), receipt.get("name"), receipt.get("size")) != (bucket, key, str(total))
+                or not isinstance(receipt.get("etag"), str) or not receipt["etag"]):
+            raise ContractError("GCS final upload receipt does not match the object")
+        return {"ETag": receipt["etag"]}
 
     def _put_chunk(self, session, chunk, offset, total):
         if total is None:
@@ -301,9 +307,14 @@ class GcsS3Client:
                                              headers={"Content-Range": span},
                                              timeout=self.rest.timeout, allow_redirects=False)
         if response.status_code == 308 and total is None:
+            if response.headers.get("Range") != f"bytes=0-{offset + len(chunk) - 1}":
+                raise ContractError("GCS did not acknowledge the entire uploaded chunk")
             return {}
         if response.status_code in (200, 201) and total is not None:
-            return {"ETag": response.json().get("etag")}
+            try:
+                return response.json()
+            except ValueError:
+                raise ContractError("GCS final upload receipt is unreadable") from None
         code = {403: "AccessDenied", 412: "PreconditionFailed"}.get(response.status_code,
                                                                      str(response.status_code))
         raise _error(response.status_code, code, "PutObject")

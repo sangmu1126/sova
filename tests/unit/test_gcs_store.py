@@ -54,6 +54,8 @@ class Store:
         self.upload_location = SESSION
         self.follow_redirects = []
         self.upload_redirect = False
+        self.reported_range = "complete"
+        self.receipt_overrides = {}
 
     def request(self, method, url, json=None, params=None, timeout=None, data=None,
                 headers=None, stream=False, allow_redirects=True):
@@ -92,13 +94,19 @@ class Store:
                                   "contentEncoding": "gzip", "metadata": {"k": "v"},
                                   "etag": f"etag-{generation}"})
         if url == UPLOAD:
+            self.upload_key = json["name"]
             return Response(200, headers={"Location": self.upload_location})
         if url == SESSION:
             if self.upload_redirect:
                 return Response(307, headers={"Location": "https://other.invalid/receive"})
-            self.chunks.append((headers["Content-Range"], len(data)))
-            last = not headers["Content-Range"].endswith("/*")
-            return Response(200 if last else 308, {"etag": "x"} if last else None)
+            span = headers["Content-Range"]
+            self.chunks.append((span, len(data)))
+            bounds, total = span.split("/")
+            if total != "*":
+                return Response(200, {"etag": "x", "bucket": "orders-src", "name": self.upload_key,
+                                      "size": total, **self.receipt_overrides})
+            acknowledged = f"bytes=0-{bounds.rsplit('-', 1)[-1]}" if self.reported_range == "complete" else self.reported_range
+            return Response(308, headers={"Range": acknowledged})
         return Response(404, {"error": {"status": "NOT_FOUND"}})
 
 
@@ -243,6 +251,29 @@ def test_upload_does_not_follow_a_chunk_redirect():
         GcsS3Client(rest(store)).put_object(Bucket="orders-src", Key="k", Body=b"fixture-order")
     assert [url for _, url, _, _ in store.requests] == [UPLOAD, SESSION]
     assert not any(store.follow_redirects)
+
+
+@pytest.mark.parametrize("acknowledged", [None, "bytes=0-2", "bytes=1-3", "bytes=0-8"])
+def test_upload_stops_when_the_provider_does_not_acknowledge_the_full_chunk(monkeypatch, acknowledged):
+    import sova.adapters.gcs_store as gcs
+
+    monkeypatch.setattr(gcs, "_CHUNK", 4)
+    store = Store()
+    store.reported_range = acknowledged
+    with pytest.raises(ContractError, match="did not acknowledge the entire uploaded chunk"):
+        GcsS3Client(rest(store)).upload_fileobj(io.BytesIO(b"0123456789"), "orders-src", "k")
+    assert store.chunks == [("bytes 0-3/*", 4)]
+
+
+@pytest.mark.parametrize("changes", [
+    {"etag": None}, {"bucket": "other-bucket"}, {"name": "other-key"}, {"size": "19"},
+])
+def test_upload_requires_a_final_receipt_bound_to_the_exact_object(changes):
+    store = Store()
+    store.receipt_overrides = changes
+    with pytest.raises(ContractError, match="final upload receipt does not match the object"):
+        GcsS3Client(rest(store)).put_object(Bucket="orders-src", Key="k", Body=b"fixture-order")
+    assert store.chunks == [("bytes 0-12/13", 13)]
 
 
 def test_a_denial_counts_only_after_the_propagation_window_and_while_unchanged():
