@@ -42,6 +42,7 @@ def _run(*args, data=None, timeout=90):
 class LiveHarborDeployment:
     adapter_id = ADAPTER_ID
     source_files = ("Dockerfile", "status-label.txt")
+    health_path = "health"
 
     def __init__(self, *, assets, state_dir, harbor_assets, tenant, application, clock):
         self.assets, self.clock = assets, clock
@@ -74,11 +75,15 @@ class LiveHarborDeployment:
         self.predecessor = None
         self.source_digest, self.candidate_source_digest = (self.source_identity(side) for side in ("current", "candidate"))
         self.base_body = self.health()
-        if (self.base_body, self.base["spec"]["template"]["spec"]["containers"][0]["image"]) != (
-                (assets / "current/status-label.txt").read_text(), REPOSITORY + "@sha256:" + self.old_digest):
+        if self.base["spec"]["template"]["spec"]["containers"][0]["image"] != REPOSITORY + "@sha256:" + self.old_digest:
             raise ContractError("Current deployed workload differs from registered fixture")
-        self.patch_bytes = self.expected_body = (assets / "candidate/status-label.txt").read_bytes()
+        self.verify_base_response()
         self.load_rehearsal(harbor_assets)
+
+    def verify_base_response(self):
+        if self.base_body != (self.assets / "current/status-label.txt").read_text():
+            raise ContractError("Current workload response differs from registered fixture")
+        self.patch_bytes = self.expected_body = (self.assets / "candidate/status-label.txt").read_bytes()
 
     def source_identity(self, side):
         inputs = {"server.go": hashlib.sha256((self.assets / "server.go").read_bytes()).hexdigest(),
@@ -112,46 +117,45 @@ class LiveHarborDeployment:
                     *arguments, data=data, timeout=timeout)
 
     def _import_images(self):
-        digests = []
+        return tuple(self.import_image(self.assets / (stage + "-layout"), stage) for stage in ("current", "candidate"))
+
+    def import_image(self, layout, tag):
         node = self.context.removeprefix("kind-") + "-control-plane"
         label = _run("docker", "inspect", "--format", '{{index .Config.Labels "io.x-k8s.kind.cluster"}}', node).strip()
         if label != self.context.removeprefix("kind-"):
             raise ContractError("kind node ownership differs")
-        for stage in ("current", "candidate"):
-            layout = self.assets / (stage + "-layout")
-            identity = image_identity(layout, architecture="arm64")
-            digest = identity["manifest_digest"]
-            declared = REPOSITORY + ":" + stage
-            index = json.loads((layout / "index.json").read_bytes())
-            manifest, = index["manifests"]
-            if manifest["digest"] != digest:
-                raise ContractError("OCI import index differs from its verified manifest")
-            # A local exporter may omit the name. Bind the import name to the
-            # verified descriptor without changing any content-addressed blob.
-            manifest.setdefault("annotations", {}).update({
-                "org.opencontainers.image.ref.name": stage,
-                "io.containerd.image.name": declared,
-            })
-            index_bytes = json.dumps(index).encode()
-            index_member = tarfile.TarInfo("index.json")
-            index_member.size = len(index_bytes)
-            path = self.assets / (stage + ".tar")
-            with tarfile.open(path, "w") as archive:
-                archive.addfile(index_member, io.BytesIO(index_bytes))
-                for relative in ("oci-layout", "blobs"):
-                    archive.add(layout / relative, arcname=relative)
-            with path.open("rb") as packed:
-                loaded = subprocess.run(["docker", "exec", "-i", node, "ctr", "-n", "k8s.io", "images",
-                                         "import", "--digests", "-"], stdin=packed, capture_output=True,
-                                        check=False, text=True, timeout=90)
-            if loaded.returncode:
-                raise RuntimeError("OCI import into the owned kind node failed: " + loaded.stderr[-600:])
-            already = _run("docker", "exec", node, "ctr", "-n", "k8s.io", "images", "list", "-q").splitlines()
-            pinned = REPOSITORY + "@" + digest
-            if pinned not in already:
-                _run("docker", "exec", node, "ctr", "-n", "k8s.io", "images", "tag", declared, pinned)
-            digests.append(digest.removeprefix("sha256:"))
-        return tuple(digests)
+        identity = image_identity(layout, architecture="arm64")
+        digest = identity["manifest_digest"]
+        declared = REPOSITORY + ":" + tag
+        index = json.loads((layout / "index.json").read_bytes())
+        manifest, = index["manifests"]
+        if manifest["digest"] != digest:
+            raise ContractError("OCI import index differs from its verified manifest")
+        # A local exporter may omit the name. Bind the import name to the
+        # verified descriptor without changing any content-addressed blob.
+        manifest.setdefault("annotations", {}).update({
+            "org.opencontainers.image.ref.name": tag,
+            "io.containerd.image.name": declared,
+        })
+        index_bytes = json.dumps(index).encode()
+        index_member = tarfile.TarInfo("index.json")
+        index_member.size = len(index_bytes)
+        path = self.assets / (tag + ".tar")
+        with tarfile.open(path, "w") as archive:
+            archive.addfile(index_member, io.BytesIO(index_bytes))
+            for relative in ("oci-layout", "blobs"):
+                archive.add(layout / relative, arcname=relative)
+        with path.open("rb") as packed:
+            loaded = subprocess.run(["docker", "exec", "-i", node, "ctr", "-n", "k8s.io", "images",
+                                     "import", "--digests", "-"], stdin=packed, capture_output=True,
+                                    check=False, text=True, timeout=90)
+        if loaded.returncode:
+            raise RuntimeError("OCI import into the owned kind node failed: " + loaded.stderr[-600:])
+        already = _run("docker", "exec", node, "ctr", "-n", "k8s.io", "images", "list", "-q").splitlines()
+        pinned = REPOSITORY + "@" + digest
+        if pinned not in already:
+            _run("docker", "exec", node, "ctr", "-n", "k8s.io", "images", "tag", declared, pinned)
+        return digest.removeprefix("sha256:")
 
     def _require_clean_images(self):
         scan_root = self.assets / "trivy-current"
@@ -176,6 +180,7 @@ class LiveHarborDeployment:
                                 "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
             "resources": {"requests": {"cpu": "5m", "memory": "8Mi"}, "limits": {"cpu": "100m", "memory": "64Mi"}},
         }]}}
+        self.configure_workload(pod, application)
         workload = [
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api", "labels": labels},
              "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": pod}},
@@ -211,9 +216,12 @@ class LiveHarborDeployment:
         assert self.writer != self.observer
         self.kube("-n", self.namespace, "rollout", "status", "deployment/api", "--timeout=45s")
 
+    def configure_workload(self, pod, application):
+        pod["spec"]["containers"][0]["readinessProbe"]["httpGet"]["path"] = "/" + self.health_path
+
     def health(self):
         with httpx.Client(verify=self.ssl, trust_env=False, follow_redirects=False, timeout=3) as client:
-            response = client.get(self.endpoint + f"/api/v1/namespaces/{self.namespace}/services/http:health:8080/proxy/health",
+            response = client.get(self.endpoint + f"/api/v1/namespaces/{self.namespace}/services/http:health:8080/proxy/{self.health_path}",
                                   headers={"authorization": "Bearer " + self.observer})
             if response.status_code != 200 or len(response.content) > 100:
                 raise ContractError(f"Independent health check returned HTTP {response.status_code}")
