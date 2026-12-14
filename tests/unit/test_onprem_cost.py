@@ -1,4 +1,5 @@
 from datetime import timedelta
+from hashlib import sha256
 import json
 
 import pytest
@@ -58,3 +59,45 @@ def test_old_estimate_remains_historical_without_a_current_price_assertion(onpre
     doc["observed_at"] = (now - timedelta(days=1)).isoformat()
     doc["valid_until"] = now.isoformat()
     assert read()["state"] == "historical"
+
+
+def test_metered_cost_uses_the_scoped_counter_delta_and_refuses_changed_or_unbound_record(onprem, now, tmp_path):
+    doc, _ = onprem
+    doc["version"] = 2
+    doc["compute"].pop("measured_kwh")
+    doc["meter"] = {
+        "id": "energy-a", "scope": "shared_host", "start_at": (now - timedelta(hours=720)).isoformat(),
+        "end_at": now.isoformat(), "start_kwh": "100", "end_kwh": "150.25", "application_share": "0.4",
+        "source_ref": "meter-reading-book", "source_sha256": "a" * 64,
+    }
+    source = tmp_path / "meter-cost.json"
+
+    def record(document):
+        content = json.dumps(document)
+        source.write_text(content)
+        source.chmod(0o600)
+        return sha256(content.encode()).hexdigest()
+
+    def read(pin=None):
+        spec = {"file": str(source), "environment_id": "vm"}
+        if pin is not None:
+            spec["record_sha256"] = pin
+        reads = OperationalReadModels([{"tenant_id": "tenant", "application_id": "app", "health": None,
+                                       "cost": None, "onprem_tco": spec}], clock=lambda: now)
+        return reads.read("tenant", "app")["onprem_tco"]
+
+    pin = record(doc)
+    observed = read(pin)
+    assert observed["energy_evidence"] == {"scope": "shared_host", "allocated_kwh": "20.100"}
+    assert (observed["electricity"], observed["depreciation"], observed["total"]) == ("4.020000", "12.000000", "22.270000")
+    assert read()["state"] == "unavailable"
+
+    original = doc["meter"]
+    for changes in ({"end_kwh": "100.01"}, {"start_kwh": "151"},
+                    {"start_at": (now - timedelta(hours=719)).isoformat()}, {"scope": "application"}):
+        doc["meter"] = original | changes
+        changed = record(doc)
+        # Every changed version must fail under the old immutable registration.
+        assert read(pin)["state"] == "unavailable"
+        if changes != {"end_kwh": "100.01"}:
+            assert read(changed)["state"] == "unavailable"

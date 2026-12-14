@@ -102,10 +102,12 @@ class OperationalReadModels:
                     raise ContractError("Operator-selected capability path required")
             onprem = row.get("onprem_tco")
             if onprem is not None:
-                if (type(onprem) is not dict or set(onprem) != {"file", "environment_id"}
+                if (type(onprem) is not dict or set(onprem) - {"record_sha256"} != {"file", "environment_id"}
                         or type(onprem["file"]) is not str or not Path(onprem["file"]).is_absolute()):
                     raise ContractError("Operator-selected on-prem cost source required")
                 identifier(onprem["environment_id"])
+                if "record_sha256" in onprem:
+                    digest(onprem["record_sha256"])
             if row.get("cost_comparison") is not None:
                 check_cost_comparison_registration(row["cost_comparison"])
             if row.get("focus_billing") is not None:
