@@ -20,15 +20,28 @@ def test_bq_query_binds_project_run_dates_and_scan_limit(collector, monkeypatch)
     assert "--parameter=run_id:STRING:trial-run" in command
     assert "--parameter=period_start:DATE:2026-12-04" in command
     assert "label.value = @run_id" in command[-1]
+    assert "usage_end_time <= TIMESTAMP(@period_end)" in command[-1]
+    assert "usage_end_time > TIMESTAMP(@period_start)" in command[-1]
+    assert "COUNTIF(covered IS NOT TRUE OR charge IS NULL)" in command[-1]
     with pytest.raises(ValueError):
         collector.gcp_export_command("billing-project.usage.export` LIMIT 5 --",
                                      "trial-run", date(2026, 12, 4), date(2026, 12, 5))
 
 
 def test_only_attributed_nonzero_detailed_usage_is_reported(collector):
-    observed = collector.gcp_export_amount([{"amount": "0.012", "currency": "USD", "matched_rows": "2"}])
+    sample = {"amount": "0.012", "currency": "USD", "matched_rows": "2", "unverified_rows": "0"}
+    observed = collector.gcp_export_amount([sample])
     assert observed["amount"] == "0.012"
     assert observed["status"] == "provisional"
-    for result in ([], [False], [{"currency": "KRW"}], [{"amount": "0", "currency": "USD", "matched_rows": "1"}]):
+    for result in ([], [False], [sample | {"currency": "KRW"}], [sample | {"amount": "0"}]):
         row = collector.gcp_export_amount(result)
         assert row["status"] == "unavailable" and row["amount"] is None
+
+
+@pytest.mark.parametrize("count", ["1", 1, None, False])
+def test_missing_or_incomplete_coverage_cannot_publish_the_partial_amount(collector, count):
+    row = collector.gcp_export_amount([
+        {"amount": "0.012", "currency": "USD", "matched_rows": "2", "unverified_rows": count},
+    ])
+    assert row == {"source": "gcp_bigquery_export", "status": "unavailable", "amount": None, "currency": None,
+                   "reason": "billing_interval_incomplete"}

@@ -33,14 +33,21 @@ def gcp_unavailable(reason):
 def gcp_export_command(table, run_id, start, end):
     if not EXPORT_TABLE.fullmatch(table):
         raise ValueError("An exact detailed billing export table is required")
-    sql = f"""SELECT currency, CAST(SUM(CAST(cost AS NUMERIC)) AS STRING) AS amount,
-       COUNT(*) AS matched_rows
-FROM `{table}`
-WHERE project.id = @project_id
-  AND usage_start_time >= TIMESTAMP(@period_start) AND usage_start_time < TIMESTAMP(@period_end)
-  AND cost_type = 'regular'
-  AND EXISTS (SELECT 1 FROM UNNEST(labels) AS label
-              WHERE label.key = 'sova-qualification' AND label.value = @run_id)
+    sql = f"""WITH matching AS (
+    SELECT currency, SAFE_CAST(cost AS NUMERIC) AS charge,
+           usage_start_time >= TIMESTAMP(@period_start)
+             AND usage_end_time <= TIMESTAMP(@period_end)
+             AND usage_end_time > usage_start_time AS covered
+    FROM `{table}`
+    WHERE project.id = @project_id AND cost_type = 'regular'
+      AND usage_start_time < TIMESTAMP(@period_end)
+      AND (usage_start_time >= TIMESTAMP(@period_start) OR usage_end_time > TIMESTAMP(@period_start))
+      AND EXISTS (SELECT 1 FROM UNNEST(labels) AS label
+                  WHERE label.key = 'sova-qualification' AND label.value = @run_id)
+)
+SELECT currency, CAST(SUM(IF(covered, charge, NULL)) AS STRING) AS amount,
+       COUNT(*) AS matched_rows, COUNTIF(covered IS NOT TRUE OR charge IS NULL) AS unverified_rows
+FROM matching
 GROUP BY currency
 LIMIT 2"""
     return ["bq", "--quiet", f"--project_id={PROJECT}", "--format=json", "query",
@@ -56,10 +63,12 @@ def gcp_export_amount(rows):
             or rows[0].get("currency") != "USD"):
         return gcp_unavailable("export_currency_or_scope_unverified")
     row = rows[0]
-    if type(row.get("amount")) is not str or not re.fullmatch(r"-?[0-9]{1,19}(?:\.[0-9]{1,9})?", row["amount"]):
-        return gcp_unavailable("export_currency_or_scope_unverified")
     if not re.fullmatch(r"[1-9][0-9]{0,18}", str(row.get("matched_rows"))):
         return gcp_unavailable("export_no_matching_rows")
+    if str(row.get("unverified_rows")) != "0":
+        return gcp_unavailable("billing_interval_incomplete")
+    if type(row.get("amount")) is not str or not re.fullmatch(r"-?[0-9]{1,19}(?:\.[0-9]{1,9})?", row["amount"]):
+        return gcp_unavailable("export_currency_or_scope_unverified")
     try:
         cost = Decimal(row["amount"])
     except InvalidOperation:
