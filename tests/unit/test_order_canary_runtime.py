@@ -38,6 +38,29 @@ def test_fixed_mount_uses_one_non_admin_database_without_contacting_it(mounted):
     assert value.image_digest == "sha256:" + "a" * 64
 
 
+def test_only_a_complete_private_fixed_database_tls_identity_is_accepted(mounted):
+    root, _, _, write = mounted
+    certificate, key = root / "database-client.pem", root / "database-client-key.pem"
+    for path in (certificate, key):
+        path.write_text("synthetic test identity file")
+        path.chmod(0o600)
+    write(sslcert=str(certificate), sslkey=str(key))
+    assert load_configuration(root).role == "orders_app"
+
+    write(sslcert=str(certificate))
+    with pytest.raises(ValueError, match="complete mounted database client identity"):
+        load_configuration(root)
+
+    write(sslcert=str(certificate), sslkey="/tmp/unregistered-client-key.pem")
+    with pytest.raises(ValueError, match="complete mounted database client identity"):
+        load_configuration(root)
+
+    key.chmod(0o644)
+    write(sslcert=str(certificate), sslkey=str(key))
+    with pytest.raises(ValueError, match="ownership or permissions"):
+        load_configuration(root)
+
+
 @pytest.mark.parametrize("changes", [
     {"sslmode": "require"}, {"sslmode": "disable"}, {"user": "postgres"},
     {"host": "source-db,other-db"}, {"hostaddr": "127.0.0.1,192.0.2.1"},

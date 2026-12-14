@@ -79,7 +79,7 @@ def load_configuration(root=Path("/run/sova"), *, now=None):
     if role in {"postgres", "root", "sova_runtime"} or parts.get("sslmode") != "verify-full":
         raise ValueError("Non-admin role and verified PostgreSQL TLS required")
     if (not parts.get("host") or not parts.get("password") or parts.get("service")
-            or parts.get("passfile") or parts.get("sslcert") or parts.get("sslkey")
+            or parts.get("passfile")
             or not 1 <= int(parts.get("connect_timeout", "0")) <= 10):
         raise ValueError("Fixed host, password and bounded TLS connection required")
     if any("," in parts.get(field, "") or any(c.isspace() for c in parts.get(field, ""))
@@ -89,6 +89,12 @@ def load_configuration(root=Path("/run/sova"), *, now=None):
     if parts.get("sslrootcert") != str(expected_ca):
         raise ValueError("Only the mounted database CA is accepted")
     _file(root, "database-ca.pem", public=True)
+    if "sslcert" in parts or "sslkey" in parts:
+        certificate, key = "database-client.pem", "database-client-key.pem"
+        if (parts.get("sslcert"), parts.get("sslkey")) != (str(root / certificate), str(root / key)):
+            raise ValueError("Only the complete mounted database client identity is accepted")
+        _file(root, certificate, public=True)
+        _file(root, key)
     token = _file(root, "client.token")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("Bounded run client credential required")
