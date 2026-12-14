@@ -165,3 +165,11 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 세 실행 모두 독립 운영자 승인과 워크로드 지도, 시험용 PostgreSQL·인증 서버·네트워크 정리를 확인했다. 이 시험에서 계정과 Edge는 로컬 등록이다. 운영 가용성 자격은 발급하지 않았다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/durable-journeys`에 있다. 정상·보류·원복의 실행 보고서 SHA-256은 각각 `942ceb72bcab9861d8c3693d4579de762c6cda5a2426609f00bb20e6cb1e1f33`, `6ab0f27c08cc4075a3931c1c85ed5a2c79fd22adf33255a453040c43566d2c4f`, `b583d8f4a9872f42c528a73264162bad5a8bacf17d07e1fa381d3dd4ae8786cb`다.
+
+### 독립 DB와 원복 중 주문 접수
+
+`8496ecb`에서 원본·목적지·제어 PostgreSQL을 같은 Mac의 독립 프로세스로 구성하고 각 서버에서 클라이언트 인증서 없는 연결을 거부했다. 실제 브라우저와 별도 승인 계정으로 정상 이전·장애 보류·원복을 다시 통과했다. 이전 중 202를 받은 주문은 목적지에서 한 건 처리됐고, 실행 결과가 미확정인 경우에는 접수 상태로 남았다. 원복의 양쪽 쓰기가 닫힌 동안 새 주문도 202를 반환했다. 경로가 원본으로 열린 뒤 이 주문을 원본에서 한 건 확인했고 목적지에는 남지 않았다. 이전 중 접수한 주문의 영수증도 원복 뒤 그대로였다.
+
+첫 원복 시험에서 브라우저가 JSON 체크포인트를 저장하는 순간 시험 감독기가 빈 파일을 읽어 실패했다. 브라우저 시험기는 파일을 완성한 뒤 원자적으로 게시하도록 수정했다. 수정 뒤 동일한 원복을 반복했고 세 사용자 흐름과 DB·인증 서버·네트워크 정리가 통과했다. 기존 동일 DB 경로의 작업자·실행 복구 회귀 5개도 통과했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{main-journeys,roundtrip-journey,worker-regression}`에 있다. 정상·보류·원복 보고서 SHA-256은 각각 `8333ff44cf31928e882e3f957603407c982dfee81aea8c9d4e78c6bc9abc4c23`, `ebe51c85cef2d00c001f8a71ccbb37e23ceda44d405181e82d340111988a3f17`, `df4fd14faeaf5fa32b2ab890b8d421e31b81a27f3714e4f8845d728909f10ccf`다. HTTPS 주문 접수와 DB 서버 분리를 검증한 로컬 시험이며 운영 Edge와 외부 AWS 계정은 사용하지 않았다.
