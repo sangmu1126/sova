@@ -35,7 +35,7 @@ def approved_build(receipt, repo):
     if len(raw) > 8192:
         raise ValueError("Expected a bounded order application build receipt")
     build = json.loads(raw)
-    if (build.get("kind"), build.get("architecture"), build.get("os"), build.get("user")) != (
+    if type(build) is not dict or (build.get("kind"), build.get("architecture"), build.get("os"), build.get("user")) != (
             "app", "arm64", "linux", "10001:10001"):
         raise ValueError("Expected a non-root Linux ARM64 order app build")
     if not all(isinstance(build.get(field), str) and _HASH.fullmatch(build[field])
@@ -86,7 +86,8 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
     }))
 
     name = "sova-ui-linux-app-" + uuid4().hex[:12]
-    stack.callback(_remove_owned, "container", name, log=handoff.directory / "linux-target-app.log")
+    artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
+    stack.callback(_remove_owned, "container", name, log=artifacts / "linux-target-app.log")
     _docker("run", "--detach", "--pull", "never", "--name", name, "--label", f"{_LABEL}={name}",
             "--network", network, "--publish", "127.0.0.1::8080", "--read-only", "--cap-drop", "ALL",
             "--user", f"{os.getuid()}:{os.getgid()}", "--security-opt", "no-new-privileges",
@@ -113,8 +114,10 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
             if (response.status, response.headers.get("x-sova-deployment"), response.headers.get("x-sova-side")) == (
                     200, digest, "target"):
                 return published, ca, "localhost"
-        except (ConnectionError, TimeoutError):
-            sleep(.2)
+        except (ConnectionError, TimeoutError, ssl.SSLEOFError):
+            # The loopback port can accept before the container starts its TLS listener.
+            pass
         finally:
             conn.close()
+        sleep(.2)
     raise RuntimeError("Linux target app did not publish its pinned HTTPS identity")
