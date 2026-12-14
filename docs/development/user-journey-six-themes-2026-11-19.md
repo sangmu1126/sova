@@ -216,3 +216,7 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 정상 이전·장애 보류·원복 세 사례 모두 통과했다. 장애 보류 중에는 목적지 앱 준비만 확인하고 요청 경로는 원본에 유지했다. 원복 뒤에는 쓰기 차단 중 접수한 주문이 원본에 한 건만 남았다. 시험 중 모든 DB와 전용 네트워크, 앱 컨테이너·자격 볼륨을 회수했다. 사례마다 같은 구성의 Mac 원본 DB를 새로 실행했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{linux-app-identity.h8mlju,linux-app-final.zANn88}`이다. 정상·보류·원복 실행 보고서 SHA-256은 각각 `72c69895b93a8e7e6d16607b2b0d4f42ebda949a06b34a0b496aada448bb57bf`, `8e1d30cb2f30fbf49280c988c1d286921fc2212fe5b0dbd01be3278ef7b66807`, `e72f19469512cc2a2c64cc494d58a6e80cd8726fa0c01728fff85d4b1254e5f9`다. 대상 앱을 호스트 사용자로 실행한 첫 시도는 파일 권한에서 중단됐고, 이후 시도에서 앱의 등록 항목을 계약에 맞춘 뒤 재검증했다.
+
+같은 소스로 AWS 서울의 전용 EC2를 실제 출발지로 사용해 전환 후 안정화까지 통과했다. 출발지의 TLS 앱과 PostgreSQL, 목적지 Linux VM의 고정 OCI 앱과 mTLS PostgreSQL, 기존 HTTPS 진입점을 사용했다. 직접 호출의 논리 주문 3건을 모두 대조했다. 의도한 쓰기 차단 응답 HTTP 503은 한 건이었고 미확정 커밋은 0건이었다. 별도 내구 접수는 차단 중 HTTP 202, 전환 뒤 목적지의 단일 행을 확인했다. 프록시 재시작 뒤 목적지 응답과 시험 자원 제거를 확인했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-linux-app-complete.9rXeDJ`이다. 실행·사용자·AWS 정리 기록의 SHA-256은 각각 `b0f169801a91e7cf27bc2a7fd7551b9b03eb8f45939cc669761ca88cc2e26837`, `bf6c23151e24779c9a468cdeb2ccef4c0e9585efc8be62ea3b93f0a38eb65409`, `f50279b11638afd8952db60e690eddd602dbfb0e3933c4527df270610b07f3c7`이다. 이 정상 전환과 앞의 EC2 원복은 별도 실행이다. 계약 부하에서의 고객 운영 가용성과 배포 인수는 남아 있다.
