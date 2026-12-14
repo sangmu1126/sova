@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--kubeconfig", required=True, type=Path)
     parser.add_argument("--cluster-uid", required=True)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--loaded-image")
+    parser.add_argument("--loaded-image-id")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     bound = re.fullmatch(r"kind-(sova-containment-[a-f0-9]{12})", args.context)
@@ -52,6 +54,22 @@ def main():
     ], text=True, timeout=15).strip()
     if owner != bound[1]:
         raise RuntimeError("Disposable kind node ownership differs")
+    image_for_pods = args.image
+    image_ids = {args.image.split("@")[-1]}
+    if args.loaded_image or args.loaded_image_id:
+        expected_alias = "sova-qualification.local/isolation:" + bound[1].rsplit("-", 1)[1]
+        if args.loaded_image != expected_alias or not re.fullmatch(r"sha256:[a-f0-9]{64}", args.loaded_image_id or ""):
+            parser.error("A preloaded image requires the exact run-scoped alias and image digest")
+        inspected = json.loads(subprocess.check_output([
+            "docker", "--context", "desktop-linux", "exec", bound[1] + "-control-plane",
+            "crictl", "inspecti", expected_alias,
+        ], text=True, timeout=15))["status"]
+        if inspected["id"] != args.loaded_image_id or expected_alias not in inspected["repoTags"]:
+            raise RuntimeError("The preloaded workload image identity differs")
+        image_for_pods = expected_alias
+        image_ids = {args.loaded_image_id, *(
+            value.rsplit("@", 1)[-1] for value in inspected.get("repoDigests", ())
+        )}
 
     def kube(*commands, document=None, timeout=20):
         return subprocess.run(
@@ -78,6 +96,7 @@ def main():
         if item["kind"] == "Deployment":
             for container in item["spec"]["template"]["spec"]["containers"]:
                 container["imagePullPolicy"] = "Never"
+                container["image"] = image_for_pods
         kube("create", "-f", "-", document=item)
     for component, namespace in components.items():
         kube("-n", namespace, "rollout", "status", "deployment/" + component, "--timeout=120s", timeout=125)
@@ -91,22 +110,29 @@ def main():
             image, = status["containerStatuses"]
             if metadata.get("deletionTimestamp") or not any(
                     row["type"] == "Ready" and row["status"] == "True" for row in status["conditions"]
-            ) or not image["imageID"].endswith(args.image.split("@")[-1]):
+            ) or not any(image["imageID"].endswith(digest) for digest in image_ids):
                 raise RuntimeError("A registered participant is unavailable")
             result[component] = (metadata["name"], metadata["uid"], str(ip_address(status["podIP"])))
         return result
 
     participants = pods()
+    unverified_transports = 0
     edges = (("probe", "api"), ("probe", "worker"), ("api", "worker"), ("api", "neighbor"),
              ("worker", "neighbor"), ("probe", "neighbor"))
 
     def observe():
+        nonlocal unverified_transports
         observed = {}
         for actor, peer in edges:
             nonce = uuid4().hex
             pod, _, _ = participants[actor]
             _, target_uid, target_ip = participants[peer]
-            reply = json.loads(kube("-n", components[actor], "exec", pod, "--", "python", "-c", _PROBE, target_ip, nonce))
+            try:
+                reply = json.loads(kube("-n", components[actor], "exec", pod, "--", "python", "-c", _PROBE, target_ip, nonce))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                unverified_transports += 1
+                observed[actor + "→" + peer] = "unverified"
+                continue
             if reply["status"] == 200 and reply.get("uid") == target_uid and reply.get("nonce") == nonce:
                 state = "served"
             elif reply["connected"] is False and reply.get("timeout") is True:
@@ -129,7 +155,7 @@ def main():
         raise RuntimeError("Observed connection states did not converge to the expected policy")
 
     healthy = {actor + "→" + peer: "served" for actor, peer in edges}
-    assert observe() == healthy
+    verify(healthy)
     source = json.loads(kube("-n", ns["blue"], "get", "deployment", "api", "-o", "json"))["metadata"]
 
     def create_egress_policy(peer):
@@ -190,6 +216,7 @@ def main():
         json.dump({"baseline": healthy, "measured": results, "returned": measured, "participant_uids_unchanged": True,
                    "selective_egress": selective, "competing_allow": competing_allow,
                    "competing_allow_removed": competing_allow_removed,
+                   "probe_transport_unverified": unverified_transports,
                    "scope": "fresh TCP and HTTP requests in a run-owned kind cluster",
                    "production_qualification_issued": False}, result, indent=2)
         result.write("\n")
