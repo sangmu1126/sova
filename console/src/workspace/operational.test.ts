@@ -278,6 +278,36 @@ describe("operational measurements never authorize execution", () => {
     );
     expect(html).toContain("과거 기록");
     expect(html).toContain("감가상각 제외 운영비");
+    const metered = {
+      ...entry.onprem_tco,
+      energy_evidence: { scope: "shared_host", allocated_kwh: "20.100" },
+    } as const;
+    const meteredValue = checkedObservations(
+      { ...entry, onprem_tco: metered },
+      "t",
+      "a",
+    );
+    expect(
+      renderToStaticMarkup(
+        createElement(OnPremCost, {
+          data: meteredValue.onprem_tco!,
+          tick: Date.parse("2026-11-20T00:02:00Z"),
+        }),
+      ),
+    ).toContain("공유 호스트 계량 배분");
+    expect(() =>
+      checkedObservations(
+        {
+          ...entry,
+          onprem_tco: {
+            ...metered,
+            energy_evidence: { scope: "shared_host", allocated_kwh: "-1" },
+          },
+        },
+        "t",
+        "a",
+      ),
+    ).toThrow();
     expect(() =>
       checkedObservations(
         {

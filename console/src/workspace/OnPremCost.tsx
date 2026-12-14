@@ -24,6 +24,10 @@ export type OnPremCostFrame =
       valid_until: string;
       record_sha256: string;
       comparison_authorized: false;
+      energy_evidence?: {
+        scope: "application" | "shared_host";
+        allocated_kwh: string;
+      };
     };
 
 const decimal = (value: unknown) =>
@@ -75,6 +79,16 @@ export function checkOnPremCost(cost: OnPremCostFrame) {
       depreciation + units(cost.electricity)
   )
     throw new Error("온프레미스 비용 합계와 항목이 일치하지 않습니다.");
+  if (cost.energy_evidence !== undefined) {
+    const energy = cost.energy_evidence;
+    if (
+      !energy ||
+      !["application", "shared_host"].includes(energy.scope) ||
+      typeof energy.allocated_kwh !== "string" ||
+      !/^\d{1,19}(\.\d{1,16})?$/.test(energy.allocated_kwh)
+    )
+      throw new Error("온프레미스 전력 계량 근거를 확인하지 못했습니다.");
+  }
 }
 
 export function OnPremCost({
@@ -102,7 +116,18 @@ export function OnPremCost({
         <dt>감가상각</dt>
         <dd>{data.depreciation}</dd>
         <dt>전력</dt>
-        <dd>{data.electricity}</dd>
+        <dd>
+          {data.electricity}
+          {data.energy_evidence && (
+            <>
+              {" "}
+              · {data.energy_evidence.allocated_kwh} kWh ·{" "}
+              {data.energy_evidence.scope === "application"
+                ? "앱 전용 계량"
+                : "공유 호스트 계량 배분"}
+            </>
+          )}
+        </dd>
         <dt>감가상각 제외 운영비</dt>
         <dd>{data.excluding_depreciation}</dd>
       </dl>
