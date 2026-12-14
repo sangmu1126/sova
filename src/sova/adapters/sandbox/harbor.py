@@ -7,7 +7,7 @@ No credentials, arbitrary shell commands or uploaded task config are accepted.
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sova.adapters.sandbox.oci_image import image_identity
 from sova.domain.contracts import ContractError, canonical_json, digest, utc
@@ -72,6 +72,23 @@ storage_mb = 4096
     }
 
 
+def _check_phase_timing(trial, *, started, finished, timeout_seconds):
+    if "agent_execution" not in trial and "verifier" not in trial:
+        return  # Older summaries do not carry these detailed observations.
+    try:
+        agent, verifier = trial["agent_execution"], trial["verifier"]
+        agent_started, agent_finished, verifier_started, verifier_finished = (
+            utc(datetime.fromisoformat(phase[field]))
+            for phase in (agent, verifier) for field in ("started_at", "finished_at")
+        )
+    except (ContractError, KeyError, TypeError, ValueError) as exc:
+        raise ContractError("Harbor phase timing is incomplete or invalid") from exc
+    limit = timedelta(seconds=timeout_seconds)
+    if (not started <= agent_started <= agent_finished <= verifier_started <= verifier_finished <= finished
+            or agent_finished - agent_started > limit or verifier_finished - verifier_started > limit):
+        raise ContractError("Harbor phase timing falls outside the registered execution window")
+
+
 def review_harbor_candidate(request, *, task_checksum, result_bytes, expected_result_digest,
                             patch_bytes, verified_patch_digest, candidate_image_digest, registered_at, now):
     """Parse a completed Harbor trial against the host's registered receipt.
@@ -107,6 +124,7 @@ def review_harbor_candidate(request, *, task_checksum, result_bytes, expected_re
                 or verifier["disable"] is not False or type(reward) not in (int, float) or reward != 1
                 or not registered_at <= started < finished <= now < request.valid_until):
             raise ContractError("Harbor trial did not complete independent verification")
+        _check_phase_timing(trial, started=started, finished=finished, timeout_seconds=request.timeout_seconds)
     except ContractError:
         raise
     except (TypeError, ValueError, KeyError, AttributeError) as exc:

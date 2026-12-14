@@ -134,6 +134,25 @@ def test_harbor_requires_same_trial_and_independently_verified_candidate_bytes(p
         review(request, trial, now, registered_at=now - timedelta(seconds=8))
 
 
+@pytest.mark.parametrize("case", ["valid", "missing", "overlap", "exceeded", "outside"])
+def test_harbor_rejects_inconsistent_or_over_budget_phase_timing(prepared, now, case):
+    request = replace(prepared[0], timeout_seconds=2)
+    trial = harbor_review_fixture(now)
+
+    def phase(start, finish):
+        return {"started_at": (now - timedelta(seconds=start)).isoformat(),
+                "finished_at": (now - timedelta(seconds=finish)).isoformat()}
+
+    trial["agent_execution"] = phase(9, 5 if case == "exceeded" else 8)
+    if case != "missing":
+        trial["verifier"] = phase(9 if case == "overlap" else 7, 0 if case == "outside" else 6)
+    if case == "valid":
+        assert review(request, trial, now).request_digest == request.fingerprint
+    else:
+        with pytest.raises(ContractError, match="Harbor phase timing"):
+            review(request, trial, now)
+
+
 def test_agent_success_or_missing_independent_verifier_is_not_enough(prepared, now):
     request, artifact, evidence = prepared
     assert not assess((request, artifact, evidence[:-1]), now)["eligible_for_approval"]
