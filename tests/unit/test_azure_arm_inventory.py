@@ -348,7 +348,11 @@ def test_foundry_rejects_unbound_responses_and_rechecks_before_child(foundry, no
     assert len(calls) == count
 
 
-@pytest.mark.parametrize("mode", ["configured", "unknown", "inconsistent", "wrong-child", "wrong-region", "revoked"])
+@pytest.mark.parametrize("mode", [
+    "configured", "finite-change-feed", "unknown", "inconsistent", "short-change-feed",
+    "missing-change-feed", "versioning-off", "hierarchical-account", "unknown-account", "premium-account",
+    "wrong-child", "wrong-region", "revoked",
+])
 def test_blob_recovery_settings_are_read_only_and_resource_bound(azure_scope, now, mode):
     binding = replace(azure_scope(AzureResourceKind.STORAGE_ACCOUNT), inspect_blob_service=True)
     requests, decisions = [], []
@@ -365,7 +369,10 @@ def test_blob_recovery_settings_are_read_only_and_resource_bound(azure_scope, no
         if request.url.path == binding.resource_id:
             document = {"id": binding.resource_id, "type": str(binding.kind),
                         "location": "westus" if mode == "wrong-region" else "East US",
+                        "kind": "StorageV2", "sku": {"tier": "Premium" if mode == "premium-account" else "Standard"},
                         "properties": {"supportsHttpsTrafficOnly": True}}
+            if mode != "unknown-account":
+                document["properties"]["isHnsEnabled"] = mode == "hierarchical-account"
         else:
             assert request.url.path == binding.blob_service_id
             properties = {
@@ -380,6 +387,12 @@ def test_blob_recovery_settings_are_read_only_and_resource_bound(azure_scope, no
                 properties["restorePolicy"]["days"] = 30
                 properties["containerDeleteRetentionPolicy"] = {"enabled": True, "days": True}
                 properties["changeFeed"]["retentionInDays"] = 31
+            elif mode in ("short-change-feed", "finite-change-feed"):
+                properties["changeFeed"]["retentionInDays"] = 21 if mode == "short-change-feed" else 22
+            elif mode == "missing-change-feed":
+                del properties["changeFeed"]["retentionInDays"]
+            elif mode == "versioning-off":
+                properties["isVersioningEnabled"] = False
             properties["cors"] = {"corsRules": [{"allowedOrigins": ["https://private-origin.example"]}]}
             document = {"id": binding.blob_service_id.replace(binding.name, "otheraccount") if mode == "wrong-child"
                         else binding.blob_service_id, "type": BLOB_SERVICE_KIND, "properties": properties}
@@ -401,16 +414,20 @@ def test_blob_recovery_settings_are_read_only_and_resource_bound(azure_scope, no
     assert report["declarations"]["https_only"] is True
     facts = report["declarations"]["blob_service"]
     assert facts["restore_test_verified"] is False
-    if mode == "configured":
+    if mode in {"configured", "finite-change-feed"}:
         assert facts["versioning_enabled"] is True
         assert facts["blob_soft_delete_days"] == 30
         assert facts["container_soft_delete_enabled"] is False and facts["container_soft_delete_days"] is None
-        assert facts["change_feed_retention_indefinite"] is True and facts["change_feed_retention_days"] is None
+        assert facts["change_feed_retention_indefinite"] is (mode == "configured")
+        assert facts["change_feed_retention_days"] == (22 if mode == "finite-change-feed" else None)
         assert facts["point_in_time_restore_days"] == 21
     else:
         assert facts["point_in_time_restore_days"] is None and facts["container_soft_delete_days"] is None
-        assert facts["versioning_enabled"] is (True if mode == "inconsistent" else None)
-        assert facts["change_feed_retention_indefinite"] is (False if mode == "inconsistent" else None)
+        if mode == "unknown":
+            assert facts["versioning_enabled"] is None
+            assert facts["change_feed_retention_indefinite"] is None
+        else:
+            assert facts["point_in_time_restore_enabled"] is True
 
 
 @pytest.mark.parametrize(("kind", "inspect_blob"), [

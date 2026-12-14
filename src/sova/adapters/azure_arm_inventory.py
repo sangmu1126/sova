@@ -402,7 +402,7 @@ def _diagnostic_facts(properties, binding):
     }
 
 
-def _blob_service_facts(properties):
+def _blob_service_facts(properties, account):
     def policy(key, field="days", maximum=365):
         value = _mapping(properties.get(key))
         enabled = _explicit_bool(value.get("enabled"))
@@ -415,9 +415,21 @@ def _blob_service_facts(properties):
     retention = _mapping(properties.get("changeFeed"))
     indefinite = feed is True and "retentionInDays" in retention and retention["retentionInDays"] is None
     restore, restore_days = policy("restorePolicy")
+    versioning = _explicit_bool(properties.get("isVersioningEnabled"))
+    namespace = _explicit_bool(account["properties"].get("isHnsEnabled"))
+    kind = _enum(account.get("kind"), "Storage", "StorageV2", "BlobStorage", "FileStorage", "BlockBlobStorage")
+    tier = _enum(_mapping(account.get("sku")).get("tier"), "Standard", "Premium")
+    standard_v2 = kind == "StorageV2" and tier == "Standard" if kind and tier else None
+    supported_window = (
+        standard_v2 is True and namespace is False and versioning is True
+        and restore_days is not None and blob_days is not None and restore_days < blob_days
+        and (indefinite or (feed_days is not None and restore_days < feed_days))
+    )
     return {
         "api_version": API_VERSION[AzureResourceKind.STORAGE_ACCOUNT],
-        "versioning_enabled": _explicit_bool(properties.get("isVersioningEnabled")),
+        "versioning_enabled": versioning,
+        "standard_general_purpose_v2_account": standard_v2,
+        "hierarchical_namespace_enabled": namespace,
         "blob_soft_delete_enabled": blob,
         "blob_soft_delete_days": blob_days,
         "container_soft_delete_enabled": container,
@@ -426,8 +438,7 @@ def _blob_service_facts(properties):
         "change_feed_retention_days": feed_days,
         "change_feed_retention_indefinite": True if indefinite else False if feed_days is not None else None,
         "point_in_time_restore_enabled": restore,
-        "point_in_time_restore_days": (restore_days if restore_days is not None and blob_days is not None
-                                       and restore_days < blob_days else None),
+        "point_in_time_restore_days": restore_days if supported_window else None,
         "restore_test_verified": False,
     }
 
@@ -534,7 +545,7 @@ class AzureArmInventory:
             result["declarations"]["private_link_configuration_matches"] = True
         if child is not None:
             if binding.inspect_blob_service:
-                result["declarations"]["blob_service"] = _blob_service_facts(child)
+                result["declarations"]["blob_service"] = _blob_service_facts(child, response)
             else:
                 result["declarations"]["diagnostics"] = _diagnostic_facts(child, binding)
         return result | {"observation_sha256": hashlib.sha256(canonical_json(result).encode()).hexdigest()}
