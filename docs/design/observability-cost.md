@@ -254,3 +254,9 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 `0a2e899`를 고정한 Chromium에서 Keycloak 로그인과 TLS PostgreSQL을 사용해 합성 계측 기록을 조회했다. 공유 호스트의 50.25kWh 가운데 40%인 20.100kWh가 귀속됐고, 전력비는 4.02 USD, 총비용은 22.27 USD로 표시됐다. 계측기 식별자의 비노출, 청구 통화와 다른 추정 통화의 분리, 전용 시험 자원 정리를 확인했다. 계측값과 요금표는 합성 입력이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/onprem-cost-browser.qjTU8v/results`이며 실행 보고서 SHA-256은 `569f343d339e3be3bd3052ce13d6628e1ad14fd2321f26fe725da22c86e9423b`다.
 
 `a653ccc`에서 실제 Collector·Prometheus 저장 시험 두 개와 Alertmanager 전달 시험 두 개를 다시 통과했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/latest-collector.eV7Avo`다. 두 실행의 보고서 SHA-256은 각각 `928fd9b9c7242582afd8a4dba45938213c99c66d0e1b1278c931e1d5fa368f15`와 `9eb84ca664d913bab09f304ef8d12e3582c8324d53e61db1bf442e83d148a647`이다.
+
+### 개인 GCP 시험에서 관측한 구성의 추정비
+
+`017c6dd`에서는 같은 실행의 정리 보고서와 Compute Engine 읽기 응답을 SHA-256으로 고정한다. VM과 부팅 디스크의 프로젝트·리전·실행 표식·연결을 대조하고, 서울 표준 Linux `e2-small` 한 대, `pd-balanced` 12 GiB, 외부 IPv4 한 개의 구성만 계산한다. 일부 단가가 없거나 단위·리전·시각이 다르면 결과를 내지 않는다. 단위 시험 열 개가 통과했다.
+
+12월 15일 실제 Compute Engine 시험의 399초 구간에 공개 단가를 적용했다. 서울의 VM은 시간당 0.02149143 USD, 디스크는 GiB·시간당 0.000178082 USD, 외부 IPv4는 시간당 0.005 USD였다. 세 항목의 추정 합계는 **0.00317299 USD**다. 단가는 조회 시점의 가격이며 이전 청구 시점의 유효 단가, 전송량, 할인, 세금, 크레딧은 확인하지 않았다. 이 시험의 클라우드 자원은 회수됐고 브라우저 검증은 실패했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/gcp-public-prices.tmdUTV`에 있으며 추정 보고서 SHA-256은 `ccecdb174f580e505d2383167a88c400c041e1dc01e4a81970c8d92759d2db53`이다. [Compute Engine 공개 단가](https://cloud.google.com/products/compute/pricing/general-purpose) · [디스크 공개 단가](https://cloud.google.com/compute/disks-image-pricing) · [외부 IP 공개 단가](https://cloud.google.com/vpc/network-pricing)
