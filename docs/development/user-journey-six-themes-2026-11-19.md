@@ -153,3 +153,15 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 시계 교차 검사와 시험용 DB·IdP 자원 정리를 모두 확인했다. 원본은 비공개 `local-dev-records/sova-native-workload-journey-20261208-ZPb9yM`의 사례별 `run.json`과 `workspace-user-journey-*.json`이다. 결과 JSON SHA-256은 정상 이전 `f412d65975b35baee95366ccbf383f69329de497a16c113c9851a2d48c7f0c6f`, 보류 `73eed2f9ce133c746f6053d0a64bd0dca3e1a11de8f6411db69e18560a8d8d37`, 원복 `db19da8a011a54dafba9c9a6f2aa6a430c63299d03a6440ddf115f29284e2815`다.
 
 세 사례는 동일 호스트의 시험 DB와 미리 등록한 시험 어댑터를 사용했다. 고객 AWS→온프렘 이전, 무중단 자격과 운영 자격은 이 결과에서 부여하지 않았다.
+
+## 12월 15일 동일 콘솔 계획에서 쓰기 차단 중 주문 접수
+
+`e92eb6d`의 콘솔과 실제 Keycloak, Chromium, PostgreSQL을 사용해 정상 이전·장애 보류·원복을 각각 확인했다. 기존 업무 API의 직접 요청에서 차단 응답을 관측하는 시험을 유지하고, 같은 경로 저장소를 사용하는 별도 HTTPS 주문 접수기와 영속 대기열을 추가했다.
+
+- 정상 이전에서 원본 쓰기 봉쇄 중 최초 요청은 HTTP 202였다. 그 시점에 양쪽 업무 DB에 주문이 없었으며, 전환 뒤 대상 DB에서 영수증·금액과 일치하는 한 행을 확인했다. 같은 주문을 다시 제출했을 때 기존 영수증을 반환했고 행은 여전히 한 건이었다.
+- 복사 직후 작업자 종료로 실행이 보류된 경우에는 같은 접수 번호로 조회할 수 있었다. 양쪽 업무 DB에 주문이 없었고 접수 상태를 유지했다.
+- 별도 승인으로 원복한 경우에는 전환 중 접수한 주문을 원본에서 다시 읽었다. 실제 HTTPS 경로의 원본 표지와 원래 영수증이 일치했다.
+
+세 실행 모두 독립 운영자 승인과 워크로드 지도, 시험용 PostgreSQL·인증 서버·네트워크 정리를 확인했다. 이 시험에서 계정과 Edge는 로컬 등록이다. 운영 가용성 자격은 발급하지 않았다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/durable-journeys`에 있다. 정상·보류·원복의 실행 보고서 SHA-256은 각각 `942ceb72bcab9861d8c3693d4579de762c6cda5a2426609f00bb20e6cb1e1f33`, `6ab0f27c08cc4075a3931c1c85ed5a2c79fd22adf33255a453040c43566d2c4f`, `b583d8f4a9872f42c528a73264162bad5a8bacf17d07e1fa381d3dd4ae8786cb`다.
