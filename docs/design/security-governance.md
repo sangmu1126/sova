@@ -16,6 +16,8 @@ Secret은 값 대신 참조를 기록하고 workload별 최소 접근·회전·�
 
 12월 15일 `e37e42d`에서 테넌트 간 로그인·갱신 토큰 거부는 인증 서버가 HTTP 400과 OAuth `invalid_grant`를 함께 반환한 경우에만 인정하도록 바꿨다. 클라이언트 미등록, 탐색 불일치, 속도 제한과 서버 오류는 미확인으로 남긴다. 실제 로컬 Keycloak의 두 영역에서 각각 정상 로그인과 토큰 갱신을 확인하고, 영역을 바꾼 요청 두 건이 `invalid_grant`로 거부되는 것을 확인했다. 별도의 미등록 클라이언트는 `invalid_client`였으며 격리 증거로 사용하지 않았다. 시험 서버를 회수했고 실제 실행 요약의 SHA-256은 `ddd3e4a08548ab68c5bb5f9cfb72a82670119098e57e9a930977f6d1e2fbded6`다. 단위 시험 20개가 통과했다. [OAuth 2.0 토큰 오류 응답](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2)
 
+`bcc0d37`에서 합성 로그인과 갱신 시험의 토큰 주소를 발급자의 HTTPS 주소·포트·영역에 결속했다. 로컬 시험의 루프백에서는 평문 연결을 허용한다. 다른 주소·포트·영역이나 평문 경로를 발견하면 시험 자격을 보내지 않는다. `75e27d6`은 ID 토큰의 앱 수신 대상과 주체, 시각을 검사한다. 복수 수신 대상은 사전 등록과 검증하는 앱에 맞는 `azp`가 필요하다. 합성 응답 단위 시험 36개가 통과했고, 고정된 같은 리비전의 실제 Keycloak 두 영역에서 로그인·갱신 정상 대조군 네 건과 교차 영역 거부 두 건을 다시 확인했다. 온프레미스 시험 서버를 회수했다. [OIDC 발급자와 토큰 주소](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata) · [OIDC 수신 대상 검증](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation)
+
 ## 동적 지도와 사고 대응
 
 지도는 그래프에 등록된 실제 자원 식별자·상태·관계와 관측 이벤트로 생성한다. 고정 A~F 또는 게임 전용 노드를 사용하지 않는다. 서비스·DB·queue·worker·Secret·AI·진입점을 상황에 맞게 표시한다.
