@@ -259,8 +259,11 @@ def main(argv=None):
     parser.add_argument("--scanner-tool", type=Path)
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
+    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
     parser.add_argument("--openbao-sha256")
     args = parser.parse_args(argv)
+    if args.local_model_quality and args.suite != "ai-model":
+        parser.error("Model quality assessment is supported only in the ai-model suite")
     if args.prewarm_intake_writers and args.suite != "intake":
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -359,6 +362,12 @@ def main(argv=None):
             parser.error("AI model qualification requires an explicit local HTTPS test registration")
         tests, selector = ("tests/integration/test_hosted_ai_text.py",), "local_dispatch_reaches_the_registered_model_once"
         suite_env = {"SOVA_TEST_LOCAL_MODEL_CONFIG": str(args.local_model_config.resolve())}
+        if args.local_model_quality:
+            selector += f" or (test_local_model_quality and {args.local_model_quality})"
+            suite_timeout = 720
+            suite_env["SOVA_TEST_LOCAL_MODEL_QUALITY"] = "1"
+            if args.local_model_quality == "multilingual-54":
+                suite_env["SOVA_TEST_LOCAL_MODEL_MULTILINGUAL"] = "1"
     elif args.suite == "core":
         tests, selector, suite_timeout = CORE_TESTS, None, 480
     elif args.suite == "program":
@@ -687,6 +696,19 @@ def main(argv=None):
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["scheduled"] == observation["first_attempt_accepted"]
                                 == observation["client_confirmed"] == observation["database_reconciled"] == 2)
+        if args.suite == "ai-model":
+            evidence = output / "local-model-dispatch.json"
+            expected_tests = 2 if args.local_model_quality else 1
+            report["passed"] = (report["passed"] and counts["tests"] == expected_tests and counts["skipped"] == 0
+                                and evidence.is_file())
+            if evidence.is_file():
+                report["local_model_dispatch_sha256"] = sha256(evidence.read_bytes()).hexdigest()
+            if args.local_model_quality:
+                assessment = output / "local-model-classification.json"
+                report["local_model_quality_profile"] = args.local_model_quality
+                report["passed"] = report["passed"] and assessment.is_file()
+                if assessment.is_file():
+                    report["local_model_classification_sha256"] = sha256(assessment.read_bytes()).hexdigest()
         if args.suite == "ai-upgrade":
             evidence = output / "ai-dispatch-schema-upgrade.json"
             report["passed"] = report["passed"] and evidence.is_file()
