@@ -143,3 +143,30 @@ def test_discovery_failure_is_not_a_tenant_policy_denial():
     probe = probes(transport=transport(issuer=ISSUER + "-unrelated"))
     passed, observation = probe.cross_tenant_denied(ISSUER, "outsider", "fixture-password")
     assert not passed and observation["outcome"] == "discovery_names_another_issuer"
+
+
+@pytest.mark.parametrize('endpoint', [
+    'https://different.example.test/realms/orders/token',
+    'https://idp.example.test:8443/realms/orders/token',
+    'https://idp.example.test/realms/other/token',
+    'https://idp.example.test/realms/orders-other/token',
+    'https://idp.example.test/realms/orders/%2e%2e/other/token',
+    'http://idp.example.test/realms/orders/token',
+])
+def test_token_probe_never_sends_synthetic_credentials_outside_its_registered_issuer(endpoint):
+    def handle(request):
+        assert request.method == 'GET'
+        return httpx.Response(200, json={'issuer': ISSUER, 'token_endpoint': endpoint})
+
+    probe = probes(transport=httpx.MockTransport(handle))
+    assert probe.login(ISSUER, 'fixture', 'synthetic-password') == (None, 'token_endpoint_outside_issuer')
+    assert probe.refresh(ISSUER, 'synthetic-refresh') == (None, 'token_endpoint_outside_issuer')
+
+
+def test_remote_cleartext_issuer_never_receives_a_request():
+    def unexpected(request):
+        pytest.fail(f'Unexpected cleartext request: {request.method}')
+
+    probe = probes(transport=httpx.MockTransport(unexpected))
+    assert probe.login('http://idp.example.test/realms/orders', 'fixture', 'synthetic-password') == (
+        None, 'issuer_transport_not_allowed')

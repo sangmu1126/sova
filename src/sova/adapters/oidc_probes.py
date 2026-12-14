@@ -40,30 +40,53 @@ def _int(segment):
     return int.from_bytes(_b64(segment), "big")
 
 
+def _grant_url(value):
+    if type(value) is not str:
+        return None
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return None
+    if (not url.host or url.userinfo or url.query or url.fragment or b"%" in url.raw_path
+            or not (url.scheme == "https" or (url.scheme == "http" and url.host in {"127.0.0.1", "localhost", "::1"}))):
+        return None
+    return url
+
+
 class OidcProbes:
     def __init__(self, *, client_id, timeout=10.0, clock=time.time, transport=None):
         self.client_id, self.timeout, self.clock = client_id, timeout, clock
         self.transport = transport  # an httpx transport; the network when None
 
     def _http(self):
-        return httpx.Client(timeout=self.timeout, transport=self.transport)
+        return httpx.Client(timeout=self.timeout, transport=self.transport, trust_env=False, follow_redirects=False)
 
     # -- protocol --------------------------------------------------------------
     def _discover(self, http, issuer):
         document = http.get(issuer.rstrip("/") + "/.well-known/openid-configuration")
         document.raise_for_status()
-        config = document.json()
-        if config.get("issuer") != issuer:
+        try:
+            config = document.json()
+        except ValueError as exc:
+            raise ContractError("Malformed issuer discovery document") from exc
+        if type(config) is not dict or config.get("issuer") != issuer:
             raise ContractError("Discovery names a different issuer")
         return config
 
     def _token(self, issuer, data):
         """Return a token response or a bounded outcome without provider text."""
+        registered = _grant_url(issuer)
+        if registered is None:
+            return None, "issuer_transport_not_allowed"
         try:
             with self._http() as http:
                 config = self._discover(http, issuer)
-                response = http.post(config["token_endpoint"],
-                                     data={"client_id": self.client_id, **data})
+                endpoint = _grant_url(config.get("token_endpoint"))
+                if (endpoint is None or (endpoint.scheme, endpoint.host, endpoint.port)
+                        != (registered.scheme, registered.host, registered.port)
+                        or not endpoint.raw_path.startswith(registered.raw_path.rstrip(b"/") + b"/")):
+                    return None, "token_endpoint_outside_issuer"
+                response = http.post(endpoint, data={"client_id": self.client_id, **data})
         except (httpx.TransportError, httpx.HTTPStatusError):
             return None, "unreachable"
         except ContractError:
