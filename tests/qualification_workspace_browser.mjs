@@ -1,6 +1,6 @@
 // Real Authorization Code + PKCE login and native UI mutations. No token injection.
 import { pathToFileURL } from "node:url";
-import { readFile, writeFile, access } from "node:fs/promises";
+import { readFile, writeFile, rename, access } from "node:fs/promises";
 import { join } from "node:path";
 let input = "";
 for await (const part of process.stdin) input += part;
@@ -13,8 +13,14 @@ const browser = await chromium.launch({ executablePath: c.executable, headless: 
   args: ["--disable-background-networking"] });
 const requests = [], errors = [], transport = [], contexts = [];
 let pkce = 0, tokenExchanges = 0, operatorAuthorization = "", selfApprovalStatus = null;
+async function publishCheckpoint(filename, payload) {
+  const path = join(c.directory, filename);
+  const pending = path + ".pending";
+  await writeFile(pending, JSON.stringify(payload), { mode: 0o600, flag: "wx" });
+  await rename(pending, path);
+}
 async function phase(name) {
-  await writeFile(join(c.directory, "phase.json"), JSON.stringify({ phase: name, at: new Date().toISOString() }), { mode: 0o600 });
+  await publishCheckpoint("phase.json", { phase: name, at: new Date().toISOString() });
 }
 async function context() {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: "ko-KR" });
@@ -166,7 +172,7 @@ try {
   selfApprovalStatus = rejected.status();
   operatorAuthorization = "";
   if (selfApprovalStatus !== 403) throw new Error("Server permitted self approval");
-  await writeFile(join(c.directory, "compiled.json"), JSON.stringify(compiled), { mode: 0o600 });
+  await publishCheckpoint("compiled.json", compiled);
   await gate("bootstrap.ready");
   await phase("approver-login");
   const b = await login(await context(), c.users.approver);
@@ -187,7 +193,7 @@ try {
   await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
   await a.getByRole("heading", { name: "워크로드 지도", exact: true }).waitFor();
   await a.getByTestId("workload-map").locator(".react-flow__node").first().waitFor();
-  await writeFile(join(c.directory, "admitted.json"), JSON.stringify(admitted), { mode: 0o600 });
+  await publishCheckpoint("admitted.json", admitted);
   await gate("execution.ready");
   let finalPlan = compiled, finalAdmission = admitted;
   if (c.outcome === "failback") {
@@ -203,7 +209,7 @@ try {
     await fillPlan(a, c.reverse.plan);
     finalPlan = await post(a, "/failback-plans", () => a.getByRole("button", { name: "계획 만들기", exact: true }).click());
     await a.getByLabel("계획", { exact: true }).selectOption(finalPlan.plan_id);
-    await writeFile(join(c.directory, "reverse-compiled.json"), JSON.stringify(finalPlan), { mode: 0o600 });
+    await publishCheckpoint("reverse-compiled.json", finalPlan);
     await gate("reverse-bootstrap.ready");
     await b.getByRole("button", { name: "새로고침", exact: true }).click();
     await b.getByLabel("계획", { exact: true }).selectOption(finalPlan.plan_id);
@@ -219,7 +225,7 @@ try {
     finalAdmission = await post(a, "/admissions", () => a.getByRole("dialog").getByRole("button", { name: "확인하고 요청", exact: true }).click());
     await a.getByRole("dialog").waitFor({ state: "hidden" });
     await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
-    await writeFile(join(c.directory, "reverse-admitted.json"), JSON.stringify(finalAdmission), { mode: 0o600 });
+    await publishCheckpoint("reverse-admitted.json", finalAdmission);
     await gate("execution-final.ready");
   }
   const expectedState = c.outcome === "unknown" ? "SOURCE_FENCED" : "HANDOFF_COMPLETE";
