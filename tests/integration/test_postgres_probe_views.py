@@ -3,7 +3,9 @@
 writes is not denied, and a server the probe cannot reach decides nothing -
 neither the write denial nor the isolation of another tenant passes."""
 
+from adapter_conformance import SEQUENCES, apply
 from postgres_business import PROBE_INSERT, TABLES
+from postgres_world import PostgresWorld
 import psycopg
 from psycopg import sql
 import pytest
@@ -74,3 +76,30 @@ def test_another_tenants_database_is_refused_by_the_server(business):
     assert passed and observation == {"probe": "cross_tenant_denied",
                                       "outcome": "connection_refused",
                                       "connect_granted": False}
+
+
+def test_cold_start_requires_source_unavailability_beyond_the_application_fence(business):
+    world = PostgresWorld(business)
+    adapter = world.adapter()
+    for action in SEQUENCES["offline-copy"]:
+        apply(adapter, action)
+    p = probes(business)
+
+    passed, observation = p.cold_start_without_source()
+    assert not passed
+    assert observation["source_application_reachable"] is False
+    assert observation["source_administrative_reachable"] is True
+    assert observation["target"] == "write_accepted"
+
+    database = sql.Identifier(business["names"]["src"])
+    with business["connect"]("postgres") as administrator:
+        administrator.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(database))
+    try:
+        passed, observation = p.cold_start_without_source()
+        assert passed and observation["source"] == "unreachable"
+        assert observation["source_application_reachable"] is False
+        assert observation["source_administrative_reachable"] is False
+        assert observation["target"] == "write_accepted"
+    finally:
+        with business["connect"]("postgres") as administrator:
+            administrator.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(database))

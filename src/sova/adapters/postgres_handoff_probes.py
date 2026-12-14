@@ -102,17 +102,23 @@ class PostgresHandoffProbes:
         }}
 
     def cold_start_without_source(self):
-        """A fresh application session completes a write on the target while the
-        source cannot be reached at all (independence drill, §20.1, AT-35)."""
+        """A fresh target write while both registered source connections fail."""
         try:
-            with self.connect_as(self.source_db, self.app_role):
-                pass
-            source = "reachable"
+            with self.connect_as(self.source_db, self.app_role) as conn:
+                conn.execute("SELECT 1")
+            application_reachable = True
         except psycopg.OperationalError:
-            source = "unreachable"
+            application_reachable = False
+        administrative_reachable = self._reachable(self.source_db)
+        source_reachable = application_reachable or administrative_reachable
         wrote, outcome = self._try_write("target")
-        return source == "unreachable" and wrote, {
-            "probe": "cold_start_without_source", "source": source, "target": outcome}
+        return not source_reachable and wrote, {
+            "probe": "cold_start_without_source",
+            "source": "reachable" if source_reachable else "unreachable",
+            "source_application_reachable": application_reachable,
+            "source_administrative_reachable": administrative_reachable,
+            "target": outcome,
+        }
 
     def single_writer(self):
         target, target_outcome = self._try_write("target")
