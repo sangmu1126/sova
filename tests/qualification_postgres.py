@@ -38,6 +38,7 @@ INTAKE_LOAD_PROFILES = {
     "baseline": (120, 0.75),
     "moderate": (360, 0.25),
     "high": (720, 0.125),
+    "double-rate": (1440, 0.0625),
 }
 
 

@@ -233,7 +233,7 @@ def main(argv=None):
         help="Exact locked pool package directory, if installed separately",
     )
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--profile", choices=("moderate", "high"), default="high")
+    parser.add_argument("--profile", choices=("moderate", "high", "double-rate"), default="high")
     parser.add_argument("--suite",
                         choices=("intake", "intake-status", "authority", "journey", "history", "ai-upgrade", "ai-model",
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",

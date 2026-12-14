@@ -642,7 +642,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         outcome = "unobserved" if delay is None else "late" if delay > interval * 1000 else "in_interval"
         transport[f"{connection}_{outcome}"] += 1
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
-               "load_profile": profile, "offered_interval_ms": round(interval * 1000),
+               "load_profile": profile, "offered_interval_ms": round(interval * 1000, 3),
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
