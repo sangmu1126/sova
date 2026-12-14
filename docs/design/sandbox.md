@@ -115,6 +115,14 @@ Alpine에서 실행하는 Python 앱은 `sova security-project-alpine-python-sca
 
 성공 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/scanned-order-normalized.6ZQBBX`이다. 실행 보고서와 업무·패치 증거 SHA-256은 각각 `62b49c9a18c78444207153c5333ec4c6adce8f5e984d11926a2771a81b5d1fe3`, `073729e27793e44111539f81099e8b7fbb156744ab613dc7f2ed60e850c05e6c`다. 스캔·실행·SQL은 실제였고, 리허설의 부가 증거는 통제된 시험 자료를 사용했다. Harbor의 AI 패치 생성부터 동일 주문 앱 적용까지의 인수는 남아 있다.
 
+#### 로컬 모델의 선택부터 같은 주문 앱의 적용까지
+
+`15c7595`로 Qwen2.5 7B의 로컬 평가를 패키지 변경 후보와 연결했다. 모델은 이름을 유지하는 공급자 수정 패키지 집합을 선택할 수 있다. 첫 평가의 보류를 기록했고, 사전에 확인한 패키지 이름과 실제 검사 결과를 입력한 별도 평가에서는 변경을 선택했다. 입력은 공개 시험 앱의 패키지 정보로 한정했다. 모델과 Harbor는 외부 통신을 차단한 환경에서 실행했고 모델에는 승인·배포 권한이 없다.
+
+Harbor 작업자는 APK 설치 구간만 바꿨다. 별도의 검증기 이미지가 길이와 바이트 해시를 확인했다. 검증기가 하나의 변경 파일을 승인 후보로 전달했고, 같은 파일로 재빌드한 OCI의 manifest는 `sha256:6f726f4606e5f6c7b2300e5b27b9f9df85a21a867259d6ce41dc20317abc65b9`였다. 출발 이미지와 후보를 최신 Trivy DB로 각각 검사하고 등록한 후보와 승인·실행 원장의 결속을 확인했다. 전용 kind·TLS PostgreSQL에서 승인 없는 교체는 거부했다. 승인 후의 실제 Pod digest와 정상 응답을 독립 조회했고, 패치 전 주문과 중복을 포함한 패치 후 주문은 각 한 건으로 확인했다. 취약점이 남아 있는 이미지로 되돌리기를 거부했다. [Harbor의 독립 검증기](https://docs.harborframework.com/tasks/separate-verifier)
+
+모델 보류, 결과 파일 권한 차단, 작업자 자료 전달 실패 및 이전 검증기가 잘못된 파일을 검사했던 시험도 보존했다. 성공 실행에서는 주문 전용 검증기를 별도로 빌드·검사했다. 패치 전후의 운영 위험 판단과 일부 보조 리허설 자료는 전용 시험값이다. 실제 고객 운영 적용은 별도 인수다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/order-harbor-with-verifier.PTpdfw`의 Harbor 작업 SHA-256은 `778032984f9db732ae79be9ae6ede19c2c56b0bb6be97503ea8de36abb16dc18`, 검증 실행은 `e9ee8fdf250f85ea7649cdcde16167129f84b807c0cb54eba7f6bd816a6f7203`, 업무·패치 보고서는 `54c4afb285070f3ea99cd2838abae47b888e74af9ed400f0e88ff83026dba7c2`다. 전용 kind 자원은 제거했다.
+
 Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조한다. 등록에서 빠진 패키지, 다른 이미지 레이어, 분류되지 않은 대상 또는 예외로 수정한 결과는 거부한다. 결과에는 알려지지 않은 심각도의 발견을 유지하고, 등록한 인벤토리의 검증 범위를 그대로 반영한다. 이 명령은 로컬 관측 파일을 쓰며 별도 검토·서명과 승인·배포는 기존 절차를 따른다. [Trivy 이미지 검사 옵션](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/) · [Trivy 오프라인 실행](https://trivy.dev/docs/v0.56/advanced/air-gap/)
 
 로컬 ARM64 Python 이미지의 레이어에서 Debian 87개·Python 1개 패키지를 독립 추출했다. 외부 통신을 차단한 Trivy 0.76.2의 결과와 88개가 모두 일치했다. 결과에는 HIGH 55건, MEDIUM 114건, LOW 92건, UNKNOWN 12건이 포함됐다. 실제 CLI가 소유자 전용 관측 파일을 생성했고, 보고서 지문이 다른 등록은 출력 없이 거부했다. CLI 결과 지문은 `868e9afd19c576456a1d7554f3a0f97335919e2f9177756bffd65245f9c8fdf6`이다. 원문은 `local-dev-records/sova-layered-image-scan-20261208-OcT88g`에 있다.
