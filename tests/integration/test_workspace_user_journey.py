@@ -168,6 +168,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 if outcome in ("complete", "failback"):
                     forward_released_at = time.monotonic()
                     worker.release.touch(mode=0o600)
+                    worker.wait(lambda: any(e["event"] == "apply_committed" and e.get("action") == "commit_route"
+                                            and e["owner"] == worker.owner for e in worker.events()),
+                                timeout=45 if cloud else 20)
+                    assert h.route.get() == business["names"]["tgt"]
+                    forward_route_confirmed = time.monotonic_ns()
                     if outcome == "complete":
                         worker.wait(lambda: any(e["event"] == "drive_returned" and
                             e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()),
@@ -178,7 +183,6 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
                     report["forward_worker_wait_seconds"] = round(time.monotonic() - forward_released_at, 3)
-                    assert h.route.get() == business["names"]["tgt"]
                     if edge:
                         edge.restart(business["names"]["tgt"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("target")
@@ -244,6 +248,10 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     returned_worker.release.touch(mode=0o600)
                     # Browser and DB use a dedicated local fixture. This limit
                     # is below the browser's parent gate and is not an SLO.
+                    returned_worker.wait(lambda: any(e["event"] == "apply_committed" and e.get("action") == "commit_route"
+                        and e["owner"] == returned_worker.owner for e in returned_worker.events()), timeout=45)
+                    assert h.route.get() == business["names"]["src"]
+                    returned_route_confirmed = time.monotonic_ns()
                     returned_worker.wait(lambda: any(e["event"] == "drive_returned" and
                         e["owner"] == returned_worker.owner and e.get("state") == "HANDOFF_COMPLETE"
                         for e in returned_worker.events()), timeout=45)
@@ -251,7 +259,6 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     if edge:
                         edge.restart(business["names"]["src"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("source")
-                    assert h.route.get() == business["names"]["src"]
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()
@@ -289,11 +296,13 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 if outcome != "unknown":
                     budget = w["contract"].document["spec"]["availability"]["max_write_admission_pause_ms"]
                     report["direct_write_pause"] = {
-                        "forward": write_gate_timing(report["worker_trace"], worker.owner, budget),
+                        "forward": write_gate_timing(report["worker_trace"], worker.owner, budget,
+                                                     route_confirmed_ns=forward_route_confirmed),
                     }
                     if returned_worker:
                         report["direct_write_pause"]["failback"] = write_gate_timing(
                             returned_worker.events(), returned_worker.owner, budget,
+                            route_confirmed_ns=returned_route_confirmed,
                         )
                 assert report["browser"]["independent_subjects"] is True
                 assert report["browser"]["forward_plan_id"] == plan.plan_id
