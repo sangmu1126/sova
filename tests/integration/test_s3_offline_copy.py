@@ -160,6 +160,26 @@ def test_target_activation_does_not_grant_a_second_target_writer(world):
     assert world.route() == world.route_of('source')
 
 
+def test_source_fence_rejects_body_only_denial_while_object_tags_remain_mutable(world):
+    run(world, 'verify_final_state')
+    root, bucket = world.root['source'], world.buckets['source']
+    policy = json.loads(root.get_bucket_policy(Bucket=bucket)['Policy'])
+    policy['Statement'] = [statement for statement in policy['Statement']
+                           if statement.get('Sid') != 'SovaHandoffPauseAdmission']
+    fence = next(statement for statement in policy['Statement'] if statement.get('Sid') == 'SovaHandoffFenceWrites')
+    fence['Action'] = ['s3:PutObject', 's3:DeleteObject']
+    root.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
+    assert not world.can_write('source', 'app')
+    world.s['as']('source', 'app').put_object_tagging(Bucket=bucket, Key='orders/0004.json',
+        Tagging={'TagSet': [{'Key': 'class', 'Value': 'changed'}]})
+    assert root.get_object_tagging(Bucket=bucket, Key='orders/0004.json')['TagSet'] == [
+        {'Key': 'class', 'Value': 'changed'}]
+    assert readback(world.adapter(), 'fence_source_writes') == EffectStatus.UNKNOWN
+    with pytest.raises(ContractError, match='Source object write fence'):
+        apply(world.adapter(), 'activate_target')
+    assert not world.can_write('target', 'app')
+
+
 def test_route_refuses_reopened_source_even_if_target_is_writable(world):
     run(world, 'activate_target')
     world.reopen_source()

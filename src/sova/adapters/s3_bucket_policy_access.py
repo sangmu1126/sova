@@ -32,7 +32,7 @@ from sova.domain.contracts import ContractError
 
 SID_PREFIX = "SovaHandoff"
 WRITER_SID = SID_PREFIX + "Writer"
-_WRITES = ("s3:PutObject", "s3:DeleteObject")
+_WRITES = ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectTagging", "s3:DeleteObjectTagging")
 _OBJECT_ACCESS = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
                   "s3:GetObjectTagging", "s3:PutObjectTagging", "s3:DeleteObjectTagging",
                   "s3:ListBucketMultipartUploads", "s3:AbortMultipartUpload",
@@ -160,7 +160,9 @@ class S3BucketPolicyAccess:
             if s.get("Effect") == "Deny" and "Condition" not in s
             and (by is None or s.get("Sid") == SID_PREFIX + by)
             and all(_covers(s.get("Action"), a) for a in _WRITES)
-            and _covers(s.get("Resource"), self.objects)]
+            and _covers(s.get("Resource"), self.objects)
+            and (by != "FenceWrites" or (_covers(s.get("Action"), "s3:*")
+                                         and _covers(s.get("Resource"), self.arn)))]
         names = {p: self._p(p) for p in principals}  # an unknown writer is an error
         return {p: any(self._matches(s, name) for s in statements) for p, name in names.items()}
 
