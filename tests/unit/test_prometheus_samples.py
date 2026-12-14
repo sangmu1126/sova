@@ -144,13 +144,14 @@ def test_both_environments_share_one_query_time_and_an_unverified_peer_cannot_hi
             raw = vector(sample(), evaluator) | annotation
             return httpx.Response(200, stream=httpx.ByteStream(json.dumps(raw).encode()))
         assert 'sova_environment_id="target"' in query
+        assert 'http_route="/healthz"' in query
         ready.set()
-        row = sample() | {"metric": sample()["metric"] | {"sova_environment_id": "target"}}
+        row = sample() | {"metric": sample()["metric"] | {"sova_environment_id": "target", "http_route": "/healthz"}}
         return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector(row)).encode()))
 
     report = read_prometheus_samples({"origin": "https://metrics.invalid"}, {
         SCOPE: (REVISION, NOW + timedelta(minutes=1)),
-        target: (REVISION, NOW + timedelta(seconds=12)),
+        target: (REVISION, NOW + timedelta(seconds=12), "/healthz"),
         expired: (REVISION, NOW),
     }, clock=lambda: NOW, transport=httpx.MockTransport(backend))
     assert ready.is_set() and requests == [NOW.timestamp()] * 2

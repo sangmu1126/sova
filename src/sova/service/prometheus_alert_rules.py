@@ -8,6 +8,7 @@ import os
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 from sova.domain.json_documents import json_document
+from sova.domain.telemetry import DEFAULT_HEALTH_ROUTE
 from sova.service.prometheus_samples import (
     ALERT_EVALUATION_METRIC, ATTACHMENT_ALERT, ATTACHMENT_ROUTE, HEALTH_ALERTS, SAMPLED_HEALTH_METRIC, label_matchers, sampled_health_labels,
 )
@@ -25,7 +26,7 @@ def alert_rules(registration, *, now):
     rules, seen = [], set()
     required = {"application_id", "environment_id", "resource_id", "deployment_digest", "valid_until"}
     for binding in bindings:
-        if (type(binding) is not dict or set(binding) - {"attachment_errors"} != required
+        if (type(binding) is not dict or set(binding) - {"attachment_errors", "health_route"} != required
                 or type(binding.get("attachment_errors", False)) is not bool):
             raise ContractError("Exact health workload, deployment and expiry required")
         scope = ResourceScope(tenant, binding["application_id"], binding["environment_id"], binding["resource_id"])
@@ -39,7 +40,7 @@ def alert_rules(registration, *, now):
             raise ContractError("A timezone-aware health alert expiration is required") from None
         if not now < expires <= now + timedelta(days=30):
             raise ContractError("Health alert registration exceeds its validity window")
-        labels = sampled_health_labels(scope, revision)
+        labels = sampled_health_labels(scope, revision, binding.get("health_route", DEFAULT_HEALTH_ROUTE))
         selector = label_matchers(labels)
         valid = f" and on() (vector(time()) < {expires.timestamp():.3f})"
         error = SAMPLED_HEALTH_METRIC + "{" + selector + ',http_response_status_code=~"5.."}'

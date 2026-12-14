@@ -37,3 +37,11 @@ def test_alerts_bind_every_scope_label_and_the_registered_time_window():
     assert 'sova_application_id=' + json.dumps(binding["application_id"]) in attachment["expr"]
     with pytest.raises(ContractError):
         alert_rules(registration | {"bindings": [binding | {"attachment_errors": "/custom"}]}, now=now)
+    alternative = registration | {"bindings": [binding | {"health_route": "/healthz", "attachment_errors": True}]}
+    *health, attachment = alert_rules(alternative, now=now)["groups"][0]["rules"]
+    assert all(rule["labels"]["http_route"] == "/healthz" for rule in health)
+    assert 'http_route="/healthz"' in health[1]["expr"]
+    assert attachment["labels"]["http_route"] == ATTACHMENT_ROUTE
+    for unsafe in ("https://example.test/health", "/health?include=private", "/health/../status", "/rooms/{room}"):
+        with pytest.raises(ContractError):
+            alert_rules(registration | {"bindings": [binding | {"health_route": unsafe}]}, now=now)

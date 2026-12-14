@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.domain.contracts import ContractError, ResourceScope, digest
-from sova.domain.telemetry import SpanObservation, WorkloadHealthEvent, utc_nanoseconds
+from sova.domain.telemetry import DEFAULT_HEALTH_ROUTE, SpanObservation, WorkloadHealthEvent, registered_health_route, utc_nanoseconds
 
 
 _INPUT = """jsonb_to_recordset(%s) AS input (
@@ -100,11 +100,12 @@ class PostgresWorkloadTelemetry:
                 WHERE sample.ctid=expired.ctid RETURNING 1
             ) SELECT count(*) FROM removed""", (self.tenant_id, retention_hours, batch)).fetchone()[0]
 
-    def recent_health(self, scope, deployment_digest, *, now, window_seconds=300):
+    def recent_health(self, scope, deployment_digest, *, now, window_seconds=300, health_route=DEFAULT_HEALTH_ROUTE):
         """Read a bounded observation window; a missing span is visible as unconfirmed."""
-        return self.recent_health_many({scope: deployment_digest}, now=now, window_seconds=window_seconds)[scope]
+        return self.recent_health_many({scope: deployment_digest}, now=now, window_seconds=window_seconds,
+                                       health_routes={scope: health_route})[scope]
 
-    def recent_health_many(self, workloads, *, now, window_seconds=300):
+    def recent_health_many(self, workloads, *, now, window_seconds=300, health_routes=None):
         if (type(workloads) is not dict or not 1 <= len(workloads) <= 16
                 or type(window_seconds) is not int or not 1 <= window_seconds <= 900):
             raise ContractError("Typed telemetry scope and bounded read window required")
@@ -113,17 +114,22 @@ class PostgresWorkloadTelemetry:
                 raise ContractError("Typed telemetry scope required")
             self.repository.require_scope(scope)
             digest(revision)
+        if health_routes is None:
+            health_routes = {}
+        if type(health_routes) is not dict or not health_routes.keys() <= workloads.keys():
+            raise ContractError("Health routes must bind to the registered telemetry workloads")
+        routes = {scope: registered_health_route(health_routes.get(scope, DEFAULT_HEALTH_ROUTE)) for scope in workloads}
         now_ns = utc_nanoseconds(now)
         boundary = now_ns - window_seconds * 10**9
         with self._transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='750ms'")
-            return {scope: self._recent_health(conn, scope, revision, boundary, now_ns, window_seconds)
+            return {scope: self._recent_health(conn, scope, revision, boundary, now_ns, window_seconds, routes[scope])
                     for scope, revision in workloads.items()}
 
-    def _recent_health(self, conn, scope, deployment_digest, boundary, now_ns, window_seconds):
+    def _recent_health(self, conn, scope, deployment_digest, boundary, now_ns, window_seconds, health_route):
         result = conn.execute("""SELECT event.timestamp_ns, event.event_code, event.trace_id, event.span_id,
                     CASE WHEN span.signal IS NULL THEN 'trace_unavailable'
-                         WHEN span.route_template = '/health'
+                         WHEN span.route_template = %s
                           AND event.timestamp_ns BETWEEN span.timestamp_ns AND span.end_ns
                           AND ((event.event_code = 'sova.workload.degraded' AND span.status_code BETWEEN 500 AND 599)
                             OR (event.event_code <> 'sova.workload.degraded' AND span.status_code = 200))
@@ -138,7 +144,7 @@ class PostgresWorkloadTelemetry:
                       event.resource_id, event.deployment_digest) = (%s,%s,%s,%s,%s)
                   AND event.timestamp_ns BETWEEN %s AND %s
                 ORDER BY event.timestamp_ns DESC, event.trace_id, event.span_id LIMIT 65""",
-            (self.tenant_id, scope.application_id, scope.environment_id, scope.resource_id,
+            (health_route, self.tenant_id, scope.application_id, scope.environment_id, scope.resource_id,
              deployment_digest, boundary, now_ns)).fetchall()
         return {"window_seconds": window_seconds, "truncated": len(result) > 64, "authorizes_execution": False,
                 "events": [{"timestamp_ns": str(when), "event": event, "trace_id": trace_id,

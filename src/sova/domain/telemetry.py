@@ -14,7 +14,15 @@ import re
 from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 
 OPERATIONAL_EVENTS = ("sova.workload.ready", "sova.workload.degraded", "sova.workload.recovered")
+DEFAULT_HEALTH_ROUTE = "/health"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_HEALTH_ROUTE = re.compile(r"/(?:[A-Za-z0-9_~-][A-Za-z0-9_.~-]*(?:/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)*)?")
+
+
+def registered_health_route(value):
+    if type(value) is not str or len(value) > 128 or _HEALTH_ROUTE.fullmatch(value) is None:
+        raise ContractError("Registered health route must be a bounded static HTTP path")
+    return value
 
 
 def utc_nanoseconds(value):

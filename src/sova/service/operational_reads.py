@@ -18,6 +18,7 @@ from sova.adapters.kubernetes.https import private_text
 from sova.adapters.postgres_workload_telemetry import PostgresWorkloadTelemetry
 from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 from sova.domain.json_documents import json_document
+from sova.domain.telemetry import DEFAULT_HEALTH_ROUTE, registered_health_route
 from sova.service.destination_capabilities import (
     check_capability_registration,
     read_destination_capabilities,
@@ -125,7 +126,8 @@ class OperationalReadModels:
             raise ContractError("Bounded workload health bindings required")
         bindings = {}
         for spec in specs:
-            if type(spec) is not dict or set(spec) != {"environment_id", "resource_id", "deployment_digest", "valid_until"}:
+            required = {"environment_id", "resource_id", "deployment_digest", "valid_until"}
+            if type(spec) is not dict or set(spec) - {"health_route"} != required:
                 raise ContractError("Exact workload health binding required")
             scope = ResourceScope(*key, spec["environment_id"], spec["resource_id"])
             if scope in bindings:
@@ -134,21 +136,23 @@ class OperationalReadModels:
                 raise ContractError("Workload health binding deadline required")
             deadline = utc(datetime.fromisoformat(spec["valid_until"]))
             digest(spec["deployment_digest"])
-            bindings[scope] = (spec["deployment_digest"], deadline)
+            route = registered_health_route(spec.get("health_route", DEFAULT_HEALTH_ROUTE))
+            bindings[scope] = (spec["deployment_digest"], deadline, route)
         return bindings
 
     def _read_workload_health(self, key, now):
         bindings = self.telemetry[key]
-        active = {scope: revision for scope, (revision, cutoff) in bindings.items() if now < cutoff}
+        active = {scope: revision for scope, (revision, cutoff, _) in bindings.items() if now < cutoff}
         windows = {}
         if active and self.connect_telemetry is not None:
             repository = PostgresWorkloadTelemetry(self.connect_telemetry, tenant_id=key[0])
             try:
-                windows = repository.recent_health_many(active, now=now)
+                windows = repository.recent_health_many(active, now=now,
+                                                        health_routes={scope: bindings[scope][2] for scope in active})
             except (PostgresError, OSError, ContractError):
                 pass
         report = []
-        for scope, (revision, cutoff) in bindings.items():
+        for scope, (revision, cutoff, _) in bindings.items():
             row = {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
                    "deployment_digest": revision, "valid_until": cutoff.isoformat(),
                    "status": "unavailable", "window_seconds": 300, "truncated": False, "events": []}

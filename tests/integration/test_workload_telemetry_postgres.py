@@ -156,7 +156,9 @@ def test_only_registered_app_auditor_can_query_persisted_health(service, telemet
         assert not any(row["events"] for row in (aws, onprem, gcp))
 
 
-def test_plan_map_joins_only_current_http_correlated_health_for_exact_deployment(service, telemetry_database):
+@pytest.mark.parametrize("registered_route", [None, "/healthz"])
+def test_plan_map_joins_only_current_http_correlated_health_for_exact_deployment(service, telemetry_database,
+                                                                                registered_route):
     tenant, app, plane, world = (service[name] for name in ("tenant", "app", "plane", "world"))
     dsn, ingest, read = telemetry_database(tenant)
     deployment = "a" * 64
@@ -172,15 +174,19 @@ def test_plan_map_joins_only_current_http_correlated_health_for_exact_deployment
     later = replace(phase, deployment_digest="b" * 64, trace_id="3" * 32, timestamp_ns=at + 10000,
                     event="sova.workload.recovered")
 
-    def span(event, status):
+    route = registered_route or "/health"
+
+    def span(event, status, observed_route=route):
         return SpanObservation(event.scope, event.deployment_digest, event.trace_id, event.span_id,
-                               event.timestamp_ns - 100, event.timestamp_ns + 100, status, "/health")
+                               event.timestamp_ns - 100, event.timestamp_ns + 100, status, observed_route)
 
     writer = PostgresWorkloadTelemetry(lambda: psycopg.connect(dsn, user=ingest), tenant_id=tenant)
     writer.record((phase, span(phase, 503), later, span(later, 200)))
-    entry = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
-             "workload_health": [{"environment_id": node.scope.environment_id, "resource_id": node.scope.resource_id,
-                 "deployment_digest": deployment, "valid_until": (datetime.now(UTC) + timedelta(minutes=1)).isoformat()}]}
+    workload = {"environment_id": node.scope.environment_id, "resource_id": node.scope.resource_id,
+                "deployment_digest": deployment, "valid_until": (datetime.now(UTC) + timedelta(minutes=1)).isoformat()}
+    if registered_route:
+        workload["health_route"] = registered_route
+    entry = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None, "workload_health": [workload]}
     reader = OperationalReadModels([entry], connect_telemetry=lambda: psycopg.connect(dsn, user=read))
     user = Issuer()
     auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=user.jwks)
@@ -201,6 +207,9 @@ def test_plan_map_joins_only_current_http_correlated_health_for_exact_deployment
         assert observed("auditor") is None
         writer.record((span(overlap, 200),))
         assert observed("auditor")["kind"] == "sova.workload.recovered"
+        different_route = replace(overlap, trace_id="5" * 32, timestamp_ns=at + 30000)
+        writer.record((different_route, span(different_route, 200, "/different-health-path")))
+        assert observed("auditor") is None
 
 
 def test_retention_role_cannot_delete_fresh_or_other_tenant_observations(telemetry_database, now):

@@ -14,6 +14,7 @@ from sova.adapters.otel_collector import _require_backend
 from sova.adapters.private_https import address_origin, checked_private_address
 from sova.domain.contracts import ContractError, digest, utc
 from sova.domain.json_documents import json_document
+from sova.domain.telemetry import DEFAULT_HEALTH_ROUTE, registered_health_route
 
 
 _LABELS = ("sova_tenant_id", "sova_application_id", "sova_environment_id", "sova_resource_id", "sova_deployment_digest")
@@ -55,9 +56,9 @@ def _context(spec):
     return context
 
 
-def sampled_health_labels(scope, revision):
+def sampled_health_labels(scope, revision, health_route=DEFAULT_HEALTH_ROUTE):
     return dict(zip(_LABELS, (scope.tenant_id, scope.application_id, scope.environment_id, scope.resource_id, revision),
-                    strict=True)) | {"http_route": "/health"}
+                    strict=True)) | {"http_route": registered_health_route(health_route)}
 
 
 def label_matchers(labels):
@@ -175,7 +176,7 @@ async def _collect(spec, context, bindings, started, clock, transport):
         address = checked_private_address(registered.hostname, spec["network_address"])
         origin, host, tls_name = address_origin(registered, address), registered.netloc, registered.hostname
 
-    async def inspect(client, scope, revision, deadline):
+    async def inspect(client, scope, revision, deadline, health_route=DEFAULT_HEALTH_ROUTE):
         row = {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
                "deployment_digest": revision, "status": "unavailable", "counts": [],
                "alerts": {"evaluation": "unverified", "active": []}}
@@ -187,7 +188,7 @@ async def _collect(spec, context, bindings, started, clock, transport):
             if client is None or not started <= now < cutoff:
                 return row, None
             try:
-                labels = sampled_health_labels(scope, revision)
+                labels = sampled_health_labels(scope, revision, health_route)
                 raw = await _read(client, origin + "/api/v1/query", _query(labels), timestamp,
                                   min(4, (cutoff - now).total_seconds()), host=host, tls_name=tls_name)
                 rows, alerts = _observe(raw, labels, timestamp)
