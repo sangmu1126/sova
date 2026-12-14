@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from botocore.exceptions import ClientError, ConnectionClosedError, SSLError as S3SSLError
+from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError, SSLError as S3SSLError
 import pytest
 from urllib3.exceptions import SSLError as WrappedSSLError
 
@@ -410,6 +410,26 @@ def observe_sdk_tls_error(error):
     return fields
 
 
+def observe_s3_failed_attempts(failures, *, operation, response, caught_exception, attempts, **_):
+    name = operation.name
+    if name not in {"PutObject", "GetObject"}:
+        return
+    status = response[0].status_code if response is not None else None
+    if type(status) is int and 300 <= status <= 599:
+        detail = {"http_status": status}
+    elif isinstance(caught_exception, ReadTimeoutError):
+        detail = {"transport": "read_timeout"}
+    elif isinstance(caught_exception, ConnectionClosedError):
+        detail = {"transport": "connection_closed"}
+    elif diagnostic := observe_sdk_tls_error(caught_exception):
+        detail = {"tls": diagnostic}
+    elif caught_exception is not None:
+        detail = {"transport": "other"}
+    else:
+        return
+    failures[name] = detail | {"sdk_attempts": attempts}
+
+
 def verify_agent_during_expiry(
     cipher, token, identity, content, ciphertext, *, check_objects=None, attachment_progress=None
 ):
@@ -580,19 +600,16 @@ def test_native_agent_renews_and_reauthenticates_with_the_registered_leaf(transi
     identity = str(uuid4())
     key_version = 1
     app_rotations = 0
-    s3_tls_diagnostic = None
-
-    def observe_storage_request(caught_exception, attempts, **_):
-        nonlocal s3_tls_diagnostic
-        if diagnostic := observe_sdk_tls_error(caught_exception):
-            s3_tls_diagnostic = diagnostic | {"sdk_attempts": attempts}
+    failed_s3_attempts = {}
 
     if attached is not None:
-        attached[0]._client.meta.events.register("needs-retry.s3", observe_storage_request)
+        attached[0]._client.meta.events.register(
+            "needs-retry.s3", lambda **event: observe_s3_failed_attempts(failed_s3_attempts, **event)
+        )
 
     def check_objects(round_number, observe_stage):
-        nonlocal key_version, app_rotations, s3_tls_diagnostic
-        s3_tls_diagnostic = None
+        nonlocal key_version, app_rotations
+        failed_s3_attempts.clear()
         objects, root, bucket = attached
         attachment = str(uuid4())
         if round_number // 15 + 1 > key_version:
@@ -624,8 +641,8 @@ def test_native_agent_renews_and_reauthenticates_with_the_registered_leaf(transi
             "transit_key_version": key_version,
             "transit_client_certificate_replacements": app_rotations,
         }
-        if s3_tls_diagnostic is not None:
-            progress["sdk_tls_diagnostic"] = s3_tls_diagnostic
+        if failed_s3_attempts:
+            progress["failed_s3_attempts"] = failed_s3_attempts.copy()
         return progress
 
     def token_value():
@@ -1010,6 +1027,10 @@ def test_real_immutable_attachment_survives_unavailable_write_readback(relay_pro
         original = body.read()
 
     calls = []
+    failed_s3_attempts = {}
+    objects._client.meta.events.register(
+        "needs-retry.s3", lambda **event: observe_s3_failed_attempts(failed_s3_attempts, **event)
+    )
     forward_get = Relay.do_GET
 
     def unavailable(handler):
@@ -1025,6 +1046,10 @@ def test_real_immutable_attachment_survives_unavailable_write_readback(relay_pro
             objects.put(attachment, content)
         assert unavailable_reason(result.value.__cause__) == "s3_read_unavailable"
     assert calls == ["GET"]
+    assert failed_s3_attempts == {
+        "PutObject": {"http_status": 412, "sdk_attempts": 1},
+        "GetObject": {"http_status": 503, "sdk_attempts": 1},
+    }
     with root.get_object(**location)["Body"] as body:
         assert body.read() == original
     assert objects.get(attachment) == content
