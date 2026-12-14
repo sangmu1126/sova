@@ -51,7 +51,7 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
     from qualification_runtime import private_file
 
     network, digest = identity["network"], identity["manifest_digest"]
-    if not _NETWORK.fullmatch(network) or not _HASH.fullmatch(digest) or os.getuid() == 0:
+    if not _NETWORK.fullmatch(network) or not _HASH.fullmatch(digest):
         raise ValueError("A run-owned network and an exact local image are required")
     route, = json.loads(_docker("network", "inspect", network).stdout)
     image, = json.loads(_docker("image", "inspect", digest).stdout)
@@ -86,13 +86,25 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
     }))
 
     name = "sova-ui-linux-app-" + uuid4().hex[:12]
+    volume = name + "-identity"
+    initializer = name + "-init"
+    stack.callback(_remove_owned, "volume", volume)
+    _docker("volume", "create", "--label", f"{_LABEL}={volume}", volume)
+    stack.callback(_remove_owned, "container", initializer)
+    _docker("run", "--rm", "--pull", "never", "--name", initializer, "--label", f"{_LABEL}={initializer}",
+            "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+            "--user", "0:0", "--security-opt", "no-new-privileges", "--pids-limit", "16",
+            "--mount", f"type=bind,src={mount},dst=/sova-input,readonly",
+            "--mount", f"type=volume,src={volume},dst={_MOUNT},volume-nocopy", "--entrypoint", "sh", digest,
+            "-ec", "cp /sova-input/* /run/sova/; chmod 0600 /run/sova/*; "
+                   "chmod 0700 /run/sova; chown -R 10001:10001 /run/sova")
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     stack.callback(_remove_owned, "container", name, log=artifacts / "linux-target-app.log")
     _docker("run", "--detach", "--pull", "never", "--name", name, "--label", f"{_LABEL}={name}",
             "--network", network, "--publish", "127.0.0.1::8080", "--read-only", "--cap-drop", "ALL",
-            "--user", f"{os.getuid()}:{os.getgid()}", "--security-opt", "no-new-privileges",
+            "--security-opt", "no-new-privileges",
             "--cpus", "1", "--memory", "192m", "--pids-limit", "64", "--no-healthcheck",
-            "--mount", f"type=bind,src={mount},dst={_MOUNT},readonly", "--entrypoint", "python", digest,
+            "--mount", f"type=volume,src={volume},dst={_MOUNT},readonly,volume-nocopy", "--entrypoint", "python", digest,
             "-m", "uvicorn", "sova.qualification.order_runtime:create_app", "--factory", "--host", "0.0.0.0",
             "--port", "8080", "--no-access-log", "--no-proxy-headers", "--timeout-keep-alive", "3",
             "--limit-concurrency", "24", "--no-server-header", "--ssl-certfile", str(_MOUNT / "server.pem"),
