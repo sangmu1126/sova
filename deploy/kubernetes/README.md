@@ -142,6 +142,8 @@ PostgreSQL의 `logical_replication`을 배포할 때 `source_conninfo_file`에�
 
 `937c1a0`에서 실제 TLS PostgreSQL 세 서버로 확인했다. 범위가 다른 발행 네 가지와 `PUBLIC` 접속에 의존하거나 주문을 쓸 수 있는 복제 역할은 초기 설정 단계에서 거부했다. 쓰기 차단 뒤 전용 역할의 새 TLS 연결, 초기 복사 뒤 신규 주문의 복제, 발행·슬롯·구독 제거를 확인했다. 실행 보고서 SHA-256은 `da6200cddfb65b83e1958234c710bf577745feb8328b6ab391ce632de6a1e39e`다.
 
+`e356c24`의 후속 시험은 다른 DB의 동명 슬롯과 등록과 다른 발행·슬롯을 가리킨 구독을 그대로 보존했다. 실행 보고서 SHA-256은 `ea4f1573bcf8d063f8892fddb3684e24d8d45e4262a58ec1967a49546102574e`다. `ccbe43d`에서는 구독이 사라지고 미반영 주문이 남은 상태에서 WAL 슬롯과 발행을 보존하고 목적지 쓰기를 계속 차단했다. 수정 전에는 같은 회귀에서 발행과 슬롯이 삭제됐다. 수정 후 네이티브 핵심 시험은 172개 통과, 5개 별도 조건으로 생략했다. 실행 보고서 SHA-256은 `4b66660274263ad50556f6ff2b7c0968119c2ff2d659865369107269cd73f4ba`다.
+
 `058cea9`에서 분리한 PostgreSQL 17 세 대로 이 설정을 검증했다. 실제 publisher의 구독 연결에서 TLS를 확인했고 다른 호스트명은 거부됐다. 복제 역할에는 업무 테이블의 쓰기 권한이 없었으며 구독 카탈로그에 평문 비밀번호가 없었다. 최초 복사 뒤의 주문을 목적지에서 대조하고 publication·slot·subscription이 모두 해제됐는지 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/subscription-real-tls.GhKZLf`이며 실행 보고서 SHA-256은 `55fb82f3b83ef784ad590d8870b2f07696949e7048a11d619b44f21d23763cd6`다.
 
 경로 저장소(`route`)는 `kubernetes_service` 또는 `gateway_httproute`다(`sova.service.route_stores`). Gateway 경로의 표본 요청은 앱이 응답 헤더로 내는 쪽 표식을 HTTPS로 읽는다.
