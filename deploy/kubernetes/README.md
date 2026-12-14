@@ -138,6 +138,10 @@ PostgreSQL의 `logical_replication`을 배포할 때 `source_conninfo_file`에�
 
 이미 있는 구독은 등록한 연결 설정과 카탈로그 값이 일치할 때만 이어서 실행하거나 정리한다. 목적지 실행 역할은 이 비교를 수행할 수 있어야 한다. 비교는 DB 안에서 일치 여부만 반환하며 연결 문자열은 출력하지 않는다. 실제 TLS PostgreSQL 시험에서 구독 설정을 다르게 바꾸면 시작과 정리가 거부됐고 원본 복제 슬롯이 유지됐다. 등록한 설정으로 되돌린 뒤 복제를 이어서 확인하고 시험 자원을 정리했다. 시험 원문 실행 보고서의 SHA-256은 `7bf44d4e640d1c0b0eefea23b65d650f03430cb243b3729159925f6c9bef8a24`다.
 
+원본 DB의 전용 복제 역할에는 직접 `CONNECT`를 부여한다. 이전이 쓰기를 막을 때 `PUBLIC`의 연결 권한도 회수한다. 역할에는 등록 테이블의 읽기 권한을 부여하고 쓰기 역할 멤버십과 테이블·시퀀스의 쓰기 권한을 제거한다. 기존 발행을 사용할 때는 등록한 `public` 테이블과 변경 종류가 모두 일치해야 한다. 행 필터, 열 제한, 스키마 단위 발행과 다른 테이블은 실행과 정리를 차단한다.
+
+`937c1a0`에서 실제 TLS PostgreSQL 세 서버로 확인했다. 범위가 다른 발행 네 가지와 `PUBLIC` 접속에 의존하거나 주문을 쓸 수 있는 복제 역할은 초기 설정 단계에서 거부했다. 쓰기 차단 뒤 전용 역할의 새 TLS 연결, 초기 복사 뒤 신규 주문의 복제, 발행·슬롯·구독 제거를 확인했다. 실행 보고서 SHA-256은 `da6200cddfb65b83e1958234c710bf577745feb8328b6ab391ce632de6a1e39e`다.
+
 `058cea9`에서 분리한 PostgreSQL 17 세 대로 이 설정을 검증했다. 실제 publisher의 구독 연결에서 TLS를 확인했고 다른 호스트명은 거부됐다. 복제 역할에는 업무 테이블의 쓰기 권한이 없었으며 구독 카탈로그에 평문 비밀번호가 없었다. 최초 복사 뒤의 주문을 목적지에서 대조하고 publication·slot·subscription이 모두 해제됐는지 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/subscription-real-tls.GhKZLf`이며 실행 보고서 SHA-256은 `55fb82f3b83ef784ad590d8870b2f07696949e7048a11d619b44f21d23763cd6`다.
 
 경로 저장소(`route`)는 `kubernetes_service` 또는 `gateway_httproute`다(`sova.service.route_stores`). Gateway 경로의 표본 요청은 앱이 응답 헤더로 내는 쪽 표식을 HTTPS로 읽는다.
