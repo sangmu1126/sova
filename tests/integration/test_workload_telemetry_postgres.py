@@ -132,7 +132,7 @@ def test_telemetry_roles_fail_closed_after_database_privilege_drift(telemetry_da
         admin.execute(sql.SQL("ALTER ROLE {} BYPASSRLS").format(sql.Identifier(read)))
         admin.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(read), sql.Identifier(ingest)))
         try:
-            with pytest.raises(ContractError, match="Dedicated telemetry role"):
+            with pytest.raises(ContractError, match="must not own or bypass row security"):
                 reader.recent_health(scope, digest, now=now)
             with pytest.raises(ContractError, match="Dedicated telemetry role"):
                 writer.record((replace(event, trace_id="2" * 32),))
