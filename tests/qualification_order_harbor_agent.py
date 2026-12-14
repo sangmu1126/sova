@@ -42,28 +42,23 @@ class OrderPackageAgent(BaseAgent):
                 or decision.get("decision") != "upgrade" or decision.get("public_fixture") != "order-canary"
                 or decision.get("authorizes_execution") is not False):
             raise RuntimeError("The local decision does not select the registered package update")
-        await environment.upload_file(plan / "before.Dockerfile", "/tmp/sova-order-before")
-        await environment.upload_file(plan / "edit.json", "/tmp/sova-order-edit")
+        files = {"before.Dockerfile": "/tmp/sova-order-before", "package-block.txt": "/tmp/sova-order-edit",
+                 "before.sha256": "/tmp/sova-order-before.sha256", "candidate.sha256": "/tmp/sova-order-candidate.sha256"}
+        for local, guest in files.items():
+            await environment.upload_file(plan / local, guest)
         result = await environment.exec(
-            """set -eu
+            """set -euC
             umask 022
-            python - <<'PY'
-from hashlib import sha256
-import json
-from pathlib import Path
-
-source = Path('/tmp/sova-order-before').read_bytes()
-edit = json.loads(Path('/tmp/sova-order-edit').read_bytes())
-before, after = edit['before'].encode(), edit['after'].encode()
-assert len(source) <= 8192 and len(before) <= 768 and len(after) <= 768
-assert sha256(source).hexdigest() == edit['before_sha256'] and source.count(before) == 1
-updated = source.replace(before, after, 1)
-assert sha256(updated).hexdigest() == edit['candidate_sha256']
-with Path('/workspace/Dockerfile').open('xb') as output:
-    output.write(updated)
-PY""",
+            sha256sum -c /tmp/sova-order-before.sha256
+            test "$(wc -c </tmp/sova-order-before)" -le 8192
+            test "$(wc -c </tmp/sova-order-edit)" -le 768
+            awk 'NR==FNR { block=block $0 ORS; next }
+              $0=="WORKDIR /app" { print; printf "%s",block; package=1; next }
+              $0=="COPY requirements.lock /app/requirements.lock" { package=0 }
+              !package { print }' /tmp/sova-order-edit /tmp/sova-order-before >/workspace/Dockerfile
+            sha256sum -c /tmp/sova-order-candidate.sha256""",
             timeout_sec=12, user="10001:10001",
         )
         if result.return_code != 0:
-            raise RuntimeError("The approved package edit could not be generated in the guest")
+            raise RuntimeError(f"The guest did not produce the verified package edit ({result.return_code})")
         context.metadata = {"selection_sha256": observed, "operator_authorized_production": False}
