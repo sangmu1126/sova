@@ -728,10 +728,12 @@ def independent_business(control_dsn):
     names = {kind: f"{kind}_orders_{suffix}" for kind in ("src", "tgt", "scratch", "other")}
     hosts = {names["src"]: databases["source"]} | {name: databases["target"] for key, name in names.items() if key != "src"}
     app, batch, reader = (f"intake_{role}_{suffix}" for role in ("app", "batch", "replication"))
+    passwords = {role: uuid4().hex + uuid4().hex for role in (app, batch)}
     for dsn in databases.values():
         with psycopg.connect(dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(app)))
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(batch)))
+            for role, password in passwords.items():
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(password)))
     for name, dsn in hosts.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
@@ -744,7 +746,7 @@ def independent_business(control_dsn):
         return psycopg.connect(hosts[database], dbname=database)
 
     def connect_as(database, role):
-        return psycopg.connect(hosts[database], dbname=database, user=role)
+        return psycopg.connect(hosts[database], dbname=database, user=role, password=passwords[role])
 
     prepare_business(names, app, batch, connect, connect_as, schema_on=(names["src"], names["tgt"], names["scratch"]))
     with connect(names["src"]) as conn:
@@ -759,7 +761,8 @@ def independent_business(control_dsn):
         return make_conninfo(os.environ["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"], dbname=database, user=reader)
 
     return {"names": names, "app": app, "batch": batch, "connect": connect, "connect_as": connect_as,
-            "admin_dsns": hosts, "replication_conninfo": replication, "replication_role": reader}
+            "admin_dsns": hosts, "role_passwords": passwords,
+            "replication_conninfo": replication, "replication_role": reader}
 
 
 def test_independent_intake_survives_a_tls_logical_handoff_and_source_shutdown(

@@ -108,7 +108,10 @@ def child(path):
     spec = json.loads(Path(path).read_text())
     config = ServiceConfig.from_env()
     names = spec["names"]
-    connections = json.loads(Path(spec["business_dsns_file"]).read_text())
+    db_config = json.loads(Path(spec["business_dsns_file"]).read_text())
+    connections, passwords = db_config["databases"], db_config["passwords"]
+    if passwords and set(passwords) != {spec["app_role"], spec["batch_role"]}:
+        raise ValueError("Exact run-owned business role credentials required")
     if type(connections) is not dict or set(connections) != set(names.values()):
         raise ValueError("Exact run-owned database registrations are required")
 
@@ -116,6 +119,11 @@ def child(path):
         if spec["tag_requests"]:
             options.setdefault("application_name", spec["owner"])
         return psycopg.connect(connections[database], dbname=database, **options)
+    def connect_as(database, role):
+        if passwords:
+            return connect(database, user=role, password=passwords[role])
+        return connect(database, user=role)
+
     registration = spec["route_registration"]
     route = (route_from(registration) if registration else
              FixtureRoute(spec["route_file"], scope=spec["scope"], databases=(names["src"], names["tgt"])))
@@ -123,7 +131,7 @@ def child(path):
     def resolve(tenant, app):
         if (tenant, app) != (spec["tenant"], spec["application"]):
             raise ValueError("Wrong worker application")
-        return {"connect": connect, "connect_as": lambda database, role: connect(database, user=role),
+        return {"connect": connect, "connect_as": connect_as,
                 "source_db": names["src"], "target_db": names["tgt"],
                 "scratch_db": names["scratch"], "other_db": names["other"],
                 "app_role": spec["app_role"], "writer_roles": (spec["app_role"], spec["batch_role"]),
@@ -182,7 +190,9 @@ class WorkerProcess:
         if database_dsns is None or business_dsn is not None:
             shared_dsn = business_dsn or h.business["dsn"]
             database_dsns = dict.fromkeys(names.values(), shared_dsn)
-        connections = private_file(h.directory / (label + ".dsns"), json.dumps(database_dsns))
+        connections = private_file(h.directory / (label + ".dsns"), json.dumps({
+            "databases": database_dsns, "passwords": h.business.get("role_passwords", {}),
+        }))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
         registered_edge = getattr(h, "workspace_edge", None)

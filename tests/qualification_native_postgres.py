@@ -255,6 +255,7 @@ def main(argv=None):
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
+    parser.add_argument("--journey-linux-postgres")
     parser.add_argument("--journey-haproxy", type=Path)
     parser.add_argument("--journey-haproxy-sha256")
     parser.add_argument("--scanner-runtime", type=Path)
@@ -270,6 +271,14 @@ def main(argv=None):
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
+    if args.journey_linux_postgres:
+        if args.suite != "journey" or not args.journey_haproxy:
+            parser.error("The Linux target database requires the browser journey with a registered HAProxy edge")
+        from qualification_workspace_linux import pinned_postgres_image
+        try:
+            pinned_postgres_image(args.journey_linux_postgres)
+        except ValueError as error:
+            parser.error(str(error))
     if args.journey_haproxy or args.journey_haproxy_sha256:
         if (args.suite != "journey" or not args.journey_haproxy or not args.journey_haproxy.is_absolute()
                 or not args.journey_haproxy.is_file()
@@ -503,8 +512,11 @@ def main(argv=None):
     if args.suite == "journey":
         if args.journey_haproxy:
             report["haproxy_binary_sha256"] = args.journey_haproxy_sha256
+        if args.journey_linux_postgres:
+            report["runtime"] = "two independent native PostgreSQL processes and a local Linux VM target"
+            report["linux_target_postgres_image"] = args.journey_linux_postgres
         sources.extend(repo / "tests" / name for name in (
-            "qualification_workspace_orders.py", "qualification_workspace_edge.py",
+            "qualification_workspace_orders.py", "qualification_workspace_edge.py", "qualification_workspace_linux.py",
             "qualification_orders.py", "postgres_fixtures.py",
             "integration/test_order_intake.py", "integration/test_worker_process_journey.py",
         ))
@@ -590,8 +602,13 @@ def main(argv=None):
                     stopped=stopped,
                     transport_denials=transport_denials,
                 )
-                for side in sides
+                for side in sides if side != "target" or not args.journey_linux_postgres
             }
+            if args.journey_linux_postgres:
+                from qualification_workspace_linux import start_linux_target
+
+                servers["target"] = start_linux_target(root, stack, image=args.journey_linux_postgres, output=output,
+                                                       stopped=stopped, transport_denials=transport_denials)
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
                 "PYTHONPATH": os.pathsep.join(
