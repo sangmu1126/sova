@@ -12,6 +12,8 @@ from sova.adapters.gcs_store import GcsBucketIamAccess, GcsS3Client
 from sova.domain.contracts import ContractError
 
 B = "https://storage.googleapis.com/storage/v1/b/orders-src"
+UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b/orders-src/o"
+SESSION = UPLOAD + "?uploadType=resumable&upload_id=fixture"
 TROUBLE = "https://policytroubleshooter.googleapis.com/v3/iam:troubleshoot"
 APP, OTHER = "serviceAccount:app@p.iam.gserviceaccount.com", "serviceAccount:batch@p.iam.gserviceaccount.com"
 
@@ -49,10 +51,14 @@ class Store:
         self.access = {}
         self.requests = []
         self.chunks = []
+        self.upload_location = SESSION
+        self.follow_redirects = []
+        self.upload_redirect = False
 
     def request(self, method, url, json=None, params=None, timeout=None, data=None,
-                headers=None, stream=False):
+                headers=None, stream=False, allow_redirects=True):
         self.requests.append((method, url, params, headers))
+        self.follow_redirects.append(allow_redirects)
         if url == B + "/iam" and method == "GET":
             return Response(200, self.policy)
         if url == B + "/iam" and method == "PUT":
@@ -85,9 +91,11 @@ class Store:
             return Response(200, {"name": "a/b.gz", "generation": generation, "size": "3",
                                   "contentEncoding": "gzip", "metadata": {"k": "v"},
                                   "etag": f"etag-{generation}"})
-        if url.endswith("/upload/storage/v1/b/orders-src/o"):
-            return Response(200, headers={"Location": "https://upload/session"})
-        if url == "https://upload/session":
+        if url == UPLOAD:
+            return Response(200, headers={"Location": self.upload_location})
+        if url == SESSION:
+            if self.upload_redirect:
+                return Response(307, headers={"Location": "https://other.invalid/receive"})
             self.chunks.append((headers["Content-Range"], len(data)))
             last = not headers["Content-Range"].endswith("/*")
             return Response(200 if last else 308, {"etag": "x"} if last else None)
@@ -167,6 +175,7 @@ def test_objects_are_read_as_stored_at_the_generation_read():
     method, url, params, headers = store.requests[-1]
     assert params == {"alt": "media", "generation": "77"}
     assert headers == {"Accept-Encoding": "gzip"}  # no decompressive transcoding
+    assert store.follow_redirects[-1] is False
     assert found["Body"].response.raw.decoded and not any(found["Body"].response.raw.decoded)
 
 
@@ -203,9 +212,37 @@ def test_uploads_are_streamed_in_resumable_chunks(monkeypatch):
     GcsS3Client(rest(store)).upload_fileobj(io.BytesIO(b"0123456789"), "orders-src", "k",
                                             ExtraArgs={"ContentType": "text/plain"})
     assert store.chunks == [("bytes 0-3/*", 4), ("bytes 4-7/*", 4), ("bytes 8-9/10", 2)]
+    assert not any(store.follow_redirects)
     with pytest.raises(ContractError, match="no tags"):
         GcsS3Client(rest(store)).put_object(Bucket="orders-src", Key="k", Body=b"x",
                                             Tagging="a=b")
+
+
+@pytest.mark.parametrize("location", [
+    None,
+    "https://other.invalid/receive?upload_id=fixture",
+    SESSION.replace("https://", "http://"),
+    SESSION.replace("orders-src", "other-bucket"),
+    SESSION.replace("storage.googleapis.com", "storage.googleapis.com:8443"),
+    SESSION.replace("https://", "https://user@"),
+    SESSION + "&upload_id=other",
+    SESSION + "#other",
+])
+def test_upload_rejects_unbound_session_before_sending_object_bytes(location):
+    store = Store()
+    store.upload_location = location
+    with pytest.raises(ContractError, match="Invalid GCS upload session URL"):
+        GcsS3Client(rest(store)).put_object(Bucket="orders-src", Key="k", Body=b"fixture-order")
+    assert [(method, url) for method, url, _, _ in store.requests] == [("POST", UPLOAD)]
+
+
+def test_upload_does_not_follow_a_chunk_redirect():
+    store = Store()
+    store.upload_redirect = True
+    with pytest.raises(ClientError, match="307"):
+        GcsS3Client(rest(store)).put_object(Bucket="orders-src", Key="k", Body=b"fixture-order")
+    assert [url for _, url, _, _ in store.requests] == [UPLOAD, SESSION]
+    assert not any(store.follow_redirects)
 
 
 def test_a_denial_counts_only_after_the_propagation_window_and_while_unchanged():

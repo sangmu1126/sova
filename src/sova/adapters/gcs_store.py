@@ -53,7 +53,7 @@ in either direction:
 import hashlib
 import re
 import time
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 import xml.etree.ElementTree as ElementTree
 
 from botocore.exceptions import ClientError
@@ -80,6 +80,24 @@ WRITER_ROLE = "roles/storage.objectAdmin"
 def _error(status, code, operation):
     return ClientError({"Error": {"Code": code, "Message": ""},
                         "ResponseMetadata": {"HTTPStatusCode": status}}, operation)
+
+
+def _upload_session_url(location, bucket):
+    if (not isinstance(location, str) or not 1 <= len(location) <= 8192
+            or any(not 32 < ord(char) < 127 for char in location)):
+        raise ContractError("Invalid GCS upload session URL")
+    try:
+        url = urlsplit(location)
+        query = parse_qs(url.query, max_num_fields=8, keep_blank_values=True)
+    except ValueError:
+        raise ContractError("Invalid GCS upload session URL") from None
+    sessions = query.get("upload_id", [])
+    if (url.scheme != "https" or url.netloc not in ("storage.googleapis.com", "storage.googleapis.com:443")
+            or url.path != f"/upload/storage/v1/b/{bucket}/o" or url.fragment
+            or len(sessions) != 1 or not sessions[0]
+            or query.get("uploadType", ["resumable"]) != ["resumable"]):
+        raise ContractError("Invalid GCS upload session URL")
+    return location
 
 
 class _Meta:
@@ -209,7 +227,8 @@ class GcsS3Client:
         response = self.rest.session.request(
             "GET", self._object_url(Bucket, Key),
             params={"alt": "media", "generation": found["generation"]},
-            headers={"Accept-Encoding": "gzip"}, stream=True, timeout=self.rest.timeout)
+            headers={"Accept-Encoding": "gzip"}, stream=True, timeout=self.rest.timeout,
+            allow_redirects=False)
         if response.status_code != 200:
             response.close()
             code = {404: "NoSuchKey", 403: "AccessDenied"}.get(response.status_code,
@@ -249,18 +268,19 @@ class GcsS3Client:
     def _upload(self, bucket, key, chunks, extra):
         if extra.get("Tagging"):
             raise ContractError("GCS objects have no tags to copy")
+        self._bucket_url(bucket)
         metadata = {"name": key, "metadata": dict(extra.get("Metadata") or {})}
         for s3_name, gcs_name in _HEADERS.items():
             if extra.get(s3_name):
                 metadata[gcs_name] = extra[s3_name]
         started = self.rest.session.request(
             "POST", f"{UPLOAD}/b/{bucket}/o", params={"uploadType": "resumable"},
-            json=metadata, timeout=self.rest.timeout)
+            json=metadata, timeout=self.rest.timeout, allow_redirects=False)
         if started.status_code != 200:
             code = {404: "NoSuchBucket", 403: "AccessDenied"}.get(started.status_code,
                                                                   str(started.status_code))
             raise _error(started.status_code, code, "PutObject")
-        session = started.headers["Location"]
+        session = _upload_session_url(started.headers.get("Location"), bucket)
         offset, pending = 0, None
         for chunk in chunks:
             if pending is not None:
@@ -279,7 +299,7 @@ class GcsS3Client:
             span = f"bytes */{total}"
         response = self.rest.session.request("PUT", session, data=chunk,
                                              headers={"Content-Range": span},
-                                             timeout=self.rest.timeout)
+                                             timeout=self.rest.timeout, allow_redirects=False)
         if response.status_code == 308 and total is None:
             return {}
         if response.status_code in (200, 201) and total is not None:
