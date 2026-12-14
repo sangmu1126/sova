@@ -246,3 +246,11 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 회수까지 확인한 개인 AWS 시험의 440초 전체 구간에 서울 리전 Linux `t3.small` 한 대, `gp3` 12 GiB, 공인 IPv4 한 개의 공개 단가를 적용했다. 서울의 시간당 인스턴스 요금 0.026 USD와 IPv4 0.005 USD, `gp3`의 GB-월 단가 0.0912 USD를 사용했다. 스토리지 환산에는 월 720시간을 가정했다. 추정 금액은 **0.00397468 USD**다. 적용 시점·상품·단위·원문 SHA-256을 고정했다. 회수 미확인, 다른 OS, 중복·미래·구간 단가, 다른 단위는 계산을 거부했다. [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html)
 
 이 값의 범위는 시험에서 구성한 세 항목이다. 전송량·세금·할인·크레딧은 미측정이며 실제 청구 조회는 별도다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-owned-footprint-estimate.QHfpem`에 있다. 추정 보고서 SHA-256은 `c4434892d40868245141efaef08607af8a200951c2a0b6eb13264d0f7a625a23`, 거부 결과는 `71ae0c88de362d45e7bf32de9218a3979bac7f58d7cb84a64c106d9a6bd81910`이다.
+
+### 등록한 전력 계측 구간의 비용 표시
+
+`259a5f7`의 운영 읽기 API는 등록한 계측 기록의 지문과 기간을 대조하고 시작값과 종료값의 차이를 구한다. 공유 호스트의 경우 귀속 비율을 적용한 뒤 전력비를 계산한다. 기간 불일치, 음수 사용량, 계측 기록과 등록 지문의 불일치는 거부한다. 전용 호스트의 귀속 비율은 100%다. 기존의 평균 소비전력 기반 추정에는 종전 표기를 유지한다.
+
+`0a2e899`를 고정한 Chromium에서 Keycloak 로그인과 TLS PostgreSQL을 사용해 합성 계측 기록을 조회했다. 공유 호스트의 50.25kWh 가운데 40%인 20.100kWh가 귀속됐고, 전력비는 4.02 USD, 총비용은 22.27 USD로 표시됐다. 계측기 식별자의 비노출, 청구 통화와 다른 추정 통화의 분리, 전용 시험 자원 정리를 확인했다. 계측값과 요금표는 합성 입력이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/onprem-cost-browser.qjTU8v/results`이며 실행 보고서 SHA-256은 `569f343d339e3be3bd3052ce13d6628e1ad14fd2321f26fe725da22c86e9423b`다.
+
+`a653ccc`에서 실제 Collector·Prometheus 저장 시험 두 개와 Alertmanager 전달 시험 두 개를 다시 통과했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/latest-collector.eV7Avo`다. 두 실행의 보고서 SHA-256은 각각 `928fd9b9c7242582afd8a4dba45938213c99c66d0e1b1278c931e1d5fa368f15`와 `9eb84ca664d913bab09f304ef8d12e3582c8324d53e61db1bf442e83d148a647`이다.
