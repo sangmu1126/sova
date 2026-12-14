@@ -28,6 +28,8 @@ def test_private_address_and_tls_name_match_and_plain_request_never_reaches_wron
     credential.write_text(token)
     credential.chmod(0o600)
     names, requests = [], []
+    now = datetime.now(UTC)
+    observed_at = [now]
     response = json.dumps({"model": "registered-model", "choices": [{"finish_reason": "stop",
                           "message": {"role": "assistant", "content": "ok"}}],
                           "usage": {"completion_tokens": 1}}).encode()
@@ -36,6 +38,8 @@ def test_private_address_and_tls_name_match_and_plain_request_never_reaches_wron
         def do_POST(self):
             requests.append((self.headers.get("Host"), self.path, self.headers.get("Authorization") == "Bearer " + token,
                              json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if requests[-1][-1]["messages"][0]["content"] == "finished after policy expiry":
+                observed_at[0] = now + timedelta(seconds=5)
             self.send_response(200)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
@@ -48,7 +52,6 @@ def test_private_address_and_tls_name_match_and_plain_request_never_reaches_wron
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(pki / "server/server.pem", pki / "server/server-key.pem")
     tls.set_servername_callback(lambda _socket, name, _context: names.append(name))
-    now = datetime.now(UTC)
     endpoint = SimpleNamespace(provider="llama-cpp", observed_at=now, valid_until=now + timedelta(minutes=1))
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
@@ -72,6 +75,10 @@ def test_private_address_and_tls_name_match_and_plain_request_never_reaches_wron
             host, path, authorized, body = requests[0]
             assert (host, path, authorized) == (f"{hostname}:{port}", "/v1/chat/completions", True)
             assert body["messages"] == [{"role": "user", "content": "synthetic question"}]
+            with pytest.raises(ContractError, match="response window"):
+                route.invoke(endpoint, "finished after policy expiry", clock=lambda: observed_at[0],
+                             policy_valid_until=now + timedelta(seconds=4))
+            assert len(requests) == 2 and names[-1] == hostname
         finally:
             listener.shutdown()
             worker.join(timeout=5)

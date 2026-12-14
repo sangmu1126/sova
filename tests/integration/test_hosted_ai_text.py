@@ -382,6 +382,8 @@ def test_gemini_uses_only_the_approved_jurisdiction_and_discards_revoked_results
             save(registration, doc)
         if mode[0] == "expired-after-send":
             at[0] = now + timedelta(minutes=3)
+        if mode[0] == "credential-expired-after-send":
+            at[0] = now + timedelta(seconds=21)
         return httpx.Response(200, stream=JSONResponseStream(response))
 
     def connect():
@@ -410,8 +412,11 @@ def test_gemini_uses_only_the_approved_jurisdiction_and_discards_revoked_results
         save(registration, doc)
 
         for name, expected in (("ok", 200), ("different-model", 422), ("tool", 422), ("thoughts", 422),
-                               ("redirect", 422), ("withdrawn", 404), ("expired-after-send", 422)):
+                               ("redirect", 422), ("withdrawn", 404), ("expired-after-send", 422),
+                               ("credential-expired-after-send", 422)):
             mode[0] = name
+            if name == "credential-expired-after-send":
+                save(token_path, credential | {"expires_at": (now + timedelta(seconds=20)).isoformat()})
             request = body(name)
             response = client.post(url, headers=headers, json=request)
             assert response.status_code == expected, response.text
@@ -422,8 +427,10 @@ def test_gemini_uses_only_the_approved_jurisdiction_and_discards_revoked_results
             binding["subjects"] = ["caller"]
             at[0] = now
             save(registration, doc)
+            save(token_path, credential)
             assert client.post(url, headers=headers, json=request).status_code == 409
-        assert calls == ["ok", "different-model", "tool", "thoughts", "redirect", "withdrawn", "expired-after-send"]
+        assert calls == ["ok", "different-model", "tool", "thoughts", "redirect", "withdrawn", "expired-after-send",
+                         "credential-expired-after-send"]
 
     with connect() as conn:
         conn.execute("SELECT set_config('sova.tenant_id', %s, true)", (scope.tenant_id,))
@@ -448,9 +455,9 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
     paths = {name: tmp_path / name for name in ("arm-token", "inference-token", "route")}
     tokens = {ARM_SCOPE: "a" * 40, OPENAI_SCOPE: "b" * 40}
 
-    def token_file(key, audience):
+    def token_file(key, audience, expires_after=timedelta(minutes=30)):
         paths[key].write_text(json.dumps({"scope": audience, "token": tokens[audience],
-                                         "expires_on": int((now + timedelta(minutes=30)).timestamp())}))
+                                         "expires_on": int((now + expires_after).timestamp())}))
         paths[key].chmod(0o600)
 
     token_file("arm-token", ARM_SCOPE)
@@ -468,7 +475,7 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
         doc["routes"][0][side]["rules"] = {str(phase): ["azure-korea"] for phase in DataPhase}
     paths["route"].write_text(json.dumps(doc))
     paths["route"].chmod(0o600)
-    modes, arm_calls, inference_calls = ["ok"], [], []
+    modes, at, arm_calls, inference_calls = ["ok"], [now], [], []
 
     def observe(request):
         assert request.method == "GET" and request.url.host == "management.azure.com"
@@ -516,7 +523,9 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
         assert json.loads(request.content) == {"model": "chat-deployed", "stream": False, "store": False, "n": 1,
             "max_completion_tokens": 24, "messages": [{"role": "user", "content": "Fixture prompt"}]}
         inference_calls.append(modes[0])
-        return httpx.Response(200, stream=JSONResponseStream({"model": "gpt-4o-mini-2024-07-18" if modes[0] in ("ok", "manual") else "wrong",
+        if modes[0] == "credential-expired-after-send":
+            at[0] = now + timedelta(seconds=21)
+        return httpx.Response(200, stream=JSONResponseStream({"model": "wrong" if modes[0] == "wrong-response" else "gpt-4o-mini-2024-07-18",
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Fixture answer"}}],
             "usage": {"completion_tokens": 4}}))
 
@@ -525,27 +534,30 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
 
     principal = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
     hosted = HostedTextAI(str(paths["route"]), ledger=PostgresAIDispatch(connect),
-        clock=lambda: now, azure_inventory_transport=httpx.MockTransport(observe), azure_inference_transport=httpx.MockTransport(infer))
-    app = create_app(ControlPlane(connect, settings=None, clock=lambda: now), lambda _: principal, ai_text=hosted)
+        clock=lambda: at[0], azure_inventory_transport=httpx.MockTransport(observe), azure_inference_transport=httpx.MockTransport(infer))
+    app = create_app(ControlPlane(connect, settings=None, clock=lambda: at[0]), lambda _: principal, ai_text=hosted)
     headers = {"authorization": "fixture"}
     with TestClient(app) as client:
         binding = client.get(url, headers=headers).json()
         cases = ("ok", "manual", "global", "endpoint-changed", "public-network", "model-changed", "auto-upgrade",
                  "incorrect-audience", "link-pending", "link-to-other-account", "address-changed",
-                 "duplicate-address", "wrong-response")
+                 "duplicate-address", "wrong-response", "credential-expired-after-send")
         for mode in cases:
             modes[0] = mode
             if mode == "incorrect-audience":
                 token_file("inference-token", ARM_SCOPE)
+            if mode == "credential-expired-after-send":
+                token_file("inference-token", OPENAI_SCOPE, expires_after=timedelta(seconds=20))
             request = {"request_id": mode, "text": "Fixture prompt", "deployment_revision": binding["deployment_revision"],
                        "policy_digest": binding["policy_digest"]}
             reply = client.post(url, json=request, headers=headers)
             assert reply.status_code == (200 if mode in ("ok", "manual") else 422), reply.text
+            at[0] = now
             assert client.post(url, json=request, headers=headers).status_code == 409
-            if mode == "incorrect-audience":
+            if mode in ("incorrect-audience", "credential-expired-after-send"):
                 token_file("inference-token", OPENAI_SCOPE)
         assert arm_calls == [account_id, deployment_id, private_endpoint] * len(cases)
-        assert inference_calls == ["ok", "manual", "wrong-response"]
+        assert inference_calls == ["ok", "manual", "wrong-response", "credential-expired-after-send"]
         arm = doc["routes"][0]["transport"]["arm"]
         arm["private_endpoint_address"] = "8.8.8.8"
         paths["route"].write_text(json.dumps(doc))

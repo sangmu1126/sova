@@ -215,6 +215,7 @@ class VLLMTextRoute:
                 "model": self.model, "stream": False, "n": 1, "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": payload}],
             }, tls=tls, token=token, seconds=budget, host=parts.netloc, tls_name=parts.hostname))
+            _response_budget(_require_current(endpoint, clock), endpoint.valid_until, policy_valid_until)
             return _openai_text(output, model=self.model, max_tokens=self.max_tokens)
         except ContractError:
             raise
@@ -266,13 +267,15 @@ class VertexGeminiTextRoute:
             current = _require_current(endpoint, clock)
             if not timedelta(0) < expires - current <= timedelta(hours=1):
                 raise ContractError("Current short-lived Gemini credential required")
-            budget = _response_budget(current, min(expires, endpoint.valid_until), policy_valid_until)
+            deadline = min(expires, endpoint.valid_until)
+            budget = _response_budget(current, deadline, policy_valid_until)
             target = (f"https://{_VERTEX_HOSTS[self.jurisdiction]}/v1/projects/{self.project_id}"
                       f"/locations/{self.jurisdiction}/publishers/google/models/{self.model}:generateContent")
             response = asyncio.run(_bounded_post(target, {
                 "contents": [{"role": "user", "parts": [{"text": payload}]}],
                 "generationConfig": {"candidateCount": 1, "maxOutputTokens": self.max_tokens},
             }, tls=tls, token=credential["access_token"], seconds=budget, transport=transport))
+            _response_budget(_require_current(endpoint, clock), deadline, policy_valid_until)
             candidates = response["candidates"]
             if response["modelVersion"] != self.model_version or type(candidates) is not list or len(candidates) != 1:
                 raise ContractError("Gemini returned a different model or candidate count")

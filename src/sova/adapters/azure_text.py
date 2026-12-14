@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import hashlib
 from pathlib import Path
 import re
@@ -76,9 +77,10 @@ class AzureOpenAITextRoute:
             credential = AzureFileCredential(self.inference_token_file, OPENAI_SCOPE).get_token(OPENAI_SCOPE)
             tls = _registered_tls(self.ca_file, self.ca_sha256)
             current = _require_current(endpoint, clock)
-            token_lifetime = credential.expires_on - current.timestamp()
-            budget = min(15 - (monotonic() - started), token_lifetime,
-                         _response_budget(current, endpoint.valid_until, policy_valid_until))
+            expires = datetime.fromtimestamp(credential.expires_on, UTC)
+            token_lifetime = (expires - current).total_seconds()
+            deadline = min(expires, endpoint.valid_until, bound.valid_until)
+            budget = min(15 - (monotonic() - started), _response_budget(current, deadline, policy_valid_until))
             if not 0 < token_lifetime <= 5400 or budget <= 0:
                 raise ContractError("Current short-lived Azure inference credential required")
             parts = urlsplit(origin)
@@ -88,8 +90,9 @@ class AzureOpenAITextRoute:
                 "max_completion_tokens": self.max_tokens, "messages": [{"role": "user", "content": payload}],
             }, tls=tls, token=credential.token, seconds=budget, transport=inference_transport,
                 host=parts.netloc, tls_name=parts.hostname))
+            _response_budget(_require_current(endpoint, clock), deadline, policy_valid_until)
             return _openai_text(response, model=self.response_model, max_tokens=self.max_tokens)
         except ContractError:
             raise
-        except (ValueError, TypeError, OSError, KeyError, AttributeError, httpx.HTTPError):
+        except (ValueError, TypeError, OSError, OverflowError, KeyError, AttributeError, httpx.HTTPError):
             raise ContractError("Azure model route unavailable or response unverified") from None
