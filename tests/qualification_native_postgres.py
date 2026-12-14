@@ -29,6 +29,7 @@ from qualification_source_integrity import changed_sources, record_sources
 repo = Path(__file__).resolve().parents[1]
 CORE_TESTS = (
     "tests/integration/test_postgres_adapter_conformance.py",
+    "tests/integration/test_postgres_digest.py",
     "tests/integration/test_postgres_handoff_execution.py",
     "tests/integration/test_postgres_logical_replication.py",
     "tests/integration/test_postgres_real_handoff.py",

@@ -38,7 +38,8 @@ import time
 from psycopg import sql
 
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_digest import client_digest, table_digest
+from sova.adapters.postgres_digest import table_digest
+from sova.adapters.row_digest import client_digest
 from sova.adapters.postgres_sequences import read_sequence_state
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
 

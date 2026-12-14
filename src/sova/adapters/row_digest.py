@@ -11,8 +11,15 @@ import hashlib
 
 
 def client_digest(texts):
-    rows = sorted(text.encode() for text in texts)
+    return ordered_digest(sorted(text.encode() for text in texts))
+
+
+def ordered_digest(rows):
+    """Hash already byte-sorted UTF-8 rows without retaining the dataset."""
     h = hashlib.sha256()
+    count = 0
     for row in rows:
-        h.update(len(row).to_bytes(8, "big") + row)
-    return {"rows": len(rows), "sha256": h.hexdigest()}
+        h.update(len(row).to_bytes(8, "big"))
+        h.update(row)
+        count += 1
+    return {"rows": count, "sha256": h.hexdigest()}

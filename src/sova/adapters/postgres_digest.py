@@ -6,11 +6,10 @@ and each prefixed with its length as 8 big-endian bytes. Equal content gives
 an equal digest whatever the physical row order, the declared key's
 uniqueness or the server's collation.
 
-``table_digest`` computes it on the server: only the count and the hash cross
-the network, instead of every row (measured: comparisons were most of the
-write pause on a cross-cloud handoff). The same function on the client side
-remains for tables above ``server_limit_bytes``, because the server builds
-the framed rows of one table in memory before hashing.
+``table_digest`` normally computes it on the server and transfers only the
+count and hash. The server aggregate applies only within the byte budget for
+both the relation and its encoded rows. For larger inputs PostgreSQL orders
+the bytes and streams them through binary COPY, and the client hashes each row.
 
 A row's text form depends on session settings (time zone, date and interval
 style, float digits, bytea output). Two servers with different defaults would
@@ -19,7 +18,7 @@ show equal data differently, so both ways pin them for the transaction.
 
 from psycopg import sql
 
-from sova.adapters.row_digest import client_digest
+from sova.adapters.row_digest import client_digest as client_digest, ordered_digest
 from sova.domain.contracts import ContractError
 
 SERVER_LIMIT_BYTES = 256 * 1024 * 1024
@@ -33,6 +32,7 @@ def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
     if type(table) is not str or not table:
         raise ContractError("Table name required")
     name = sql.Identifier(table)
+    server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     with conn.transaction():
         for setting in _SETTINGS:
             conn.execute(setting)
@@ -40,10 +40,18 @@ def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
                             (name.as_string(conn),)).fetchone()[0]
         if size <= server_limit_bytes:
             count, digest = conn.execute(sql.SQL(
-                "SELECT count(*), encode(sha256(coalesce(string_agg("
-                "int8send(octet_length(r.b)) || r.b, ''::bytea ORDER BY r.b), ''::bytea)), "
-                "'hex') FROM (SELECT convert_to(t::text, 'UTF8') AS b FROM {} t) r").format(
-                    name)).fetchone()
-            return {"rows": count, "sha256": digest}
-        return client_digest(text for (text,) in conn.execute(
-            sql.SQL("SELECT t::text FROM {} t").format(name)))
+                """WITH encoded AS MATERIALIZED (SELECT convert_to(t::text, 'UTF8') AS b FROM {} t),
+                        footprint AS (SELECT count(*) AS rows, coalesce(sum(octet_length(b)::bigint + 8), 0) AS bytes
+                                      FROM encoded)
+                   SELECT rows, CASE WHEN bytes <= %s THEN (
+                       SELECT encode(sha256(coalesce(string_agg(int8send(octet_length(b)) || b,
+                           ''::bytea ORDER BY b), ''::bytea)), 'hex') FROM encoded
+                   ) END FROM footprint"""
+            ).format(name), (server_limit_bytes,)).fetchone()
+            if digest is not None:
+                return {"rows": count, "sha256": digest}
+        with conn.cursor() as cursor, cursor.copy(sql.SQL(
+            "COPY (SELECT convert_to(t::text, 'UTF8') AS b FROM {} t ORDER BY b) TO STDOUT (FORMAT BINARY)"
+        ).format(name)) as stream:
+            stream.set_types(["bytea"])
+            return ordered_digest(row for (row,) in stream.rows())

@@ -11,7 +11,8 @@ import psycopg
 from psycopg import sql
 import pytest
 
-from sova.adapters.postgres_digest import client_digest, table_digest
+from sova.adapters.postgres_digest import table_digest
+from sova.adapters.row_digest import client_digest
 
 pytestmark = pytest.mark.postgres
 
@@ -70,3 +71,31 @@ def test_session_settings_cannot_change_the_digest(database):
         conn.execute("SET TimeZone TO 'America/Los_Angeles'")
         conn.execute("SET DateStyle TO 'SQL, DMY'")
         assert table_digest(conn, "times") == seoul
+
+
+def test_compressed_table_streams_when_the_framed_rows_exceed_the_server_budget(database):
+    limit = 131072
+    copy_cursors = []
+    with database() as conn:
+        conn.execute("CREATE TABLE compressed_orders (id int, note text)")
+        conn.execute("""INSERT INTO compressed_orders
+            SELECT (n % 4), repeat('상담', 10000) FROM generate_series(1,64) AS numbers(n)""")
+        physical, logical = conn.execute("""SELECT pg_total_relation_size('compressed_orders'),
+            sum(octet_length(convert_to(t::text, 'UTF8'))::bigint + 8)
+            FROM compressed_orders t""").fetchone()
+        assert physical < limit < logical
+        expected = client_side(conn, "compressed_orders")
+
+        class ObserveCopy:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def cursor(self):
+                cursor = conn.cursor()
+                copy_cursors.append(cursor)
+                return cursor
+
+        assert table_digest(ObserveCopy(), "compressed_orders", server_limit_bytes=limit) == expected
+        assert len(copy_cursors) == 1 and copy_cursors[0].closed
+        assert table_digest(conn, "compressed_orders") == expected
+        assert conn.execute("SELECT 1").fetchone() == (1,)
