@@ -23,16 +23,27 @@ from psycopg.conninfo import make_conninfo
 from sova.qualification.order_schema import SCHEMA
 
 
-def artifact(directory):
+def artifact(directory, *, now=None):
+    from scan_built_image import verify_canary_scan
+
     image = json.loads((directory / "image.json").read_text())
     scan = json.loads((directory / "scan-summary.json").read_text())
     if (scan["preflight"] != "PASS" or any(scan["counts"].values())
             or image["manifest_digest"] != scan["manifest_digest"]
             or image["config_digest"] != scan["config_digest"]):
         raise ValueError("Exact all-severity-zero preparatory image scan required")
-    with (directory / "canary.oci.tar").open("rb") as file:
+    archive = directory / "canary.oci.tar"
+    with archive.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != image["archive_sha256"]:
             raise ValueError("Artifact changed after inspection")
+    if image["kind"] in {"app", "db", "postgres", "proxy"}:
+        with (directory / "scan.json").open("rb") as report:
+            raw = report.read(8 * 1024**2 + 1)
+        if len(raw) > 8 * 1024**2:
+            raise ValueError("Bounded original canary scanner report required")
+        verify_canary_scan(image, archive, scan, raw, now=now or datetime.now(UTC))
+    elif image["kind"] not in {"harbor-agent", "harbor-verifier"}:
+        raise ValueError("Unknown prepared artifact kind")
     return image
 
 
@@ -57,7 +68,8 @@ def main():
             or not now < expires <= now + timedelta(hours=8)):
         raise ValueError("Fresh run and explicit deadline within eight hours required")
     app_image, pg_image = artifact(args.app_image_directory), artifact(args.postgres_image_directory)
-    if app_image["user"] != "10001:10001" or pg_image["user"] != "70:70":
+    if ((app_image["kind"], app_image["user"]) != ("app", "10001:10001")
+            or pg_image["kind"] not in {"db", "postgres"} or pg_image["user"] != "70:70"):
         raise ValueError("Fixed non-root application and database images required")
     root = args.output.resolve()
     root.mkdir(parents=True, mode=0o700, exist_ok=False)

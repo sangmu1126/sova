@@ -6,7 +6,7 @@ The caller owns the supplied private artifact/cache directories.
 """
 
 import argparse
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
@@ -26,6 +26,39 @@ _REQUIRED_PACKAGE_GROUPS = {
     "postgres": {_ALPINE},
     "proxy": {_ALPINE},
 }
+
+
+def verify_canary_scan(image, archive, summary, raw_report, *, now):
+    """Use the original scan and measured OCI bytes for canary preparation."""
+    if hashlib.sha256(raw_report).hexdigest() != summary["scanner_report_sha256"]:
+        raise ValueError("The original scanner report differs from its receipt")
+    report = json.loads(raw_report)
+    database = summary["vulnerability_db"]
+    completed = datetime.fromisoformat(summary["observed_at"])
+    collected = datetime.fromisoformat(report["CreatedAt"])
+    updated = datetime.fromisoformat(database["UpdatedAt"])
+    next_update = datetime.fromisoformat(database["NextUpdate"])
+    if (not all(value.tzinfo is not None for value in (completed, collected, updated, next_update, now))
+            or not updated <= collected <= completed <= now < min(next_update, collected + timedelta(hours=24))
+            or summary.get("suppression_used") is not False):
+        raise ValueError("Fresh unsuppressed exact-image scan required")
+    actual = count_scanned_findings(image["kind"], report)
+    if actual != summary["counts"] or any(actual.values()):
+        raise ValueError("Image package findings differ from the accepted zero-finding summary")
+    bind_config(image, report, archive)
+    manifest = image["manifest_digest"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", manifest):
+        raise ValueError("Explicit OCI manifest SHA-256 required")
+    with tarfile.open(archive) as bundle:
+        member = bundle.getmember("blobs/sha256/" + manifest[7:])
+        if not member.isfile() or not 0 < member.size <= 1_048_576:
+            raise ValueError("Bounded OCI manifest file required")
+        with bundle.extractfile(member) as stream:
+            document = stream.read(1_048_577)
+    if len(document) > 1_048_576 or hashlib.sha256(document).hexdigest() != manifest[7:]:
+        raise ValueError("OCI manifest bytes differ")
+    if json.loads(document)["config"]["digest"] != image["config_digest"]:
+        raise ValueError("Manifest config binding differs")
 
 
 def count_scanned_findings(image_kind, scan):
@@ -81,10 +114,15 @@ def bind_config(image, scan, archive):
     Verify the actual OCI config blob and the scanner's uncompressed layer
     identities instead of pretending those two IDs must be identical.
     """
+    config_digest = image["config_digest"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", config_digest):
+        raise ValueError("Explicit OCI config SHA-256 required")
     with tarfile.open(archive) as tar:
-        raw = tar.extractfile(
-            "blobs/sha256/" + image["config_digest"].removeprefix("sha256:")
-        ).read()
+        member = tar.getmember("blobs/sha256/" + config_digest[7:])
+        if not member.isfile() or not 0 < member.size <= 1_048_576:
+            raise ValueError("Bounded OCI config blob required")
+        with tar.extractfile(member) as stream:
+            raw = stream.read(1_048_577)
     if "sha256:" + hashlib.sha256(raw).hexdigest() != image["config_digest"]:
         raise ValueError("OCI config blob differs from the measured build")
     config = json.loads(raw)

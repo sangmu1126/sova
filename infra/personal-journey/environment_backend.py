@@ -1,5 +1,5 @@
 """Fixed personal AWS/VM operations for environment_lifecycle; no wipe API."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import hashlib
 import base64
 import json
@@ -9,7 +9,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tarfile
 import time
 
 from environment_lifecycle import (ACCOUNT, CLUSTER, INFRA, INSTANCE, MACHINE, NAMESPACE,
@@ -50,35 +49,8 @@ os.execv(cri[0], cri + ['exec', rows[0]['id'], 'psql', '-qXAt', '-v', 'ON_ERROR_
 
 def verify_scan(image_dir, now):
     from prepare_canary import artifact
-    from scan_built_image import bind_config, count_scanned_findings
-
-    image = artifact(image_dir)
-    summary = json.loads((image_dir / "scan-summary.json").read_text())
-    report_path = image_dir / "scan.json"
-    report = json.loads(report_path.read_text())
-    db = summary["vulnerability_db"]
-    at = datetime.fromisoformat(summary["observed_at"])
-    collected = datetime.fromisoformat(report["CreatedAt"])
-    updated = datetime.fromisoformat(db["UpdatedAt"])
-    expires = min(datetime.fromisoformat(db["NextUpdate"]), collected + timedelta(hours=24))
-    if (not updated <= collected <= at <= now < expires
-            or summary.get("suppression_used") is not False
-            or summary["scanner_report_sha256"] != digest(report_path)):
-        raise Refused("Fresh unsuppressed exact-image scan required")
-    actual = count_scanned_findings(image["kind"], report)
-    if actual != summary["counts"] or any(actual.values()):
-        raise Refused("Image package findings differ from the accepted zero-finding summary")
-    bind_config(image, report, image_dir / "canary.oci.tar")
-    with tarfile.open(image_dir / "canary.oci.tar") as archive:
-        member = archive.extractfile("blobs/sha256/" + image["manifest_digest"].removeprefix("sha256:"))
-        if member is None:
-            raise Refused("Actual OCI manifest required")
-        manifest_bytes = member.read(1_048_577)
-        if len(manifest_bytes) > 1_048_576 or "sha256:" + hashlib.sha256(manifest_bytes).hexdigest() != image["manifest_digest"]:
-            raise Refused("OCI manifest bytes differ")
-        if json.loads(manifest_bytes)["config"]["digest"] != image["config_digest"]:
-            raise Refused("Manifest config binding differs")
-    if image["manifest_digest"] != PROXY_DIGEST:
+    image = artifact(image_dir, now=now)
+    if image["kind"] != "proxy" or image["manifest_digest"] != PROXY_DIGEST:
         raise Refused("Different proxy requires explicit deployment qualification")
     return image
 
