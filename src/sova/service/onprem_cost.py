@@ -42,7 +42,7 @@ def _metered_energy(meter, hours, observed):
             or meter["scope"] not in {"application", "shared_host"}
             or (meter["scope"] == "application" and share != 1)):
         raise ContractError("The electricity meter window, counter or application allocation does not match")
-    return used * share, meter["scope"]
+    return used * share, {"scope": meter["scope"], "start_at": start.isoformat(), "end_at": end.isoformat()}
 
 
 def read_onprem_cost(spec, scope, now, load):
@@ -72,8 +72,8 @@ def read_onprem_cost(spec, scope, now, load):
         observed, valid_until = (utc(datetime.fromisoformat(raw[field])) for field in ("observed_at", "valid_until"))
         with localcontext() as ctx:
             ctx.prec = 64
-            kwh, meter_scope = (_metered_energy(raw["meter"], hours, observed)
-                                if measured else (_decimal(price["measured_kwh"]), None))
+            kwh, meter_window = (_metered_energy(raw["meter"], hours, observed)
+                                 if measured else (_decimal(price["measured_kwh"]), None))
             depreciation = (_decimal(price["hardware_purchase"]) * hours * fraction / service_life)
             electricity = kwh * _decimal(price["electricity_rate"])
             depreciation = depreciation.quantize(Decimal("0.000001"))
@@ -100,7 +100,7 @@ def read_onprem_cost(spec, scope, now, load):
                           for item in estimate.items],
                 "observed_at": estimate.observed_at.isoformat(), "valid_until": estimate.valid_until.isoformat(),
                 "record_sha256": record_sha256, "comparison_authorized": False,
-                **({"energy_evidence": {"scope": meter_scope, "allocated_kwh": format(kwh, "f")}}
+                **({"energy_evidence": {**meter_window, "allocated_kwh": format(kwh, "f")}}
                    if measured else {})}
     except (ContractError, OSError, KeyError, TypeError, ValueError, InvalidOperation):
         return {"state": "unavailable", "reason": "onprem_estimate_invalid_or_unreadable"}

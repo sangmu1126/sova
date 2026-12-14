@@ -201,6 +201,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
             assert report["provider_rate_capture_visible"] is True
             assert report["onprem_metered_estimate_visible"] is True
+            assert report["onprem_meter_window_visible"] is True
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,

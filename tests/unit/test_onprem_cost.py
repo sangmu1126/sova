@@ -88,11 +88,19 @@ def test_metered_cost_uses_the_scoped_counter_delta_and_refuses_changed_or_unbou
 
     pin = record(doc)
     observed = read(pin)
-    assert observed["energy_evidence"] == {"scope": "shared_host", "allocated_kwh": "20.100"}
+    assert observed["energy_evidence"] == {
+        "scope": "shared_host", "allocated_kwh": "20.100",
+        "start_at": (now - timedelta(hours=720)).isoformat(), "end_at": now.isoformat(),
+    }
     assert (observed["electricity"], observed["depreciation"], observed["total"]) == ("4.020000", "12.000000", "22.270000")
     assert read()["state"] == "unavailable"
 
     original = doc["meter"]
+    doc["meter"] = original | {"start_at": (now - timedelta(days=60)).isoformat(),
+                               "end_at": (now - timedelta(days=30)).isoformat()}
+    historical_sample = read(record(doc))
+    assert historical_sample["state"] == "fresh"
+    assert historical_sample["energy_evidence"]["end_at"] == (now - timedelta(days=30)).isoformat()
     for changes in ({"end_kwh": "100.01"}, {"start_kwh": "151"},
                     {"start_at": (now - timedelta(hours=719)).isoformat()}, {"scope": "application"}):
         doc["meter"] = original | changes

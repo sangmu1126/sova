@@ -27,6 +27,8 @@ export type OnPremCostFrame =
       energy_evidence?: {
         scope: "application" | "shared_host";
         allocated_kwh: string;
+        start_at?: string;
+        end_at?: string;
       };
     };
 
@@ -88,6 +90,17 @@ export function checkOnPremCost(cost: OnPremCostFrame) {
       !/^\d{1,19}(\.\d{1,16})?$/.test(energy.allocated_kwh)
     )
       throw new Error("온프레미스 전력 계량 근거를 확인하지 못했습니다.");
+    if (energy.start_at !== undefined || energy.end_at !== undefined) {
+      if (
+        typeof energy.start_at !== "string" ||
+        typeof energy.end_at !== "string" ||
+        !(
+          Date.parse(energy.start_at) < Date.parse(energy.end_at) &&
+          Date.parse(energy.end_at) <= Date.parse(cost.observed_at)
+        )
+      )
+        throw new Error("온프레미스 전력 계량 기간을 확인하지 못했습니다.");
+    }
   }
 }
 
@@ -125,6 +138,13 @@ export function OnPremCost({
               {data.energy_evidence.scope === "application"
                 ? "앱 전용 계량"
                 : "공유 호스트 계량 배분"}
+              {data.energy_evidence.start_at && data.energy_evidence.end_at && (
+                <small>
+                  {" "}
+                  · 계량 기간 {data.energy_evidence.start_at} ~{" "}
+                  {data.energy_evidence.end_at}
+                </small>
+              )}
             </>
           )}
         </dd>

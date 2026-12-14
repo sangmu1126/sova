@@ -280,21 +280,42 @@ describe("operational measurements never authorize execution", () => {
     expect(html).toContain("감가상각 제외 운영비");
     const metered = {
       ...entry.onprem_tco,
-      energy_evidence: { scope: "shared_host", allocated_kwh: "20.100" },
+      energy_evidence: {
+        scope: "shared_host",
+        allocated_kwh: "20.100",
+        start_at: "2026-09-01T00:00:00Z",
+        end_at: "2026-10-01T00:00:00Z",
+      },
     } as const;
     const meteredValue = checkedObservations(
       { ...entry, onprem_tco: metered },
       "t",
       "a",
     );
-    expect(
-      renderToStaticMarkup(
-        createElement(OnPremCost, {
-          data: meteredValue.onprem_tco!,
-          tick: Date.parse("2026-11-20T00:02:00Z"),
-        }),
+    const withMeter = renderToStaticMarkup(
+      createElement(OnPremCost, {
+        data: meteredValue.onprem_tco!,
+        tick: Date.parse("2026-11-20T00:02:00Z"),
+      }),
+    );
+    expect(withMeter).toContain("공유 호스트 계량 배분");
+    expect(withMeter).toContain("2026-10-01T00:00:00Z");
+    expect(() =>
+      checkedObservations(
+        {
+          ...entry,
+          onprem_tco: {
+            ...metered,
+            energy_evidence: {
+              ...metered.energy_evidence,
+              end_at: "2026-11-21T00:00:00Z",
+            },
+          },
+        },
+        "t",
+        "a",
       ),
-    ).toContain("공유 호스트 계량 배분");
+    ).toThrow("온프레미스 전력 계량 기간");
     expect(() =>
       checkedObservations(
         {
