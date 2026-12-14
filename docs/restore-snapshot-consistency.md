@@ -36,3 +36,11 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 이 probe는 로컬 참조 프로필의 복사·복원 검증이다. 영속 백업 매체, WAL/PITR, 보존·키·재해 복구·대용량 부하·DDL 동시 변경을 운영 자격으로 검증한 것은 아니다. 긴 스냅샷의 자원·vacuum 영향과 실제 백업 도구 연결은 별도다. `durable_backup_qualified`는 false다.
 
 [전체 실행·실패 기록](development/lookup-backpressure-2026-11-19.md) · [증거](evidence/lookup-backpressure-20261119.json) · [조회 backpressure](lookup-backpressure.md).
+
+## 2026-12-15 PostgreSQL WAL 지정 지점 검증
+
+`ce1e416`의 전용 시험에서 원본 PostgreSQL 17의 TLS 복제 역할로 물리 백업을 만들고 `pg_verifybackup`으로 파일과 백업에 필요한 WAL을 검사했다. 원본에 주문 세 건을 썼다. 첫 주문은 백업 전, 둘째는 백업 뒤 복구 지점 전, 셋째는 복구 지점 뒤에 기록했다. 별도 보관한 WAL의 해시를 검사하고 원본 프로세스를 종료한 뒤 다른 경로의 새 인스턴스를 복원했다. [PostgreSQL 지정 지점 복구](https://www.postgresql.org/docs/17/continuous-archiving.html) · [PostgreSQL 백업 검증](https://www.postgresql.org/docs/17/app-pgverifybackup.html)
+
+복원본은 지정 지점에 멈췄고 주문과 작업 항목·결과의 두 건이 일치했다. 이후 주문은 없었으며 쓰기, 클라이언트 인증서 없는 접속, 평문 접속을 거부했다. 누락하거나 바꾼 WAL 사본도 거부했다. 준비된 백업에서 읽기 확인까지 걸린 시간은 0.82초였다. 두 DB와 복구 데이터·인증서를 제거했다.
+
+첫 실행의 PostgreSQL도 쓰기를 거부했으나 시험기가 거부 예외를 트랜잭션 안에서 잡고 커밋을 시도해 실패했다. 예외 처리 범위를 고친 뒤 다시 실행했다. 최종 보고서는 `local-dev-records/sova-dec15-production-BxRjzDff/pitr-rerun.NHBcCa/results/run.json`이며 SHA-256은 `a9cc8f8cfe3f42bcfe7fddaffc460719350a242e6dd25fa7e513af24e3d59d58`다. 검증 범위는 같은 호스트의 전용 백업과 WAL이다. 별도 재해 영역의 보관·키 복구, 대규모 업무의 RPO·RTO, 복구본의 운영 승격은 차후 인수 항목이다.

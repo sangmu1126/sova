@@ -237,6 +237,10 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 
 정상·보류·원복 실행 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/patched-app-and-pg-journey.6cfBXB`이며 SHA-256은 각각 `b303695668e43cce524d6ce50978b1123733f4a1eba6cc920ef79b21f458400f`, `81cc8a90dc7b4c2572dbd09ad6dc40cd2336bcec8eb2207cfe08533b92908972`, `a5c380bdef0d492db9c8ebb478f057ed4a58f8394af4a4da0ab0e28d3be64c8f`다.
 
+`5b589f6`에서는 같은 두 패치 이미지를 목적지에 두고 실제 개인 AWS EC2에서 전환과 AWS 복귀를 모두 수행했다. 논리 주문 4건을 모두 확인했고 쓰기 차단 시 예상한 직접 요청 HTTP 503은 한 건이었다. 양방향 전환 중 받아 둔 별도 HTTP 202는 각각 목적지와 원본에서 정확히 한 행으로 처리됐다. 첫 전환 뒤 목적지에서 확인한 주문은 원복 뒤에도 같은 영수증으로 조회됐다. 양쪽의 HAProxy 재기동 뒤 경로와 실제 업무 응답을 확인했고 AWS 시험 자원을 회수했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-double-patched-failback.Qoz8rz`에 있다. 실행·업무·AWS 정리 기록 SHA-256은 각각 `5d63f611b3b21d00a9b24f5e9ca0d80430c071db19d52bd7a485606b1bff4ca9`, `35c49f355b06499c4f51eb17e730fe6c4a0ac0a20e0ad1f9bf0ff3c18f2008f8`, `b20d80918862d49388657bd00a684326f364bd7f37073be96d81e85f5e30691a`다.
+
 ### 125ms 주문 도착 간격에서 접수 연결 예열 비교
 
 `789af4d`에서 독립 TLS PostgreSQL 세 개, 외부 HTTP 클라이언트 프로세스 두 개, 일괄 상태 조회, 네 차례 순차 실행을 사용했다. 각 실행에서 예정 주문 720건을 첫 시도에 접수했고, 주문·금액·영수증을 모두 대조했다. 예열은 작업자 두 곳의 DB 연결·상태를 미리 확인하는 시험 선택지다.
