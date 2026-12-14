@@ -90,6 +90,34 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             assert conn.execute("SELECT order_id, amount FROM retained JOIN orders "
                                 "ON order_id = id").fetchall() == [(91, 7)]
 
+    def test_stage_rejects_an_inherited_table_outside_the_registration(self, world):
+        adapter = world.adapter()
+        apply(adapter, "stage_target")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("CREATE TABLE independent_orders () INHERITS (public.orders)")
+        assert readback(adapter, "stage_target") == EffectStatus.UNKNOWN
+        assert world.can_write("source", "app")
+
+    def test_copy_does_not_read_or_erase_late_inherited_tables(self, world):
+        adapter = world.adapter()
+        apply(adapter, "stage_target")
+        assert readback(adapter, "stage_target") == EffectStatus.APPLIED
+        for action in ("pause_admission", "fence_source_writes"):
+            apply(adapter, action)
+        assert readback(adapter, "fence_source_writes") == EffectStatus.APPLIED
+        for name, order in (("src", 91), ("tgt", 92)):
+            with world.b["connect"](world.names[name]) as conn:
+                conn.execute("CREATE TABLE independent_orders () INHERITS (public.orders)")
+                conn.execute("INSERT INTO independent_orders VALUES (%s, 'independent', 'retained', 7)", (order,))
+        apply(adapter, "copy_content")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT id FROM public.independent_orders").fetchall() == [(92,)]
+            assert conn.execute("SELECT count(*) FROM ONLY public.orders").fetchone() == (50,)
+        assert readback(adapter, "fence_source_writes") == EffectStatus.UNKNOWN
+        with pytest.raises(ContractError, match="Source write fence"):
+            apply(adapter, "activate_target")
+        assert not world.can_write("target", "app")
+
     def test_initial_copy_uses_one_snapshot_across_tables(self, world, monkeypatch):
         source_connect = world.b["connect"]
         original_copy = Cursor.copy

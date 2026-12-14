@@ -218,9 +218,15 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         subscription = self._subscription()
         if subscription is not None and not subscription["enabled"]:
             return  # leave the disabled subscriber for repair
+        if subscription is None:
+            with self.connect(self.target_db) as target:
+                if self._unsupported_table_topology(target):
+                    raise ContractError("PostgreSQL subscription requires registered ordinary, non-inherited tables")
         slot = self._slot()
         tables = sql.SQL(", ").join(sql.Identifier("public", t) for t, _ in self.tables)
         with self._autocommit("source") as source:
+            if self._unsupported_table_topology(source):
+                raise ContractError("PostgreSQL publication requires registered ordinary, non-inherited tables")
             if self._read_publication(source) is None:
                 source.execute(sql.SQL("CREATE PUBLICATION {} FOR TABLE {}").format(
                     sql.Identifier(self.name), tables))
@@ -232,6 +238,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                                (self.name,))
         if subscription is None:
             with self.connect(self.target_db) as target:
+                if self._unsupported_table_topology(target):
+                    raise ContractError("PostgreSQL subscription requires registered ordinary, non-inherited tables")
                 self._truncate_staged_tables(target)
             with self._autocommit("target") as target:
                 # The slot exists already: a subscription to the same cluster may

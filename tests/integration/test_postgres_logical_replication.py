@@ -22,7 +22,7 @@ from psycopg import sql
 import pytest
 
 from sova.adapters.postgres_logical_replication import PostgresLogicalReplicationAdapter
-from sova.domain.contracts import EffectStatus
+from sova.domain.contracts import ContractError, EffectStatus
 from sova.domain.handoff_authority import HandoffState
 
 pytestmark = pytest.mark.postgres
@@ -100,6 +100,19 @@ def test_logical_initial_sync_accepts_registered_foreign_keys(cdc_world, logical
     assert readback(adapter, "start_sync") == EffectStatus.APPLIED
     assert table_rows(logical, "tgt", "SELECT count(*) FROM work_items JOIN orders "
                                     "ON work_items.order_id = orders.id") == [(50,)]
+
+
+@pytest.mark.parametrize("side", ["src", "tgt"])
+def test_logical_sync_rejects_late_inheritance_before_creating_replication(cdc_world, logical, side):
+    adapter = cdc_world.adapter()
+    apply(adapter, "stage_target")
+    assert readback(adapter, "stage_target") == EffectStatus.APPLIED
+    with logical["connect"](logical["names"][side]) as conn:
+        conn.execute("CREATE TABLE independent_orders () INHERITS (public.orders)")
+    with pytest.raises(ContractError, match="registered ordinary, non-inherited tables"):
+        apply(adapter, "start_sync")
+    assert adapter.replication_released()[0]
+    assert cdc_world.can_write("source", "app")
 
 
 def test_changes_flow_before_the_fence_and_nothing_is_left_after(cdc_world, logical):

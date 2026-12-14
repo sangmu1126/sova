@@ -119,7 +119,7 @@ class PostgresOfflineCopyAdapter:
                       OR has_any_column_privilege(role::name, relation, 'INSERT, UPDATE')
                FROM unnest(%s::text[]) AS roles(role)
                CROSS JOIN unnest(%s::text[]) AS tables(name)
-               CROSS JOIN LATERAL (SELECT to_regclass(name)::oid AS relation) AS resolved""",
+               CROSS JOIN LATERAL (SELECT to_regclass('public.' || quote_ident(name))::oid AS relation) AS resolved""",
             (", ".join(_WRITE), list(roles), [t for t, _ in self.tables]))}
 
     def _unregistered_writer(self, conn, allowed=()):
@@ -180,6 +180,18 @@ class PostgresOfflineCopyAdapter:
         # Compare on the servers: only row counts and hashes travel.
         return {table: table_digest(conn, table) for table, _ in self.tables}
 
+    def _unsupported_table_topology(self, conn):
+        return conn.execute(
+            """SELECT EXISTS (
+                   SELECT FROM pg_catalog.pg_class t
+                   JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+                   WHERE n.nspname='public' AND t.relname=ANY(%s)
+                     AND (t.relkind<>'r' OR EXISTS (
+                         SELECT FROM pg_catalog.pg_inherits i WHERE t.oid IN (i.inhrelid,i.inhparent)
+                     ))
+               )""", ([table for table, _ in self.tables],),
+        ).fetchone()[0]
+
     def _structure(self, which):
         names = [t for t, _ in self.tables]
         with self.connect(self._db(which)) as conn:
@@ -212,7 +224,8 @@ class PostgresOfflineCopyAdapter:
                 "AND t.relname = ANY(%s)", (names,))
             columns.extend(["trigger", *row] for row in sorted(triggers))
             extensions = sorted(r[0] for r in conn.execute("SELECT extname FROM pg_extension"))
-        return columns, extensions
+            unsupported = self._unsupported_table_topology(conn)
+        return columns, extensions, unsupported
 
     def _sequences(self, which):
         with self.connect(self._db(which)) as conn:
@@ -250,21 +263,25 @@ class PostgresOfflineCopyAdapter:
     def _check_stage_target(self):
         with self.connect(self.target_db) as conn:
             present = all(conn.execute("SELECT to_regclass(%s) IS NOT NULL",
-                                       (table,)).fetchone()[0] for table, _ in self.tables)
+                                       (sql.Identifier("public", table).as_string(conn),)).fetchone()[0]
+                          for table, _ in self.tables)
         writable = self._can_write("target")
         connect = self._can_connect("target")
-        (source_cols, source_ext), (target_cols, target_ext) = (
+        (source_cols, source_ext, source_topology), (target_cols, target_ext, target_topology) = (
             self._structure("source"), self._structure("target"))
         same_columns = source_cols == target_cols
         missing_extensions = sorted(set(source_ext) - set(target_ext))
-        return (present and same_columns and not missing_extensions
+        return (present and same_columns and not (missing_extensions or source_topology or target_topology)
                 and all(value is False for value in writable.values()) and not any(connect.values())), {
             "tables_present": present, "same_columns": same_columns,
+            "source_unsupported_table_topology": source_topology, "target_unsupported_table_topology": target_topology,
             "missing_extensions": missing_extensions, "target_writable": writable,
             "target_connectable": connect}
 
     def _pause_admission(self):
         with self.connect(self.source_db) as conn:
+            if self._unsupported_table_topology(conn):
+                raise ContractError("PostgreSQL source table topology differs from the supported ordinary-table profile")
             if self._unregistered_writer(conn, self.writer_roles):
                 raise ContractError("Unregistered PostgreSQL source writer remains")
             conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
@@ -307,11 +324,12 @@ class PostgresOfflineCopyAdapter:
                 (list(self.writer_roles), list(self.writer_roles), list(self.writer_roles)),
             ).fetchone()
             unregistered_writer = self._unregistered_writer(conn, self.writer_roles)
+            unsupported = self._unsupported_table_topology(conn)
         return (all(value is False for value in writable.values())
-                and not (connectable or sequences or sessions or prepared or unregistered_writer)), {
+                and not (connectable or sequences or sessions or prepared or unregistered_writer or unsupported)), {
             "source_writable": writable, "source_connectable_writers": connectable,
             "source_sequence_writes": sequences, "source_sessions": sessions, "source_unregistered_writer": unregistered_writer,
-            "prepared_transactions": prepared}
+            "source_unsupported_table_topology": unsupported, "prepared_transactions": prepared}
 
     def _require_source_fenced(self):
         fenced, _ = self._check_fence_source_writes()
@@ -354,7 +372,8 @@ class PostgresOfflineCopyAdapter:
         return self._check_copy_content()
 
     def _truncate_staged_tables(self, target):
-        tables = sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in self.tables)
+        tables = sql.SQL(", ").join(sql.SQL("ONLY {}").format(sql.Identifier("public", table))
+                                    for table, _ in self.tables)
         target.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
 
     def _copy_content(self):
@@ -365,7 +384,7 @@ class PostgresOfflineCopyAdapter:
                 for table, key in self.tables:
                     relation = sql.Identifier("public", table)
                     with source.cursor().copy(sql.SQL(
-                        "COPY (SELECT * FROM {} ORDER BY {}) TO STDOUT").format(
+                        "COPY (SELECT * FROM ONLY {} ORDER BY {}) TO STDOUT").format(
                             relation, sql.Identifier(key))) as out, \
                             target.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(relation)) as into:
                         for chunk in out:
@@ -419,6 +438,8 @@ class PostgresOfflineCopyAdapter:
                 raise ContractError("Unexpected PostgreSQL target writer remains")
             if self._unregistered_target_access(conn):
                 raise ContractError("PostgreSQL target application has access outside its registered tables")
+            if self._unsupported_table_topology(conn):
+                raise ContractError("PostgreSQL target table topology differs from the supported ordinary-table profile")
             tables = sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in self.tables)
             for statement in (
                 sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
@@ -441,13 +462,15 @@ class PostgresOfflineCopyAdapter:
             ).fetchone()
             unexpected_writer = self._unregistered_writer(conn, (self.app_role,))
             outside_access = self._unregistered_target_access(conn)
+            unsupported = self._unsupported_table_topology(conn)
         login = role is not None and role[0] is True
         connect = role is not None and role[1] is True
         fenced, source = self._check_fence_source_writes()
-        return connect and login and all(target.values()) and fenced and not (unexpected_writer or outside_access), {
+        return connect and login and all(target.values()) and fenced and not (unexpected_writer or outside_access or unsupported), {
             **source, "target_writable": target,
             "target_connectable": connect, "target_role_login": login,
-            "target_unexpected_writer": unexpected_writer, "target_unregistered_application_access": outside_access}
+            "target_unexpected_writer": unexpected_writer, "target_unregistered_application_access": outside_access,
+            "target_unsupported_table_topology": unsupported}
 
     def _commit_route(self):
         ready, _ = self._check_activate_target()
