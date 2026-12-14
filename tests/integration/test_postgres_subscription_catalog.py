@@ -60,6 +60,25 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
     try:
         apply(adapter, "stage_target")
         publication = sql.Identifier(adapter.name)
+        database, replication_role = sql.Identifier(source), sql.Identifier(reader)
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(database, replication_role))
+        try:
+            with pytest.raises(ContractError, match="Replication reader requires explicit CONNECT"):
+                apply(adapter, "start_sync")
+            with world["connect"](source) as conn:
+                assert conn.execute("SELECT 1 FROM pg_publication WHERE pubname=%s", (adapter.name,)).fetchone() is None
+        finally:
+            with world["connect"](source) as conn:
+                conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, replication_role))
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("GRANT INSERT ON orders TO {}").format(replication_role))
+        try:
+            with pytest.raises(ContractError, match="Replication reader must be read-only"):
+                apply(adapter, "start_sync")
+        finally:
+            with world["connect"](source) as conn:
+                conn.execute(sql.SQL("REVOKE INSERT ON orders FROM {}").format(replication_role))
         for definition in (
             "FOR TABLE orders, work_items, idempotency_results, other_scope.other_orders",
             "FOR TABLE orders, work_items, idempotency_results WITH (publish = 'insert')",
@@ -131,8 +150,11 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             conn.execute("INSERT INTO work_items VALUES (771,771,'done')")
             conn.execute("INSERT INTO idempotency_results VALUES ('late','after-copy','confirmed')")
 
-        for action in ("pause_admission", "fence_source_writes", "apply_final_changes"):
+        for action in ("pause_admission", "fence_source_writes"):
             apply(adapter, action)
+        with psycopg.connect(adapter.source_conninfo) as observer:
+            assert observer.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == (True,)
+        apply(adapter, "apply_final_changes")
         with world["connect"](target) as conn:
             assert conn.execute("SELECT count(*) FROM orders WHERE id=771").fetchone() == (1,)
         assert adapter.replication_released()[0]
@@ -148,5 +170,8 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "post_snapshot_order_preserved": True, "replication_released": True,
             "different_subscription_left_untouched": True,
             "different_publications_left_untouched": 4,
+            "public_only_reader_connection_denied_before_setup": True,
+            "write_capable_replication_reader_denied": True,
+            "reader_reconnected_after_fence": True,
             "operational_qualification": False,
         }))

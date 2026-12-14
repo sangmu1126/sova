@@ -38,6 +38,7 @@ import hashlib
 import time
 
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 
 from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
 from sova.domain.contracts import ContractError
@@ -59,6 +60,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             raise ContractError("The source connection as seen from the target required")
         self.source_conninfo = source_conninfo
         self.verify_subscription_source = verify_subscription_source
+        self.replication_reader = conninfo_to_dict(source_conninfo).get("user") if verify_subscription_source else None
+        if verify_subscription_source and not self.replication_reader:
+            raise ContractError("Registered logical replication requires an explicit source reader")
         self.sync_wait_seconds = sync_wait_seconds
         self.final_sync_wait_seconds = final_sync_wait_seconds
         self.name = replication_name(self.source_db, self.target_db)
@@ -152,9 +156,55 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "subscription": subscription is not None}
 
     # -- start_sync --------------------------------------------------------------
+    def _verify_source_reader(self):
+        if self.replication_reader is None:
+            return
+        with self.connect(self.source_db) as conn:
+            role = conn.execute(
+                """SELECT r.oid, r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
+                                 AND r.oid<>d.datdba,
+                          EXISTS (SELECT FROM pg_catalog.aclexplode(d.datacl) acl
+                                  WHERE acl.grantee=r.oid AND acl.privilege_type='CONNECT')
+                   FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_database d
+                   WHERE r.rolname=%s AND d.datname=pg_catalog.current_database()""",
+                (self.replication_reader,),
+            ).fetchone()
+            if role is None or not role[2]:
+                raise ContractError("Replication reader requires explicit CONNECT on the source database")
+            reader_oid, is_dedicated, _ = role
+            allowed = conn.execute(
+                """SELECT NOT (
+                       pg_catalog.has_database_privilege(%(reader)s::oid, pg_catalog.current_database(), 'CREATE')
+                       OR pg_catalog.has_schema_privilege(%(reader)s::oid, 'public', 'CREATE')
+                       OR EXISTS (SELECT FROM pg_catalog.pg_roles writer WHERE writer.rolname=ANY(%(writers)s)
+                                  AND pg_catalog.pg_has_role(%(reader)s::oid, writer.oid, 'MEMBER'))
+                       OR EXISTS (
+                           SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                           WHERE n.nspname='public' AND c.relname=ANY(%(tables)s)
+                             AND (NOT pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'SELECT')
+                                 OR pg_catalog.has_table_privilege(%(reader)s::oid, c.oid,
+                                     'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER'))
+                       )
+                       OR EXISTS (
+                           SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                           WHERE n.nspname='public' AND c.relkind='S'
+                             AND pg_catalog.has_sequence_privilege(%(reader)s::oid, c.oid, 'USAGE,UPDATE')
+                       )
+                   )""",
+                {"reader": reader_oid, "writers": list(self.writer_roles),
+                 "tables": [table for table, _ in self.tables]},
+            ).fetchone()[0]
+            if not (is_dedicated and allowed):
+                raise ContractError("Replication reader must be read-only on the registered workload")
+
+    def _pause_admission(self):
+        self._verify_source_reader()
+        super()._pause_admission()
+
     def _start_sync(self):
         if self._wal_level() != "logical" or self._without_identity():
             return  # nothing is created; the readback reports why
+        self._verify_source_reader()
         if self.verify_subscription_source:
             self._subscription()  # Refuse a mismatched subscriber before creating anything on the publisher.
         slot = self._slot()
@@ -218,6 +268,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._confirmed_position(conn, position)
 
     def _apply_final_changes(self):
+        self._verify_source_reader()
         self._publication()
         if self._subscription() is not None:
             # Each poll sees a current slot position without repeated TLS setup.
