@@ -183,3 +183,16 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 - 원복 시험에서는 목적지와 원본에서 각각 재시작했고, 같은 URL의 실제 응답과 양방향 쓰기 차단 중 접수한 주문의 영수증을 확인했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/edge-journeys`에 있다. 정상·보류·원복 실행 보고서 SHA-256은 각각 `ea643ee19a2b700719495f703033cb6cee41901c9e97a01a8d37420532fbfafe`, `747ec3686beee325b222e0c34414a413a596a2fa5e16406a5addf18d44f8beb3`, `252d2875fccee220f49fc1352eda31c56dde9d9d24ae34dc554189ceb74d2360`다. 이 시험은 Mac 위의 전용 HAProxy, 시험용 IdP, 독립 TLS PostgreSQL에서 실행했다. 고객 공개 진입점의 네트워크 장애와 부하 한도는 별도 인수 범위다. [HAProxy 소스와 체크섬](https://www.haproxy.org/download/3.2/src/)
+
+### Linux VM의 목적지 PostgreSQL
+
+목적지 DB를 Docker Desktop의 arm64 Linux VM 안으로 옮겼다. 고정 이미지의 PostgreSQL 17에서 앱 계정의 SCRAM과 상호 TLS를 요구했다. DB의 공개 포트는 Mac 루프백으로 제한했고, Mac의 별도 원본·제어 DB와 실제 HAProxy를 사용했다. 실제 Chromium에서 두 신원으로 계획을 작성하고 승인했다. 주문 API와 HAProxy는 Mac에서 실행했다.
+
+| 시험 | 결과 | 실행 보고서 SHA-256 |
+| --- | --- | --- |
+| 정상 이전 | 목적지 응답과 신규 주문 일치 | `0b0fde06814a386b4597bf0b7bd14eff253f95f86454429b52edfe18f3429dfc` |
+| 작업자 종료 | 원본 경로 유지, 신규 주문 미확정, 재실행 차단 | `339482e7176a9e6b6d9de9b572887cf145ed955c6aeb2fa2640929e05fb624ed` |
+| 원복 최초 시험 | 전환 직후 직접 주문 요청이 HTTP 503을 받아 중단 | `3490812b3996e4edcb8f4770c921c2db16e1162f6b8abf8738c4604271376b0d` |
+| 원복 재시험 | 별도 승인으로 복귀, 정지 구간 주문의 원본 정착과 목적지 미반영, HAProxy 재시작 뒤 원본 응답 확인 | `83121178b24b89e32324ac7d0042fc880d5cc7a1fb6afffdff4114f31cd2d0d2` |
+
+최초 원복 실패 뒤 PostgreSQL 오류 단계·SQLSTATE와 HAProxy가 관측한 응답·시간을 비공개 시험 기록에 추가했다. 원복 재시험은 통과했고 첫 503의 원인은 미확정으로 남아 있다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{linux-target-retry,linux-diagnostic.jDSJ6V}`의 각 `run.json`이다. 앞의 세 사례는 `cce2b85`, 재시험은 `e1d784d`에서 실행했다. 시험용 DB·컨테이너·브라우저 로그인 서버 정리를 확인했다.
