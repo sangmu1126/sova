@@ -67,9 +67,11 @@ def main():
         if inspected["id"] != args.loaded_image_id or expected_alias not in inspected["repoTags"]:
             raise RuntimeError("The preloaded workload image identity differs")
         image_for_pods = expected_alias
-        image_ids = {args.loaded_image_id, *(
-            value.rsplit("@", 1)[-1] for value in inspected.get("repoDigests", ())
-        )}
+        image_ids = {args.loaded_image_id}
+        for value in inspected.get("repoDigests") or ():
+            digest = value.rsplit("@", 1)[-1]
+            if re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                image_ids.add(digest)
 
     def kube(*commands, document=None, timeout=20):
         return subprocess.run(
@@ -217,6 +219,7 @@ def main():
                    "selective_egress": selective, "competing_allow": competing_allow,
                    "competing_allow_removed": competing_allow_removed,
                    "probe_transport_unverified": unverified_transports,
+                   "registered_image": args.image, "native_image_id": args.loaded_image_id,
                    "scope": "fresh TCP and HTTP requests in a run-owned kind cluster",
                    "production_qualification_issued": False}, result, indent=2)
         result.write("\n")
