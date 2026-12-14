@@ -36,6 +36,8 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `7f149fc`에서 본문 생성·삭제만 막고 태그 변경을 허용하는 정책을 같은 환경에서 확인했다. 정책상 본문 쓰기는 거부됐고 기존 객체의 태그는 실제로 바뀌었다. 수정한 쓰기 차단 판정은 해당 정책을 미확인으로 표시해 활성화를 멈췄다. 전체 회귀 22개가 통과했고 전용 자원을 회수했다. 전체 시험의 SHA-256은 `2111447be0884f468ba9c7afe97fdd0a095d8da4a37b06b095066f73ac83b5866`이다. [Amazon S3 객체 태그 변경 권한](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectTagging.html)
 
+`8dd6693`에서 객체 지문을 계산하는 동안 파일이 새 버전으로 교체되는 경우를 시험했다. 기존 구현은 이전 내용과 새 태그를 같은 객체 지문으로 묶었다. 수정 뒤에는 파일을 읽어 얻은 버전의 태그만 사용하며, 스트림 길이도 응답과 비교한다. 고정 리비전의 실제 HTTPS Versity 두 곳에서 23개 회귀가 통과했고 전용 컨테이너와 볼륨을 회수했다. GCS 스트림의 중도 종료는 별도 REST 응답 단위 시험 10개에 포함했다. Versity JUnit SHA-256은 `5b9233cc9f935c15c02f4af565681bb059395e71449c17d9117586c30bfd3348`다. AWS에서 버전 지정 태그를 읽는 역할에는 해당 범위의 `s3:GetObjectVersionTagging` 권한이 필요하다. [Amazon S3 버전별 태그 조회](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTagging.html)
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
