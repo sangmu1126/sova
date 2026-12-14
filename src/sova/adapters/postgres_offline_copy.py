@@ -499,6 +499,28 @@ class PostgresOfflineCopyAdapter:
             ):
                 conn.execute(statement)
 
+    def _complete_target_application_grants(self, conn):
+        return conn.execute(
+            """SELECT NOT EXISTS (
+                   SELECT FROM pg_catalog.unnest(%(tables)s::text[]) AS registered(name)
+                   LEFT JOIN pg_catalog.pg_class t
+                     ON t.oid=pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(registered.name))
+                   WHERE CASE WHEN t.relkind='r' THEN
+                          NOT (pg_catalog.has_table_privilege(%(role)s::name,t.oid,'SELECT')
+                               AND pg_catalog.has_table_privilege(%(role)s::name,t.oid,'INSERT')
+                               AND pg_catalog.has_table_privilege(%(role)s::name,t.oid,'UPDATE')
+                               AND pg_catalog.has_table_privilege(%(role)s::name,t.oid,'DELETE'))
+                          OR pg_catalog.has_table_privilege(%(role)s::name,t.oid,'TRUNCATE') ELSE true END
+               ) AND NOT EXISTS (
+                   SELECT FROM pg_catalog.pg_sequence s JOIN pg_catalog.pg_class c ON c.oid=s.seqrelid
+                   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                   WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN
+                           NOT (pg_catalog.has_sequence_privilege(%(role)s::name,c.oid,'USAGE')
+                                AND pg_catalog.has_sequence_privilege(%(role)s::name,c.oid,'SELECT')) ELSE false END
+               )""",
+            {"role": self.app_role, "tables": [table for table, _ in self.tables]},
+        ).fetchone()[0]
+
     def _check_activate_target(self):
         # A database grant does not override a cluster role's NOLOGIN. Never
         # change that global role attribute here: it may affect other databases.
@@ -509,15 +531,17 @@ class PostgresOfflineCopyAdapter:
                 "SELECT rolcanlogin, has_database_privilege(oid, current_database(), 'CONNECT') "
                 "FROM pg_roles WHERE rolname=%s", (self.app_role,),
             ).fetchone()
+            complete_grants = role is not None and self._complete_target_application_grants(conn)
             unexpected_writer = self._unregistered_writer(conn, (self.app_role,))
             outside_access = self._unregistered_target_access(conn)
             unsupported = self._unsupported_table_topology(conn)
         login = role is not None and role[0] is True
         connect = role is not None and role[1] is True
         fenced, source = self._check_fence_source_writes()
-        return connect and login and all(target.values()) and fenced and not (unexpected_writer or outside_access or unsupported), {
+        return connect and login and complete_grants and fenced and not (unexpected_writer or outside_access or unsupported), {
             **source, "target_writable": target,
             "target_connectable": connect, "target_role_login": login,
+            "target_application_grants_confirmed": complete_grants,
             "target_unexpected_writer": unexpected_writer, "target_unregistered_application_access": outside_access,
             "target_unsupported_table_topology": unsupported}
 

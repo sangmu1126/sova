@@ -265,6 +265,23 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             apply(world.adapter(), "commit_route")
         assert world.route() == world.route_of("source")
 
+    @pytest.mark.parametrize("change", [
+        "REVOKE INSERT ON TABLE public.orders FROM {}",
+        "REVOKE SELECT ON TABLE public.orders FROM {}",
+        "REVOKE USAGE, UPDATE ON SEQUENCE public.order_number_seq FROM {}",
+        "GRANT TRUNCATE ON TABLE public.orders TO {}",
+    ])
+    def test_route_change_requires_the_complete_target_application_grant(self, world, change):
+        self._run(world, "activate_target")
+        adapter = world.adapter()
+        assert readback(adapter, "activate_target") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute(sql.SQL(change).format(sql.Identifier(world.b["app"])))
+        assert readback(adapter, "activate_target") == EffectStatus.UNKNOWN
+        with pytest.raises(ContractError, match="Single writer"):
+            apply(adapter, "commit_route")
+        assert world.route() == world.route_of("source")
+
     def test_unregistered_role_switch_blocks_pause_before_affecting_the_app(self, world):
         with undeclared_login(world, "src", delegated=True):
             with pytest.raises(ContractError, match="Unregistered PostgreSQL source writer"):
