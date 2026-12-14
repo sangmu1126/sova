@@ -70,9 +70,6 @@ def main():
     (directory / "package-block.txt").write_bytes(after)
     (directory / "before.sha256").write_text(f"{digest(args.before_sha256)}  /tmp/sova-order-before\n")
     (directory / "candidate.sha256").write_text(f"{digest(args.candidate_sha256)}  /workspace/Dockerfile\n")
-    for name in ("before.Dockerfile", "package-block.txt", "before.sha256", "candidate.sha256"):
-        # Docker copies the public inputs between different run UIDs.
-        (directory / name).chmod(0o444)
     (directory / "packages.json").write_text(json.dumps({"before": old_pins, "candidate": new_pins,
                                                         "candidate_sha256": args.candidate_sha256}))
     (task / "instruction.md").write_text(

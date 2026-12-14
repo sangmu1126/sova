@@ -1,5 +1,6 @@
 """Apply one pre-authorized package edit to the public order canary in Harbor."""
 
+from base64 import b64encode
 import hashlib
 import json
 import os
@@ -42,13 +43,22 @@ class OrderPackageAgent(BaseAgent):
                 or decision.get("decision") != "upgrade" or decision.get("public_fixture") != "order-canary"
                 or decision.get("authorizes_execution") is not False):
             raise RuntimeError("The local decision does not select the registered package update")
-        files = {"before.Dockerfile": "/tmp/sova-order-before", "package-block.txt": "/tmp/sova-order-edit",
-                 "before.sha256": "/tmp/sova-order-before.sha256", "candidate.sha256": "/tmp/sova-order-candidate.sha256"}
-        for local, guest in files.items():
-            await environment.upload_file(plan / local, guest)
+        public_inputs = {"SOVA_ORDER_SOURCE": "before.Dockerfile", "SOVA_ORDER_EDIT": "package-block.txt",
+                         "SOVA_ORDER_BEFORE_SHA": "before.sha256", "SOVA_ORDER_AFTER_SHA": "candidate.sha256"}
+        inputs = {}
+        for key, name in public_inputs.items():
+            with (plan / name).open("rb") as resource:
+                content = resource.read(8193)
+            if not 0 < len(content) <= 8192:
+                raise RuntimeError("The public sandbox input exceeds its bound")
+            inputs[key] = b64encode(content).decode()
         result = await environment.exec(
             """set -euC
             umask 022
+            printf '%s' "$SOVA_ORDER_SOURCE" | base64 -d >/tmp/sova-order-before
+            printf '%s' "$SOVA_ORDER_EDIT" | base64 -d >/tmp/sova-order-edit
+            printf '%s' "$SOVA_ORDER_BEFORE_SHA" | base64 -d >/tmp/sova-order-before.sha256
+            printf '%s' "$SOVA_ORDER_AFTER_SHA" | base64 -d >/tmp/sova-order-candidate.sha256
             sha256sum -c /tmp/sova-order-before.sha256
             test "$(wc -c </tmp/sova-order-before)" -le 8192
             test "$(wc -c </tmp/sova-order-edit)" -le 768
@@ -57,8 +67,9 @@ class OrderPackageAgent(BaseAgent):
               $0=="COPY requirements.lock /app/requirements.lock" { package=0 }
               !package { print }' /tmp/sova-order-edit /tmp/sova-order-before >/workspace/Dockerfile
             sha256sum -c /tmp/sova-order-candidate.sha256""",
-            timeout_sec=12, user="10001:10001",
+            env=inputs, timeout_sec=12, user="10001:10001",
         )
         if result.return_code != 0:
-            raise RuntimeError(f"The guest did not produce the verified package edit ({result.return_code})")
+            detail = (result.stderr or result.stdout or "unreported").strip()[-384:]
+            raise RuntimeError(f"The guest did not produce the verified package edit ({result.return_code}): {detail}")
         context.metadata = {"selection_sha256": observed, "operator_authorized_production": False}
