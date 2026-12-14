@@ -75,7 +75,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.domain.contracts import ResourceScope
     from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
     from sova.domain.migration_program import (
-        CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, six_area_program,
+        CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, six_area_program,
     )
     from sova.domain.signed_evidence import VerifierTrust
     from sova.domain.verifier_registry import VerifierTrustChange
@@ -122,7 +122,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     evidence_store.save_envelope(signer.sign(evidence, issued_at=at))
     budgets = record.document["spec"]["availability"]
     complete = bind_program_observation(program, contract.digest, receipt_check.obligation_id, {
-        "method": "reconciled_client_receipts_v1", "latency_budget_ref": budgets["latency_budget_ref"],
+        "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": budgets["latency_budget_ref"],
         "report_sha256": hashlib.sha256(b"synthetic browser target readback").hexdigest(),
         "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120, "database_reconciled": 120,
         "maximum_completion_ms": 1250, "write_admission_pause_ms": 250,

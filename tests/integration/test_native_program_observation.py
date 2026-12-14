@@ -31,7 +31,7 @@ from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import SecurityHold
 from sova.domain.migration_program import (
-    CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, program_run_digest,
+    CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, program_run_digest,
     six_area_program,
 )
 from sova.domain.signed_evidence import VerifierTrust
@@ -227,7 +227,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     signed = PostgresSignedEvidence(service["connect"], tenant_id=tenant)
     bounds = contract.document["spec"]["availability"]
     projection = {
-        "method": "reconciled_client_receipts_v1", "latency_budget_ref": bounds["latency_budget_ref"],
+        "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": bounds["latency_budget_ref"],
         "report_sha256": "e" * 64, "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120,
         "database_reconciled": 120, "maximum_completion_ms": bounds["max_client_completion_wait_ms"],
         "write_admission_pause_ms": bounds["max_write_admission_pause_ms"],
@@ -237,6 +237,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
             ({"observation": "route only"}, "unknown"),
             (projection | {"client_confirmed": 119}, "unknown"),
             (projection | {"maximum_completion_ms": bounds["max_client_completion_wait_ms"] + 1}, "unknown"),
+            (projection | {"method": "reconciled_client_receipts_v1"}, "unknown"),
             (projection, "pass"),
             (projection | {"latency_budget_ref": "different"}, "unknown"),
         )
@@ -345,7 +346,7 @@ def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now
     signed = PostgresSignedEvidence(service["connect"], tenant_id=tenant)
     availability = contract.document["spec"]["availability"]
     summary = {
-        "method": "reconciled_client_receipts_v1", "latency_budget_ref": availability["latency_budget_ref"],
+        "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": availability["latency_budget_ref"],
         "report_sha256": "e" * 64, "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120,
         "database_reconciled": 120, "maximum_completion_ms": 100, "write_admission_pause_ms": 20,
     }

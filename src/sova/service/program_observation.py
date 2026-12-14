@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
+from sova.adapters.postgres_effects import read_handoff_admission_window
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_operations import PostgresOperationRepository
@@ -23,7 +24,7 @@ from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    six_area_catalog,
+    six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
 from sova_security.adapters.documents import document_hash
@@ -264,8 +265,13 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
             _require_handoff_evidence_order(conn, document, operation, program, gate, evidence)
             if not program.assess(evidence, gate, now=now)["gate_accepted"]:
                 raise ContractError("Required program observations have not passed")
-            if gate == Gate.POSTFLIGHT and not completions:
-                raise ContractError("Independent client receipts required before stabilization")
+            if gate == Gate.POSTFLIGHT:
+                plan = lifecycle._get_plan(conn, application, operation)
+                bound = write_admission_pause_bound_ms(read_handoff_admission_window(conn, plan))
+                if not any(record.evidence_id in completions
+                           and completions[record.evidence_id]["write_admission_pause_ms"] == bound
+                           for record in evidence):
+                    raise ContractError("Independent client receipts must match the durable write window")
     except (RecordNotFound, PostgresError):
         raise ContractError("The current program evidence could not be verified") from None
 
@@ -330,6 +336,14 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
             return "postcheck_unverified", None, None
         if any(utc(datetime.fromisoformat(row["proof"]["observed_at"])) < cutover_at
                for area in report["areas"] for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT):
+            return "postcheck_unverified", None, None
+        plan = lifecycle._get_plan(conn, application, plan_id)
+        if plan.fingerprint != plan_digest:
+            return "postcheck_unverified", None, None
+        bound = write_admission_pause_bound_ms(read_handoff_admission_window(conn, plan))
+        if not any((row.get("proof", {}).get("client_completion") or {}).get("write_admission_pause_ms") == bound
+                   for area in report["areas"] if area["id"] == MigrationArea.MIGRATION
+                   for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT):
             return "postcheck_unverified", None, None
         return None, {
             "cutover": sha256(canonical_json({"command_sha256": fingerprint, "observation": observation}, limit=131072).encode()).hexdigest(),

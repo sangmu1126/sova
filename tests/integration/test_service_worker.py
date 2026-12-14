@@ -252,7 +252,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from qualification_orders import application as order_app, observe as read_orders, serve
     from qualification_postgres import certificates
     from qualification_runtime import private_file
-    from sova.adapters.postgres_effects import PostgresEffectJournal
+    from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
+    from sova.domain.migration_program import write_admission_pause_bound_ms
     from sova.qualification.client_completion import build_completion_report
     from sova.qualification.http_orders import OrderHttpClient
     from sova.qualification.requests import OrderIntent, RequestJournal
@@ -303,6 +304,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     assert h["route"].get() == business["names"]["src"]
+    with lifecycle.transaction() as conn, pytest.raises(ContractError, match="timestamps are incomplete"):
+        read_handoff_admission_window(conn, h["plan"])
     publish_program_proofs(h, include=lambda ob: ob.obligation_id in {
         "migration:single-writer", "migration:final-data", "migration:sequence-safety",
     })
@@ -320,15 +323,22 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
             FROM sova_control.effects WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
                 AND command_document->>'action'=ANY(%s::text[]) AND status='confirmed_applied'""",
                             (h["tenant"], h["app"], plan.plan_id, list(roles))).fetchall()
+        admission_window = read_handoff_admission_window(conn, plan)
     assert len(rows) == 3 and {row[1]["action"] for row in rows} == set(roles)
     by_action = {row[1]["action"]: PostgresEffectJournal._decode(row) for row in rows}
     receipts = dict(reference=reference, plan=plan, workload_profile_digest=workload, scheduled=2,
                     journal=client_journal.snapshot(), database_readback=final_readback,
                     authority_effects=tuple(by_action[role] for role in roles),
+                    admission_window=admission_window,
                     availability=h["world"]["contract"].document["spec"]["availability"])
     real_receipt, verdict, private_report = build_completion_report(**receipts)
     assert verdict == VerificationResult.PASS and real_receipt["scheduled"] == 2
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
+    bound = write_admission_pause_bound_ms(admission_window)
+    assert bound == real_receipt["write_admission_pause_ms"] > 0
+    failed_budget = dict(receipts["availability"], max_write_admission_pause_ms=bound - 1)
+    _, verdict, _ = build_completion_report(**(receipts | {"availability": failed_budget}))
+    assert verdict == VerificationResult.FAIL
     with pytest.raises(ContractError, match="another run or workload"):
         build_completion_report(**(receipts | {"reference": replace(reference, run_id="foreign-run")}))
     missing, verdict, _ = build_completion_report(**(receipts | {"scheduled": 3}))
@@ -336,6 +346,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         private_file(Path(parent) / "independent-program-client-report.json", private_report.decode())
         private_file(Path(parent) / "independent-program-client-observation.json", json.dumps(real_receipt))
+    shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
+    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+                           client_observation=(shortened, VerificationResult.PASS))
+    with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
+        drive()
     profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                                      client_observation=(real_receipt, VerificationResult.PASS))
     auditor = h["people"][Role.AUDITOR]

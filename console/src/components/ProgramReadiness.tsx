@@ -181,7 +181,7 @@ export function ProgramReadiness({
                             / {req.proof.client_completion.completion_budget_ms}
                             ms
                             <br />
-                            쓰기 정지{" "}
+                            쓰기 정지 상한{" "}
                             {
                               req.proof.client_completion
                                 .write_admission_pause_ms

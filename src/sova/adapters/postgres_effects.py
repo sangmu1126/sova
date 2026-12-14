@@ -29,6 +29,36 @@ _TRANSITIONS = {
 }
 
 
+def read_handoff_admission_window(conn, plan):
+    """Read both write-window bounds from the control database's durable events."""
+    bounds = {"pause_admission", "commit_route"}
+    steps = {step.step_id: step.action for step in plan.steps if step.action in bounds}
+    if len(steps) != len(bounds) or set(steps.values()) != bounds:
+        raise ContractError("The plan must have one pause and one route effect")
+    rows = conn.execute(
+        """SELECT e.command_document,e.fingerprint,a.recorded_at
+        FROM sova_control.effects e JOIN sova_control.effect_events a
+          USING (tenant_id,application_id,idempotency_key)
+        WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
+          AND e.status='confirmed_applied' AND e.command_document->>'step_id'=ANY(%s::text[])
+          AND ((e.command_document->>'action'='pause_admission' AND a.status='in_flight' AND a.revision=2)
+            OR (e.command_document->>'action'='commit_route' AND a.status='confirmed_applied'
+              AND a.revision=e.revision AND a.observation_document=e.observation_document))
+        LIMIT 3""",
+        (plan.tenant_id, plan.application_id, plan.plan_id, list(steps)),
+    ).fetchall()
+    times = {}
+    for document, fingerprint, at in rows:
+        command = EffectCommand.from_document(document)
+        expected = plan.command(command.step_id, operation_id=plan.plan_id, epoch=command.fencing_epoch)
+        if command.fingerprint != fingerprint or expected.fingerprint != fingerprint or command.action in times:
+            raise ContractError("The durable handoff timestamps have ambiguous scope")
+        times[command.action] = at
+    if set(times) != bounds:
+        raise ContractError("The durable handoff timestamps are incomplete")
+    return times["pause_admission"], times["commit_route"]
+
+
 class PostgresEffectJournal:
     def __init__(self, ownership, lease):
         self.ownership, self.lease = ownership, lease

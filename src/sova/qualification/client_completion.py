@@ -1,22 +1,26 @@
 """Produce verifier input from observed application results and the effect ledger."""
 
-from datetime import timedelta
 from hashlib import sha256
 import json
 from math import ceil
 
 from sova.domain.contracts import ContractError, EffectRecord, EffectStatus, digest
 from sova.domain.evidence import VerificationResult
-from sova.domain.migration_program import MigrationProgramReference, _within_client_completion_budget
+from sova.domain.migration_program import (
+    CLIENT_COMPLETION_METHOD,
+    MigrationProgramReference,
+    _within_client_completion_budget,
+    write_admission_pause_bound_ms,
+)
 from sova.domain.plans import LifecyclePlan
 from sova.qualification.requests import receipt_matches, reconcile
 
 
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
-                            journal, database_readback, authority_effects, availability):
+                            journal, database_readback, authority_effects, admission_window, availability):
     """Join a closed offered workload and independent DB snapshot to real cutover.
 
-    The caller collects the three current readbacks from the scoped effect
+    The caller reads the three effects and both timing bounds from the scoped
     ledger. A registered verifier authenticates those inputs and signs the
     artifact separately. The private report is kept outside the public API.
     """
@@ -46,7 +50,7 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     stopped_at, opened_at, routed_at = (effect.observation.observed_at for effect in authority_effects)
     if not stopped_at <= opened_at <= routed_at:
         raise ContractError("Handoff observations are out of order")
-    pause_ms = ceil((opened_at - stopped_at) / timedelta(milliseconds=1))
+    pause_ms = write_admission_pause_bound_ms(admission_window)
 
     if (len(journal["requests"]) > scheduled or len(journal["attempts"]) > scheduled * 20
             or len(journal["outcomes"]) > scheduled * 20 or len(database_readback["orders"]) > scheduled * 2):
@@ -70,14 +74,16 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     # Raw journal and SELECT stay with the independent verifier. The artifact
     # carries a digest of these exact records and aggregate counters only.
     report = {
-        "version": 1, "reference": reference.document, "plan_sha256": plan.fingerprint,
+        "version": 2, "reference": reference.document, "plan_sha256": plan.fingerprint,
         "scheduler_expected_requests": scheduled, "journal": journal, "database_readback": database_readback,
         "handoff": [{"command_sha256": effect.command.fingerprint, "observed_at": effect.observation.observed_at.isoformat()}
                     for effect in authority_effects],
+        "admission_window": {"pause_dispatched_at": admission_window[0].isoformat(),
+                             "route_confirmed_at": admission_window[1].isoformat()},
     }
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
     evidence = {
-        "method": "reconciled_client_receipts_v1",
+        "method": CLIENT_COMPLETION_METHOD,
         "report_sha256": sha256(private_report).hexdigest(),
         "latency_budget_ref": availability["latency_budget_ref"],
         "scheduled": scheduled, "first_attempt_accepted": first_accepted,

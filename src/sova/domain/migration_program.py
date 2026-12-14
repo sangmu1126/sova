@@ -7,9 +7,10 @@ runtime, data, sandbox or recovery verifier contracts.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 import hashlib
+from math import ceil
 
 from sova.domain.contracts import (
     ContractError,
@@ -29,6 +30,7 @@ from sova.domain.evidence import (
 
 
 CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
+CLIENT_COMPLETION_METHOD = "reconciled_client_receipts_v2"
 
 
 class MigrationArea(StrEnum):
@@ -530,7 +532,7 @@ def _within_client_completion_budget(observation, availability):
         "client_confirmed", "database_reconciled", "maximum_completion_ms", "write_admission_pause_ms",
     }:
         return False
-    if (observation["method"] != "reconciled_client_receipts_v1"
+    if (observation["method"] != CLIENT_COMPLETION_METHOD
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
         return False
@@ -551,6 +553,17 @@ def _within_client_completion_budget(observation, availability):
         if type(value) is not int or type(limit) is not int or not 0 <= value <= limit:
             return False
     return True
+
+
+def write_admission_pause_bound_ms(window):
+    """Conservative duration from the durable pause dispatch to route confirmation."""
+    if (type(window) is not tuple or len(window) != 2
+            or any(not isinstance(stamp, datetime) for stamp in window)):
+        raise ContractError("Two durable handoff timestamps are required")
+    dispatch, confirmed = map(utc, window)
+    if confirmed < dispatch:
+        raise ContractError("Durable handoff timestamps are out of order")
+    return ceil((confirmed - dispatch) / timedelta(milliseconds=1))
 
 
 def six_area_catalog():
