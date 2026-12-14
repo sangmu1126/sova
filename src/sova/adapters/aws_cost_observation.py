@@ -6,16 +6,21 @@ estimate, spending cap, savings recommendation or migration authorization.
 """
 
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
+import re
 
 from sova.domain.contracts import ContractError, identifier
+
+
+AMOUNT = re.compile(r"-?[0-9]{1,19}(?:\.[0-9]{1,18})?(?:[eE][+-]?[0-9]{1,2})?")
+AMOUNT_LIMIT = Decimal("1e18")
 
 
 class AWSRunCostObservation:
     def __init__(self, client, *, run_id, account_id, tag_key="RunId"):
         self.client=client
         self.run_id=identifier(run_id)
-        if not isinstance(account_id,str) or len(account_id)!=12 or not account_id.isdecimal():
+        if type(account_id) is not str or re.fullmatch(r"[0-9]{12}", account_id) is None:
             raise ContractError("Registered twelve-digit account required")
         self.account_id=account_id
         if tag_key not in ("RunId", "sova-qualification"):
@@ -69,30 +74,41 @@ class AWSRunCostObservation:
             raise ContractError("Billing observation exceeds its bound")
         if not totals:
             return {**base,"available":False,"reason":"billing_data_unavailable","estimated":None}
-        amount=Decimal(0)
+        amounts = []
         periods=set()
         for row in totals:
-            period=row.get("TimePeriod",{})
             try:
+                period = row["TimePeriod"]
                 left,right=(date.fromisoformat(period[k]) for k in ("Start","End"))
                 value=row["Total"]["UnblendedCost"]
-                current=Decimal(value["Amount"])
+                raw = value["Amount"]
+                if type(raw) is not str or AMOUNT.fullmatch(raw) is None:
+                    raise ValueError("Expected a provider decimal string")
+                current, unit = Decimal(raw), value["Unit"]
             except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
                 raise ContractError("Invalid billing observation") from exc
-            if (not start<=left<right<=end or (right-left).days!=1 or (left,right) in periods or value["Unit"]!="USD"
-                    or not current.is_finite() or abs(current)>Decimal("1e18") or type(row.get("Estimated")) is not bool):
+            if (not start<=left<right<=end or (right-left).days!=1 or (left,right) in periods or unit!="USD"
+                    or current.copy_abs() > AMOUNT_LIMIT or not -18 <= current.as_tuple().exponent <= 18
+                    or type(row.get("Estimated")) is not bool):
                 raise ContractError("Ambiguous, duplicate or out-of-scope cost observation")
             periods.add((left,right))
-            amount+=current
+            amounts.append(current)
+        with localcontext() as exact:
+            # At most 366 daily amounts, with at most 19 integer and 18 fractional digits each.
+            exact.prec = 41
+            amount = sum(amounts, Decimal(0))
+        if amount.copy_abs() > AMOUNT_LIMIT:
+            raise ContractError("Billing observation amount exceeds its bound")
+        rendered = format(amount, "f")
         if len(periods)!=(end-start).days:
             return {**base,"available":False,"reason":"billing_interval_incomplete","estimated":None,
-                "observed_partial_amount":str(amount),"observed_partial_currency":"USD"}
+                "observed_partial_amount":rendered,"observed_partial_currency":"USD"}
         if amount == 0 and any(r["Estimated"] for r in totals):
             # A newly activated tag can return a synthetic estimated zero
             # before AWS has attributed any usage. Do not call the run free.
             return {**base,"available":False,"reason":"estimated_zero_not_verified",
-                "estimated":True,"provider_reported_amount":str(amount),
+                "estimated":True,"provider_reported_amount":rendered,
                 "provider_reported_currency":"USD","daily_intervals":len(periods)}
-        return {**base,"available":True,"reason":None,"amount":str(amount),"currency":"USD",
+        return {**base,"available":True,"reason":None,"amount":rendered,"currency":"USD",
             "estimated":any(r["Estimated"] for r in totals),"daily_intervals":len(periods),
             "unattributed_cost_is_not_zero":True,"coverage":f"Costs carrying this active {self.tag_key} only; excludes unallocated/shared/local-VM TCO"}

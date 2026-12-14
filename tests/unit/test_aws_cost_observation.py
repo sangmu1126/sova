@@ -76,6 +76,28 @@ def test_final_zero_is_preserved_as_a_scoped_final_billing_result():
     assert result['estimated'] is False and result['complete_tco'] is False
 
 
+def test_daily_amounts_keep_small_credit_remainders_through_cancellation():
+    _, observer = setup([
+        row(amount="999999999999999999.000000000000000001"),
+        row(start="2026-11-19", end="2026-11-20", amount="-999999999999999999"),
+    ])
+    result = observer.observe(start=date(2026, 11, 18), end=date(2026, 11, 20))
+    assert result["available"] and result["amount"] == "0.000000000000000001"
+
+
+@pytest.mark.parametrize("amount", [True, 0.25, "1e-19", "0e99", "1_000", "１２.３"])
+def test_provider_amount_must_be_a_bounded_ascii_decimal_string(amount):
+    _, observer = setup([row(amount=amount)])
+    with pytest.raises(ContractError):
+        observer.observe(start=date(2026, 11, 18), end=date(2026, 11, 19))
+
+
+def test_provider_scientific_notation_projects_as_a_fixed_decimal():
+    _, observer = setup([row(amount="3e-10")])
+    result = observer.observe(start=date(2026, 11, 18), end=date(2026, 11, 19))
+    assert result["amount"] == "0.0000000003"
+
+
 def test_only_the_direct_trial_tag_can_be_selected_on_a_known_cost_reader():
     from datetime import date
     from types import SimpleNamespace
