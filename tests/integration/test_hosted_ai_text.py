@@ -624,6 +624,14 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     actor = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
     url = f"/v1/tenants/{tenant}/applications/{APP}/environments/{ENV}/ai/{ROUTE}"
     results = []
+    rejection_reasons = {
+        "Model did not return complete assistant text": "model_response_incomplete",
+        "Bounded assistant text required": "model_response_empty",
+        "Text response does not match the approved model": "model_response_mismatch",
+        "Local model route unavailable or response unverified": "model_transport_unverified",
+        "AI application has too many unresolved dispatch reservations": "unresolved_dispatch_limit",
+        "AI application daily output reservation reached": "output_budget",
+    }
     with TestClient(create_app(ControlPlane(connect, settings=None, clock=lambda: now), lambda _: actor, ai_text=local)) as api:
         headers = {"authorization": "local-synthetic-classification"}
         registered = api.get(url, headers=headers)
@@ -636,9 +644,12 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
             response = api.post(url, headers=headers,
                                 json=binding | {"request_id": case, "text": prefix + text})
             ms = round((time.monotonic() - start) * 1000, 3)
-            result = response.json().get("response", "").strip() if response.status_code == 200 else ""
+            body = response.json()
+            result = body.get("response", "").strip() if response.status_code == 200 else ""
+            rejection = (None if response.status_code == 200
+                         else rejection_reasons.get(body.get("error"), "other_redacted_failure"))
             results.append({"case": case, "locale": locale, "expected_class": label,
-                            "http_status": response.status_code, "elapsed_ms": ms,
+                            "http_status": response.status_code, "elapsed_ms": ms, "rejection": rejection,
                             "correct": result == label, "valid_label": result in {"login", "billing", "other"}})
         denied = api.post(url, headers=headers, json=binding | {"request_id": "over-budget", "text": prefix + cases[0][1]})
 
@@ -670,11 +681,13 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         with os.fdopen(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             json.dump(report, file, indent=2)
             file.write("\n")
-    assert denied.status_code == 422 and "daily output reservation" in denied.text
-    assert [row[0] for row in stored] == [item["case"] for item in results]
-    assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget
     assert all(text not in repr(stored) for _, text, _ in cases)
     assert validations == [(item["case"], True, {}) for item in results if item["http_status"] == 200]
+    assert denied.status_code == 422
+    assert all_returned, [item["rejection"] for item in results if item["rejection"]]
+    assert "daily output reservation" in denied.text
+    assert [row[0] for row in stored] == [item["case"] for item in results]
+    assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget
     assert accepted, "The registered local model did not meet this synthetic ticket task's threshold"
 
 
