@@ -341,16 +341,21 @@ class PostgresOfflineCopyAdapter:
     def _check_apply_final_changes(self):
         return self._check_copy_content()
 
+    def _truncate_staged_tables(self, target):
+        tables = sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in self.tables)
+        target.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
+
     def _copy_content(self):
         with self.connect(self.source_db) as source, self.connect(self.target_db) as target:
+            source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             with target.transaction():
+                self._truncate_staged_tables(target)
                 for table, key in self.tables:
-                    target.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier(table)))
+                    relation = sql.Identifier("public", table)
                     with source.cursor().copy(sql.SQL(
                         "COPY (SELECT * FROM {} ORDER BY {}) TO STDOUT").format(
-                            sql.Identifier(table), sql.Identifier(key))) as out, \
-                            target.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(
-                                sql.Identifier(table))) as into:
+                            relation, sql.Identifier(key))) as out, \
+                            target.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(relation)) as into:
                         for chunk in out:
                             into.write(chunk)
                 self._copy_sequences(target)

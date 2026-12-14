@@ -5,7 +5,7 @@ from adapter_conformance import apply, readback, SEQUENCES
 from contextlib import contextmanager
 from postgres_world import PostgresWorld
 import pytest
-from psycopg import sql
+from psycopg import Cursor, errors, sql
 from uuid import uuid4
 
 from sova.domain.contracts import ContractError, EffectStatus
@@ -46,6 +46,54 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
     @pytest.fixture
     def world(self, business):
         return PostgresWorld(business)
+
+    def test_copy_keeps_registered_foreign_keys_and_rows(self, world):
+        for database in (world.names["src"], world.names["tgt"]):
+            with world.b["connect"](database) as conn:
+                conn.execute("ALTER TABLE work_items ADD FOREIGN KEY (order_id) REFERENCES orders(id)")
+        for action in SEQUENCES["offline-copy"][:4]:
+            apply(world.adapter(), action)
+        assert readback(world.adapter(), "verify_final_state") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT count(*) FROM work_items JOIN orders "
+                                "ON work_items.order_id = orders.id").fetchone() == (50,)
+            with pytest.raises(errors.ForeignKeyViolation):
+                conn.execute("INSERT INTO work_items VALUES (51, 99, 'pending')")
+
+    def test_copy_refuses_to_truncate_unregistered_foreign_key_dependents(self, world):
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("INSERT INTO orders VALUES (91, 'retained', 'retained', 7)")
+            conn.execute("CREATE TABLE retained (order_id bigint REFERENCES orders(id))")
+            conn.execute("INSERT INTO retained VALUES (91)")
+        with pytest.raises(errors.FeatureNotSupported):
+            apply(world.adapter(), "copy_content")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT order_id, amount FROM retained JOIN orders "
+                                "ON order_id = id").fetchall() == [(91, 7)]
+
+    def test_initial_copy_uses_one_snapshot_across_tables(self, world, monkeypatch):
+        source_connect = world.b["connect"]
+        original_copy = Cursor.copy
+        inserted = []
+
+        @contextmanager
+        def copy(cursor, statement, *args, **kwargs):
+            with original_copy(cursor, statement, *args, **kwargs) as stream:
+                yield stream
+            if (cursor.connection.info.dbname == world.names["src"] and not inserted):
+                with source_connect(world.names["src"]) as writer:
+                    writer.execute("INSERT INTO orders VALUES (51, 'late', 'late', 10)")
+                    writer.execute("INSERT INTO work_items VALUES (51, 51, 'pending')")
+                inserted.append(51)
+
+        monkeypatch.setattr(Cursor, "copy", copy)
+        apply(world.adapter(), "start_sync")
+        assert inserted == [51]
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT count(*) FROM orders").fetchone() == (50,)
+            assert conn.execute("SELECT count(*) FROM work_items").fetchone() == (50,)
+        with world.b["connect"](world.names["src"]) as conn:
+            assert conn.execute("SELECT count(*) FROM work_items").fetchone() == (51,)
 
     def test_activation_refuses_nologin_even_when_database_grants_exist(self, world):
         for action in SEQUENCES["offline-copy"]:

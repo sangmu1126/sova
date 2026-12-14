@@ -232,8 +232,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                                (self.name,))
         if subscription is None:
             with self.connect(self.target_db) as target:
-                for table, _ in self.tables:  # a staged target holds no business data
-                    target.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("public", table)))
+                self._truncate_staged_tables(target)
             with self._autocommit("target") as target:
                 # The slot exists already: a subscription to the same cluster may
                 # not create it, and the slot must predate the initial copy.

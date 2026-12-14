@@ -90,6 +90,18 @@ def table_rows(business, side, query):
         return conn.execute(query).fetchall()
 
 
+def test_logical_initial_sync_accepts_registered_foreign_keys(cdc_world, logical):
+    for database in (logical["names"]["src"], logical["names"]["tgt"]):
+        with logical["connect"](database) as conn:
+            conn.execute("ALTER TABLE work_items ADD FOREIGN KEY (order_id) REFERENCES orders(id)")
+    adapter = cdc_world.adapter()
+    for action in ("stage_target", "start_sync"):
+        apply(adapter, action)
+    assert readback(adapter, "start_sync") == EffectStatus.APPLIED
+    assert table_rows(logical, "tgt", "SELECT count(*) FROM work_items JOIN orders "
+                                    "ON work_items.order_id = orders.id") == [(50,)]
+
+
 def test_changes_flow_before_the_fence_and_nothing_is_left_after(cdc_world, logical):
     """Writes and deletes made while the source still serves reach the target
     before admission is paused; after the final changes no publication, slot
