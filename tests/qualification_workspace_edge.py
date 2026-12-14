@@ -76,7 +76,11 @@ def workspace_edge(handoff, scope, token, binary):
         root = Path(dirname)
         names = handoff.business["names"]
         endpoints = {}
+        cloud = handoff.business.get("workspace_aws_source")
         for side, database in (("source", names["src"]), ("target", names["tgt"])):
+            if cloud and side == "source":
+                endpoints[side] = (f"127.0.0.1:{cloud['app_port']}", cloud["app_ca"], cloud["app_name"])
+                continue
             tls = root / side
             tls.mkdir(mode=0o700)
             certificates(tls)
@@ -84,7 +88,7 @@ def workspace_edge(handoff, scope, token, binary):
                 order_backend(handoff, database, side, scope, token),
                 certificate=tls / "server/server.pem", key=tls / "server/server-key.pem",
             ))
-            endpoints[side] = (urlsplit(origin).netloc, tls / "ca.pem")
+            endpoints[side] = (urlsplit(origin).netloc, tls / "ca.pem", "localhost")
         tls = root / "edge"
         tls.mkdir(mode=0o700)
         certificates(tls)
@@ -112,9 +116,9 @@ frontend stable_entry
     bind 127.0.0.1:{port} ssl crt {bundle}
     use_backend %[str(active),map({route_map},unavailable)]
 backend source_app
-    server source {endpoints['source'][0]} ssl verify required ca-file {endpoints['source'][1]} verifyhost localhost sni str(localhost)
+    server source {endpoints['source'][0]} ssl verify required ca-file {endpoints['source'][1]} verifyhost {endpoints['source'][2]} sni str({endpoints['source'][2]})
 backend target_app
-    server target {endpoints['target'][0]} ssl verify required ca-file {endpoints['target'][1]} verifyhost localhost sni str(localhost)
+    server target {endpoints['target'][0]} ssl verify required ca-file {endpoints['target'][1]} verifyhost {endpoints['target'][2]} sni str({endpoints['target'][2]})
 backend unavailable
     http-request return status 503
 """.lstrip())

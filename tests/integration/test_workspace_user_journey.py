@@ -19,6 +19,7 @@ from qualification_fixture_clock import observed_database_time
 from qualification_orders import observe
 from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
+from qualification_workspace_aws import read_workspace_source
 from qualification_workspace_oidc import identity_provider
 from qualification_workspace_orders import fenced_order_probe
 from test_order_http_handoff import http_business as http_business  # noqa: F401
@@ -52,9 +53,13 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
         postgres_database, tmp_path, outcome, intake_roles, request):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
-    business = (independent_business(postgres_database[0]) if separate_databases
+    cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_AWS_CONFIG")
+    cloud = read_workspace_source(cloud_path) if cloud_path else None
+    if cloud:
+        assert separate_databases and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
+    business = (independent_business(postgres_database[0], aws_source=cloud) if separate_databases
                 else request.getfixturevalue("http_business"))
-    h = RuntimeJourney(postgres_database, business, tmp_path)
+    h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
     h.case_name = "workspace-user-journey-" + outcome
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     visible = artifacts / ("workspace-browser-" + outcome)
@@ -63,7 +68,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     browser_result = None
     browser_collected = False
     report = {"fixture_inventory_and_trust": True, "fixture_route": True,
-              "operational_qualification": False, "aws_vm_migration": False,
+              "operational_qualification": False,
               "independent_database_servers": separate_databases}
     try:
         imported = os.environ.get("SOVA_TEST_JOURNEY_IDENTITY_SETUP") == "realm-import"
@@ -107,6 +112,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 edge = getattr(h, "workspace_edge", None)
                 if edge:
                     report["stable_haproxy_edge"] = {"tls": True, "verified_restarts": []}
+                if cloud:
+                    probe = client.client.get(edge.origin + "/healthz")
+                    assert probe.status_code == 200 and probe.headers["x-sova-side"] == "source"
+                    assert probe.headers["x-sova-deployment"] == cloud["app_digest"]
+                    assert journal.scope["run_id"] == cloud["run"]
+                    report["run_owned_aws_app_verified"] = True
                 assert client.submit(OrderIntent("before", "ui-customer", "before", "10")) == 200
                 browser = subprocess.Popen([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],
                     str(Path(__file__).resolve().parents[1] / "qualification_workspace_browser.mjs")],

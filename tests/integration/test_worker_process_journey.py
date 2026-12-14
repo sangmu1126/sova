@@ -39,10 +39,12 @@ def execution(h):
 @contextmanager
 def orders(h, *, edge_binary=None):
     profile = Path(__file__).resolve().parents[2] / "examples/qualification/orders-http-postgres-v1.json"
-    journal = RequestJournal.create(h.directory / "client.sqlite", run_id="worker-" + uuid4().hex,
+    cloud = h.business.get("workspace_aws_source")
+    run_id = cloud["run"] if cloud else "worker-" + uuid4().hex
+    journal = RequestJournal.create(h.directory / "client.sqlite", run_id=run_id,
                                     tenant_id=h.tenant, profile_digest=hashlib.sha256(profile.read_bytes()).hexdigest())
     try:
-        token = uuid4().hex
+        token = cloud["app_token"] if cloud else uuid4().hex
         if edge_binary:
             from qualification_workspace_edge import workspace_edge
 

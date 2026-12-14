@@ -78,7 +78,7 @@ def observe_database_versions(business):
 
 
 class ServiceJourney:
-    def __init__(self, postgres_database, business, directory, *, observed_versions=None, forward_cdc=False):
+    def __init__(self, postgres_database, business, directory, *, observed_versions=None, forward_cdc=False, tenant=None):
         observed = observe_database_versions(business) if observed_versions is None else observed_versions
         if (not isinstance(observed, ObservedDatabaseVersions)
                 or (observed.source_database, observed.target_database) !=
@@ -87,7 +87,7 @@ class ServiceJourney:
         dsn, role = postgres_database
         self.connect = lambda: psycopg.connect(dsn, user=role)
         self.clock = lambda: datetime.now(UTC)
-        self.tenant = "tenant-" + uuid4().hex
+        self.tenant = tenant or "tenant-" + uuid4().hex
         self.forward_cdc = forward_cdc
         data = example_service_contract().document
         data["metadata"]["tenant_id"] = self.tenant

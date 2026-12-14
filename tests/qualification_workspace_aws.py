@@ -1,0 +1,68 @@
+"""Bind the browser qualification only to a server this run creates."""
+
+import json
+import os
+from pathlib import Path
+import re
+from secrets import token_urlsafe
+import sys
+from uuid import uuid4
+
+import psycopg
+
+from qualification_runtime import private_file
+
+from sova.adapters.kubernetes.https import private_text
+
+
+_SOURCE_FIELDS = {
+    "tenant", "run", "database", "role", "password", "app_token", "app_port", "app_name", "app_ca", "app_digest",
+}
+
+
+def read_workspace_source(path):
+    config = json.loads(private_text(path, limit=8192))
+    if (type(config) is not dict or set(config) != _SOURCE_FIELDS
+            or config["tenant"] != "personal" or config["database"] != "source_orders"
+            or config["role"] != "orders_user"
+            or not re.fullmatch(r"workspace-[a-f0-9]{32}", config["run"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", config["password"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", config["app_token"])
+            or type(config["app_port"]) is not int or not 1024 <= config["app_port"] <= 65535
+            or not re.fullmatch(r"[a-z0-9.-]{1,253}", config["app_name"])
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", config["app_digest"])):
+        raise ValueError("Exact run-owned AWS app source expected")
+    ca = Path(config["app_ca"])
+    if (not ca.is_absolute() or ca.resolve(strict=True) != ca or not ca.is_file()
+            or not ca.stat().st_uid == os.geteuid() or ca.stat().st_mode & 0o022):
+        raise ValueError("The AWS app CA must come from the run owner")
+    return config
+
+
+def start_workspace_aws_source(root, stack, *, artifacts, allow_temporary_role):
+    infrastructure = Path(__file__).resolve().parents[1] / "infra/personal-journey"
+    sys.path.insert(0, str(infrastructure))
+    try:
+        from aws_native_trial import aws_order_source
+        from gcp_rke2_canary import TENANT
+    finally:
+        sys.path.remove(str(infrastructure))
+
+    run, token = "workspace-" + uuid4().hex, token_urlsafe(40)
+    aws, receipt = stack.enter_context(aws_order_source(
+        artifacts, run=run, tenant=TENANT, token=token, allow_temporary_role=allow_temporary_role,
+    ))
+    if not receipt.get("aws_source_ready"):
+        raise RuntimeError("The run-owned cloud database did not prove readiness")
+    dsn = aws.cli_dsn("source", "postgres")
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == (True,)
+    ca = private_file(root / "cloud-source-ca.pem", aws.ca_pem.decode())
+    config = private_file(root / "cloud-source.json", json.dumps({
+        "tenant": TENANT, "run": run, "database": "source_orders", "role": aws.app,
+        "password": aws.roles[aws.app], "app_token": token,
+        "app_port": aws.ports["source", "app"], "app_name": aws.certs["source", "app"][0],
+        "app_ca": str(ca.resolve()), "app_digest": aws.source_digest,
+    }))
+    read_workspace_source(config)
+    return dsn, config, receipt
