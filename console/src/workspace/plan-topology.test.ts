@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { checkedPlanTopology, drawPlanTopology } from "./PlanTopology";
+import {
+  anchoredTopologyTime,
+  checkedPlanTopology,
+  drawPlanTopology,
+  nextTopologyFrame,
+} from "./PlanTopology";
 
 const at = Date.parse("2026-12-08T00:00:00Z");
 const date = (ms: number) => new Date(at + ms).toISOString();
@@ -78,4 +83,40 @@ it("rejects authority claims, plan mismatch and unregistered endpoints", () => {
       digest,
     ),
   ).toThrow();
+});
+
+it("expires a response from the server clock and monotonic request duration", () => {
+  const graph = checkedPlanTopology(plan, id, digest)!;
+  const receivedLate = anchoredTopologyTime(graph.observed_at, 700, 10_700);
+  expect(receivedLate).toBe(at + 10_000);
+  expect(drawPlanTopology(graph, receivedLate).nodes[1].health).toBe("unknown");
+  const receivedOnTime = anchoredTopologyTime(graph.observed_at, 700, 701);
+  expect(drawPlanTopology(graph, receivedOnTime).nodes[1].health).toBe(
+    "impacted",
+  );
+  expect(drawPlanTopology(graph, at - 1).nodes[1].health).toBe("unknown");
+  expect(() =>
+    checkedPlanTopology({ ...plan, valid_until: date(-1) }, id, digest),
+  ).toThrow();
+});
+
+it("keeps the original anchor for repeated observations and rejects older polls", () => {
+  const graph = checkedPlanTopology(plan, id, digest)!;
+  const newer = { ...graph, observed_at: date(1) };
+  const frame = nextTopologyFrame(null, newer, 400)!;
+  expect(nextTopologyFrame(frame, graph, 6_900)).toBeNull();
+  const repeated = nextTopologyFrame(frame, newer, 6_900)!;
+  expect(repeated.started).toBe(400);
+  const expired = anchoredTopologyTime(
+    newer.observed_at,
+    repeated.started,
+    10_400,
+  );
+  expect(drawPlanTopology(repeated.map, expired).nodes[1].health).toBe(
+    "unknown",
+  );
+  expect(
+    nextTopologyFrame(frame, { ...newer, observed_at: date(2) }, 12_000)
+      ?.started,
+  ).toBe(12_000);
 });

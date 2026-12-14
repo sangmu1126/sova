@@ -55,6 +55,7 @@ type FrozenGraph = {
     required: boolean;
   }[];
 };
+type TopologyFrame = { map: FrozenGraph; started: number };
 
 function boundedText(value: unknown, limit = 256) {
   return typeof value === "string" && value.length > 0 && value.length <= limit;
@@ -102,6 +103,8 @@ export function checkedPlanTopology(
     throw invalid();
   const ids = new Set<string>();
   const observed = Date.parse(value.observed_at);
+  if (value.state === "current" && Date.parse(value.valid_until) <= observed)
+    throw invalid();
   for (const node of value.nodes) {
     if (
       !node ||
@@ -144,7 +147,35 @@ export function checkedPlanTopology(
 }
 
 function currentGraph(graph: FrozenGraph, now: number) {
-  return graph.state === "current" && now < Date.parse(graph.valid_until);
+  return (
+    graph.state === "current" &&
+    Date.parse(graph.observed_at) <= now &&
+    now < Date.parse(graph.valid_until)
+  );
+}
+
+export function anchoredTopologyTime(
+  observedAt: string,
+  requestStarted: number,
+  monotonicNow: number,
+) {
+  // The server observed the graph during the request. Counting all time since
+  // the request began errs toward expiring it early when the network is slow.
+  return Date.parse(observedAt) + Math.max(0, monotonicNow - requestStarted);
+}
+
+export function nextTopologyFrame(
+  previous: TopologyFrame | null,
+  map: FrozenGraph,
+  started: number,
+): TopologyFrame | null {
+  if (previous) {
+    const latest = Date.parse(previous.map.observed_at);
+    const observed = Date.parse(map.observed_at);
+    if (observed < latest) return null;
+    if (observed === latest) return { map, started: previous.started };
+  }
+  return { map, started };
 }
 
 export function drawPlanTopology(graph: FrozenGraph, now: number): Topology {
@@ -208,13 +239,15 @@ export function PlanTopology({
   owner?: string;
   tick: number;
 }) {
-  const [map, setMap] = useState<FrozenGraph | null>(null);
+  const [frame, setFrame] = useState<TopologyFrame | null>(null);
   const [selected, setSelected] = useState("");
   const [message, setMessage] = useState("등록된 워크로드를 읽는 중입니다.");
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
+    let latest: TopologyFrame | null = null;
     async function read() {
+      const started = performance.now();
       try {
         const path =
           "/applications/" +
@@ -224,14 +257,16 @@ export function PlanTopology({
           "/workload-map";
         const graph = checkedPlanTopology(await api(path), plan, digest);
         if (active) {
-          setMap(graph);
+          const next = graph && nextTopologyFrame(latest, graph, started);
+          if (next) latest = next;
+          setFrame(next);
           setMessage(
-            graph ? "" : "계획이 참조한 워크로드 조사를 확인할 수 없습니다.",
+            next ? "" : "계획이 참조한 워크로드 조사를 확인할 수 없습니다.",
           );
         }
       } catch {
         if (active) {
-          setMap(null);
+          setFrame(null);
           setMessage("현재 워크로드 지도를 확인할 수 없습니다.");
         }
       } finally {
@@ -244,7 +279,15 @@ export function PlanTopology({
       window.clearTimeout(timer);
     };
   }, [application, plan, digest]);
-  const current = map ? currentGraph(map, tick) : false;
+  const map = frame?.map;
+  const now = frame
+    ? anchoredTopologyTime(
+        frame.map.observed_at,
+        frame.started,
+        performance.now(),
+      )
+    : tick;
+  const current = map ? currentGraph(map, now) : false;
   const resource = map?.nodes.find((node) => node.id === selected);
   return (
     <section
@@ -265,7 +308,7 @@ export function PlanTopology({
             선은 등록된 의존성입니다.
           </p>
           <WorkloadMap
-            topology={drawPlanTopology(map, tick)}
+            topology={drawPlanTopology(map, now)}
             selected={resource ? [resource.id] : []}
             onSelect={setSelected}
             connected={current}
@@ -295,7 +338,7 @@ export function PlanTopology({
                 <dd>
                   {current &&
                   resource.health &&
-                  tick < Date.parse(resource.health.valid_until)
+                  now < Date.parse(resource.health.valid_until)
                     ? new Date(resource.health.observed_at).toLocaleTimeString(
                         "ko-KR",
                       )
