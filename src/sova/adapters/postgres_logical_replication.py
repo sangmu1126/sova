@@ -123,9 +123,13 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def _slot(self):
         with self.connect(self.source_db) as conn:
             row = conn.execute(
-                "SELECT active, confirmed_flush_lsn::text, plugin FROM pg_replication_slots "
-                "WHERE slot_name=%s AND database=%s", (self.name, self.source_db)).fetchone()
-        return None if row is None else {"active": row[0], "confirmed_flush_lsn": row[1], "plugin": row[2]}
+                "SELECT active, slot_type, plugin, database, temporary FROM pg_catalog.pg_replication_slots "
+                "WHERE slot_name=%s", (self.name,)).fetchone()
+        if row is None:
+            return None
+        if row[1:] != ("logical", "pgoutput", self.source_db, False):
+            raise ContractError("Existing logical replication slot differs from the registered PostgreSQL source")
+        return {"active": row[0]}
 
     def _subscription(self):
         with self.connect(self.target_db) as conn:
@@ -142,6 +146,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 ).fetchone()
                 if matches != (True,):
                     raise ContractError("Existing subscription differs from the registered PostgreSQL source")
+            if (list(row[3]) != [self.name]
+                    or (row[2] != self.name and (row[2] is not None or row[1]))):
+                raise ContractError("Existing subscription does not name the registered publication and slot")
             states = dict(conn.execute(
                 "SELECT c.relname, r.srsubstate FROM pg_subscription_rel r "
                 "JOIN pg_class c ON c.oid = r.srrelid WHERE r.srsubid=%s", (row[0],)).fetchall())
@@ -207,11 +214,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         if self._wal_level() != "logical" or self._without_identity():
             return  # nothing is created; the readback reports why
         self._verify_source_reader()
-        if self.verify_subscription_source:
-            self._subscription()  # Refuse a mismatched subscriber before creating anything on the publisher.
+        subscription = self._subscription()
+        if subscription is not None and not subscription["enabled"]:
+            return  # leave the disabled subscriber for repair
         slot = self._slot()
-        if slot is not None and slot["plugin"] != "pgoutput":
-            raise ContractError("The logical replication slot is not registered with pgoutput")
         tables = sql.SQL(", ").join(sql.Identifier("public", t) for t, _ in self.tables)
         with self._autocommit("source") as source:
             if self._read_publication(source) is None:
@@ -223,7 +229,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                     sql.Literal(int(self.sync_wait_seconds * 1000))))
                 source.execute("SELECT pg_create_logical_replication_slot(%s, 'pgoutput')",
                                (self.name,))
-        if self._subscription() is None:
+        if subscription is None:
             with self.connect(self.target_db) as target:
                 for table, _ in self.tables:  # a staged target holds no business data
                     target.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("public", table)))
@@ -248,7 +254,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         publication, slot, subscription = self._publication(), self._slot(), self._subscription()
         tables = sorted(t for t, _ in self.tables)
         holds = (wal_level == "logical" and not missing and publication == tables
-                 and slot is not None and slot["plugin"] == "pgoutput" and subscription is not None
+                 and slot is not None and subscription is not None
                  and subscription["enabled"] and subscription["slot"] == self.name
                  and subscription["publications"] == [self.name]
                  and all(s == _READY for s in subscription["tables"].values()))
@@ -272,7 +278,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def _apply_final_changes(self):
         self._verify_source_reader()
         self._publication()
-        if self._subscription() is not None:
+        subscription = self._subscription()
+        if subscription is not None:
+            if not subscription["enabled"]:
+                return  # readback remains UNKNOWN while replication is paused
             # Each poll sees a current slot position without repeated TLS setup.
             with self._autocommit("source") as conn:
                 position = conn.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
@@ -288,9 +297,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def release_replication(self):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
         self._publication()
-        slot = self._slot()
-        if slot is not None and slot["plugin"] != "pgoutput":
-            raise ContractError("Cannot release a different logical replication slot")
+        self._slot()
         if self._subscription() is not None:
             with self._autocommit("target") as target:
                 name = sql.Identifier(self.name)
@@ -302,10 +309,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 target.execute(sql.SQL("DROP SUBSCRIPTION {}").format(name))
         deadline = time.monotonic() + self.session_wait_seconds
         while (slot := self._slot()) is not None:
-            if slot["plugin"] != "pgoutput":
-                raise ContractError("Cannot release a different logical replication slot")
             if time.monotonic() >= deadline:
-                break  # still attached or changed; the readback reports the slot
+                return  # retain the publication while its sender still holds the slot
             if not slot["active"]:
                 with self.connect(self.source_db) as source:
                     source.execute(

@@ -79,6 +79,39 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
         finally:
             with world["connect"](source) as conn:
                 conn.execute(sql.SQL("REVOKE INSERT ON orders FROM {}").format(replication_role))
+        with psycopg.connect(world["admin_dsns"][source], dbname="postgres", autocommit=True) as collision:
+            collision.execute("SELECT pg_create_logical_replication_slot(%s,'pgoutput',true)", (adapter.name,))
+            try:
+                with pytest.raises(ContractError, match="slot differs from the registered PostgreSQL source"):
+                    apply(adapter, "start_sync")
+                with pytest.raises(ContractError, match="slot differs from the registered PostgreSQL source"):
+                    adapter.release_replication()
+                assert collision.execute(
+                    "SELECT database,temporary FROM pg_replication_slots WHERE slot_name=%s", (adapter.name,),
+                ).fetchone() == ("postgres", True)
+                with world["connect"](source) as conn:
+                    assert conn.execute("SELECT 1 FROM pg_publication WHERE pubname=%s", (adapter.name,)).fetchone() is None
+            finally:
+                collision.execute("SELECT pg_drop_replication_slot(%s)", (adapter.name,))
+        subscription = sql.Identifier(adapter.name)
+        with world["connect"](target) as conn:
+            conn.execute(sql.SQL(
+                "CREATE SUBSCRIPTION {} CONNECTION {} PUBLICATION different_publication "
+                "WITH (connect=false, slot_name='different_slot')"
+            ).format(subscription, sql.Literal(adapter.source_conninfo)))
+        try:
+            with pytest.raises(ContractError, match="subscription does not name the registered publication and slot"):
+                apply(adapter, "start_sync")
+            with pytest.raises(ContractError, match="subscription does not name the registered publication and slot"):
+                adapter.release_replication()
+            with world["connect"](target) as conn:
+                assert conn.execute(
+                    "SELECT subslotname FROM pg_subscription WHERE subname=%s", (adapter.name,),
+                ).fetchone() == ("different_slot",)
+        finally:
+            with world["connect"](target) as conn:
+                conn.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name=NONE)").format(subscription))
+                conn.execute(sql.SQL("DROP SUBSCRIPTION {}").format(subscription))
         for definition in (
             "FOR TABLE orders, work_items, idempotency_results, other_scope.other_orders",
             "FOR TABLE orders, work_items, idempotency_results WITH (publish = 'insert')",
@@ -124,7 +157,6 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             assert conninfo_to_dict(stored) == conninfo_to_dict(adapter.source_conninfo)
             assert "password" not in conninfo_to_dict(stored)
         different = make_conninfo(stored, application_name="another-registered-consumer")
-        subscription = sql.Identifier(adapter.name)
         with world["connect"](target) as conn:
             conn.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(subscription))
             conn.execute(sql.SQL("ALTER SUBSCRIPTION {} CONNECTION {}").format(subscription, sql.Literal(different)))
@@ -173,5 +205,7 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "public_only_reader_connection_denied_before_setup": True,
             "write_capable_replication_reader_denied": True,
             "reader_reconnected_after_fence": True,
+            "different_slot_left_untouched": True,
+            "different_subscription_resources_left_untouched": True,
             "operational_qualification": False,
         }))
