@@ -26,8 +26,9 @@ from sova_security.domain.assessment import ScannerProfile, Severity
 class LiveScannedOrderDeployment(LiveScannedDeployment):
     health_path = "healthz"
 
-    def __init__(self, *, tenant, **kwargs):
+    def __init__(self, *, tenant, real_harbor=False, **kwargs):
         self.tenant = tenant
+        self.real_harbor = real_harbor
         super().__init__(tenant=tenant, **kwargs)
 
     def _require_clean_images(self):
@@ -47,7 +48,13 @@ class LiveScannedOrderDeployment(LiveScannedDeployment):
             for entry in document["Results"]:
                 for finding in entry.get("Vulnerabilities", ()):
                     counts[finding["Severity"]] += 1
+            observed = datetime.fromisoformat(document["CreatedAt"])
+            database_deadline = datetime.fromisoformat(json.loads((self.scan_root / "db-metadata.json").read_bytes())["NextUpdate"])
+            valid_until = min(database_deadline, observed + timedelta(minutes=15))
+            if valid_until <= self.clock():
+                raise ContractError("The order scan registration is stale")
             reviews[side] = {"manifest_digest": "sha256:" + manifest, "counts": counts,
+                             "valid_until": valid_until.isoformat(),
                              "report_sha256": self.pins[side], "result": "fail" if any(counts.values()) else "pass"}
             self.reports[side] = report
         if len(versions) != 1 or reviews["current"]["counts"]["HIGH"] < 1 or reviews["candidate"]["result"] != "pass":
@@ -84,6 +91,26 @@ class LiveScannedOrderDeployment(LiveScannedDeployment):
         self.egress_digest = sha256(b"local kind workload and offline scanner qualification").hexdigest()
         self.runner_digest = self.verifier_digest = self.pins["scanner"]
         self.proof_digests = {phase: self.pins[side] for phase, side in (("before", "current"), ("after", "candidate"))}
+        if not self.real_harbor:
+            return
+        folder = self.assets / "order-harbor"
+        binding = json.loads((self.assets / "order-harbor-binding.json").read_bytes())
+        files = {name: folder / name for name in ("result.json", "Dockerfile", "test.sh", "task.toml", "selection.json")}
+        if any(_sha(path) != binding["files_sha256"][name] for name, path in files.items()):
+            raise ContractError("The local order Harbor output differs from the registered evidence")
+        if files["Dockerfile"].read_bytes() != self.patch_bytes:
+            raise ContractError("The runtime image recipe differs from the verified Harbor export")
+        selection = json.loads(files["selection.json"].read_bytes())
+        if (selection.get("decision") != "upgrade" or selection.get("candidate_sha256") != _sha(files["Dockerfile"])
+                or selection.get("authorizes_execution") is not False):
+            raise ContractError("The package selection does not bind the candidate source")
+        self.tests_digest = _sha(files["test.sh"])
+        self.egress_digest = _sha(files["task.toml"])
+        self.runner_digest, self.verifier_digest = (binding[name] for name in ("runner_digest", "verifier_digest"))
+        self.trial_bytes = files["result.json"].read_bytes()
+        self.trial_digest = _sha(files["result.json"])
+        self.task_checksum = binding["task_checksum"]
+        self.registered_at = datetime.fromisoformat(binding["registered_at"])
 
     def scanner_input(self, inventory, side, report, earliest):
         raw = report.read_bytes()

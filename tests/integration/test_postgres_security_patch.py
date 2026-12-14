@@ -580,6 +580,7 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         pytest.skip("Explicit offline scanner and run-owned kind qualification required")
     assert os.environ.get("SOVA_TEST_CONTROL_POOL_PINNED") == "1"
     orders = os.environ.get("SOVA_TEST_SCANNER_ORDERS") == "1"
+    real_harbor = os.environ.get("SOVA_TEST_SCANNER_ORDER_HARBOR") == "1"
     if orders:
         from qualification_kind_orders import LiveScannedOrderDeployment as ScannedDeployment
     else:
@@ -596,6 +597,7 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         assets=location, state_dir=location / "kind", scanner=os.environ["SOVA_TEST_LOCAL_TRIVY"],
         tenant=repository.tenant_id, application=base_plan.application_id,
         clock=lambda: datetime.now(UTC) - timedelta(seconds=1),
+        **({"real_harbor": real_harbor} if orders else {}),
     )
     path = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "scanner-backed-kind-remediation.json"
     if deployment.scans["current"]["counts"]["UNKNOWN"]:
@@ -621,7 +623,7 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         }, indent=2) + "\n")
         return
     state, run, _, journal, _, lease, _ = prepare_patch(
-        (lifecycle, *postgres_bundle[1:]), deployed=deployment, scan_source=deployment,
+        (lifecycle, *postgres_bundle[1:]), deployed=deployment, scan_source=deployment, harbor=real_harbor,
     )
     with pytest.raises(RecordNotFound, match="Approval not found"):
         run("denied-approval")
@@ -671,12 +673,15 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         "post_rollout_findings": len(state["actual_scan"].findings),
         "effective_approval_required": True, "vulnerable_rollback_refused": True,
         "actual_http_bytes_verified": True,
-        "ancillary_rehearsal_inputs": "controlled fixture",
+        "ancillary_rehearsal_inputs": "run-owned Harbor and controlled fixture" if real_harbor else "controlled fixture",
         "production_qualification_issued": False,
     }
     if orders:
         result["business_receipts_verified"] = True
         result["database_integrity"] = {"orders": 2, "work_items": 2, "receipts": 2}
+        if real_harbor:
+            result["harbor_trial_sha256"] = deployment.trial_digest
+            result["harbor_registered_candidate_applied"] = True
     path.write_text(json.dumps(result, indent=2) + "\n")
 
 

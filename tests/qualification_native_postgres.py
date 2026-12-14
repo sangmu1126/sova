@@ -266,6 +266,7 @@ def main(argv=None):
     parser.add_argument("--scanner-runtime", type=Path)
     parser.add_argument("--scanner-tool", type=Path)
     parser.add_argument("--scanner-order-workload", action="store_true")
+    parser.add_argument("--scanner-order-harbor", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
     parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
@@ -275,6 +276,9 @@ def main(argv=None):
         parser.error("Model quality assessment is supported only in the ai-model suite")
     if args.scanner_order_workload and args.suite != "scanned-runtime":
         parser.error("The scanned order workload requires the owned local scanned-runtime suite")
+    if args.scanner_order_harbor and (not args.scanner_order_workload or not args.scanner_runtime
+                                    or not (args.scanner_runtime / "order-harbor-binding.json").is_file()):
+        parser.error("Order Harbor qualification requires the independently enrolled order artifact")
     if args.prewarm_intake_writers and args.suite != "intake":
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -438,6 +442,8 @@ def main(argv=None):
                      "SOVA_TEST_LOCAL_TRIVY": str(args.scanner_tool.resolve())}
         if args.scanner_order_workload:
             suite_env["SOVA_TEST_SCANNER_ORDERS"] = "1"
+        if args.scanner_order_harbor:
+            suite_env["SOVA_TEST_SCANNER_ORDER_HARBOR"] = "1"
     elif args.suite == "authority":
         tests, selector = ("tests/integration/test_s3_authority_witness.py",), None
         suite_env, storage_ca = owned_object_storage(parser)
@@ -616,6 +622,9 @@ def main(argv=None):
             sources.extend((repo / "tests/qualification_kind_orders.py",
                             repo / "examples/order-canary/Dockerfile",
                             repo / "examples/order-canary/Postgres.Dockerfile"))
+        if args.scanner_order_harbor:
+            sources.extend((repo / "tests/qualification_order_harbor_agent.py",
+                            repo / "tests/qualification_stage_order_harbor.py"))
     sources.extend(sorted(path for path in (repo / "src/sova").rglob("*") if path.suffix in {".py", ".sql"}))
     if identity_owner:
         sources.extend([repo / "tests" / path for path in (
@@ -985,6 +994,9 @@ def main(argv=None):
                 report["passed"] = report["passed"] and valid and recorded.get("actual_http_bytes_verified") is True
                 if args.scanner_order_workload:
                     report["passed"] = report["passed"] and recorded.get("business_receipts_verified") is True
+                if args.scanner_order_harbor:
+                    report["harbor_registered_candidate_applied"] = recorded.get("harbor_registered_candidate_applied") is True
+                    report["passed"] = report["passed"] and report["harbor_registered_candidate_applied"]
                 report["scanner_runtime_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         result = output / "durable-order-independent-arrivals.json"
         if args.suite == "intake" and result.is_file():
