@@ -46,6 +46,7 @@ const billingReasons: Record<string, string> = {
   billing_data_unavailable: "비용 데이터 미수신",
   billing_interval_incomplete: "청구 기간 확인 필요",
   estimated_zero_not_verified: "귀속되지 않은 잠정 0원",
+  zero_without_tag_attribution: "청구 기간의 실행 태그 미확인",
   billing_query_unavailable: "AWS 청구 조회 미확인",
   no_visible_export_dataset:
     "이 프로젝트에 조회 가능한 BigQuery 데이터세트 없음",

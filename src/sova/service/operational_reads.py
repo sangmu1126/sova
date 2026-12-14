@@ -308,6 +308,7 @@ class OperationalReadModels:
                         "billing_data_unavailable",
                         "billing_interval_incomplete",
                         "estimated_zero_not_verified",
+                        "zero_without_tag_attribution",
                     ):
                         raise ContractError("Known bounded cost reason required")
                     amount = raw["amount"]

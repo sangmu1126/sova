@@ -1,7 +1,7 @@
 """Bounded Cost Explorer observations for an operator-registered RunId.
 
-A missing/inactive allocation tag or empty billing response is UNKNOWN, not
-zero. This is an attributed historical observation, never a complete TCO
+A missing/inactive allocation tag, an empty response, or a zero with no
+attribution evidence stays UNKNOWN. This is a historical observation, never a complete TCO
 estimate, spending cap, savings recommendation or migration authorization.
 """
 
@@ -26,6 +26,17 @@ class AWSRunCostObservation:
         if tag_key not in ("RunId", "sova-qualification"):
             raise ContractError("Expected an approved allocation tag")
         self.tag_key=tag_key
+
+    def _has_historical_run_tag(self, interval, account_filter):
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            response = self.client.get_tags(TimePeriod=interval, Filter=account_filter, TagKey=self.tag_key,
+                                            SearchString=self.run_id, MaxResults=100)
+        except (BotoCoreError, ClientError):
+            return False
+        tags = response.get("Tags") if type(response) is dict else None
+        return type(tags) is list and len(tags) <= 100 and self.run_id in tags
 
     def observe(self, *, start, end):
         if type(start) is not date or type(end) is not date or not start<end or (end-start).days>366:
@@ -56,9 +67,11 @@ class AWSRunCostObservation:
         totals=[]
         token=None
         seen=set()
+        interval = {"Start": start.isoformat(), "End": end.isoformat()}
+        account_filter = {"Dimensions": {"Key": "LINKED_ACCOUNT", "Values": [self.account_id]}}
         for _ in range(4):
-            args={"TimePeriod":{"Start":start.isoformat(),"End":end.isoformat()},"Granularity":"DAILY",
-                "Metrics":["UnblendedCost"],"Filter":{"And":[{"Dimensions":{"Key":"LINKED_ACCOUNT","Values":[self.account_id]}},
+            args={"TimePeriod":interval,"Granularity":"DAILY",
+                "Metrics":["UnblendedCost"],"Filter":{"And":[account_filter,
                     {"Tags":{"Key":self.tag_key,"Values":[self.run_id],"MatchOptions":["EQUALS"]}}]}}
             if token:
                 args["NextPageToken"]=token
@@ -103,12 +116,17 @@ class AWSRunCostObservation:
         if len(periods)!=(end-start).days:
             return {**base,"available":False,"reason":"billing_interval_incomplete","estimated":None,
                 "observed_partial_amount":rendered,"observed_partial_currency":"USD"}
-        if amount == 0 and any(r["Estimated"] for r in totals):
+        estimated = any(r["Estimated"] for r in totals)
+        if amount == 0 and estimated:
             # A newly activated tag can return a synthetic estimated zero
             # before AWS has attributed any usage. Do not call the run free.
             return {**base,"available":False,"reason":"estimated_zero_not_verified",
                 "estimated":True,"provider_reported_amount":rendered,
                 "provider_reported_currency":"USD","daily_intervals":len(periods)}
+        if not any(amounts) and not self._has_historical_run_tag(interval, account_filter):
+            return {**base, "available": False, "reason": "zero_without_tag_attribution", "estimated": False,
+                    "provider_reported_amount": rendered, "provider_reported_currency": "USD",
+                    "daily_intervals": len(periods)}
         return {**base,"available":True,"reason":None,"amount":rendered,"currency":"USD",
-            "estimated":any(r["Estimated"] for r in totals),"daily_intervals":len(periods),
+            "estimated":estimated,"daily_intervals":len(periods),
             "unattributed_cost_is_not_zero":True,"coverage":f"Costs carrying this active {self.tag_key} only; excludes unallocated/shared/local-VM TCO"}

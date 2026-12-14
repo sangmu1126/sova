@@ -70,10 +70,33 @@ def test_estimated_zero_is_unknown_until_attribution_is_verified():
 
 
 def test_final_zero_is_preserved_as_a_scoped_final_billing_result():
-    _,observer=setup([row(amount='0',Estimated=False)])
+    client,observer=setup([row(amount='0',Estimated=False)])
+    client.get_tags.return_value = {"Tags": ["registered-run"]}
     result=observer.observe(start=date(2026,11,18),end=date(2026,11,19))
     assert result['amount']=='0' and result['available'] is True
     assert result['estimated'] is False and result['complete_tco'] is False
+    client.get_tags.assert_called_once_with(
+        TimePeriod={"Start": "2026-11-18", "End": "2026-11-19"}, TagKey="RunId", SearchString="registered-run",
+        Filter={"Dimensions": {"Key": "LINKED_ACCOUNT", "Values": ["123456789012"]}}, MaxResults=100)
+
+
+@pytest.mark.parametrize('response', [None, {"Tags": []}, {"Tags": ["registered-run-other"]}, {"Tags": "registered-run"}])
+def test_final_zero_without_historical_run_tag_evidence_remains_unknown(response):
+    client, observer = setup([row(amount="0", Estimated=False)])
+    client.get_tags.return_value = response
+    result = observer.observe(start=date(2026, 11, 18), end=date(2026, 11, 19))
+    assert result["available"] is False and result["amount"] is None and result["currency"] is None
+    assert result["estimated"] is False and result["reason"] == "zero_without_tag_attribution"
+
+
+def test_final_credit_cancellation_shows_zero_without_an_additional_tag_query():
+    client, observer = setup([
+        row(amount="0.20", Estimated=False),
+        row(start="2026-11-19", end="2026-11-20", amount="-0.20", Estimated=False),
+    ])
+    result = observer.observe(start=date(2026, 11, 18), end=date(2026, 11, 20))
+    assert result["available"] is True and result["amount"] == "0.00"
+    client.get_tags.assert_not_called()
 
 
 def test_daily_amounts_keep_small_credit_remainders_through_cancellation():

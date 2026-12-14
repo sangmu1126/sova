@@ -656,6 +656,7 @@ def test_authentication_role_app_guard_before_reader():
     "available,amount,currency,estimated,reason",
     [
         (False, None, None, True, "estimated_zero_not_verified"),
+        (False, None, None, False, "zero_without_tag_attribution"),
         (True, "0.27", "USD", True, None),
         (True, "0", "USD", False, None),
     ],

@@ -126,7 +126,7 @@ def _billing(raw, scope, run_id):
     sources = {"aws": "aws_cost_explorer", "gcp": "gcp_bigquery_export"}
     reasons = {
         "aws": {"allocation_tag_not_active", "billing_data_unavailable", "billing_interval_incomplete",
-                "estimated_zero_not_verified", "billing_query_unavailable"},
+                "estimated_zero_not_verified", "zero_without_tag_attribution", "billing_query_unavailable"},
         "gcp": {"no_visible_export_dataset", "export_binding_required", "export_visibility_unavailable",
                 "export_no_matching_rows", "export_currency_or_scope_unverified", "estimated_zero_not_verified",
                 "billing_interval_incomplete"},
