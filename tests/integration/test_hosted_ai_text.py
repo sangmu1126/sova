@@ -788,11 +788,13 @@ def test_output_reservation_cap_spans_environments_and_charges_legacy_rows_conse
         assert list(pool.map(attempt, range(3))).count(True) == 2
 
 
+@pytest.mark.parametrize("deadline", ["transport", "policy"])
 def test_model_deadline_covers_response_body_and_keeps_one_reservation(
-        postgres_database, tmp_path, now, completion_endpoint, monkeypatch):
+        postgres_database, tmp_path, now, completion_endpoint, monkeypatch, deadline):
     from sova.adapters import ai_text_routes
 
-    monkeypatch.setattr(ai_text_routes, "_LOCAL_RESPONSE_SECONDS", 1.0)
+    if deadline == "transport":
+        monkeypatch.setattr(ai_text_routes, "_LOCAL_RESPONSE_SECONDS", 1.0)
     origin, cert, calls, status = completion_endpoint
     status[0] = "stalled-body"
     dsn, role = postgres_database
@@ -809,6 +811,8 @@ def test_model_deadline_covers_response_body_and_keeps_one_reservation(
     document = route_document({"origin": origin, "model": "pinned-summary", "ca_file": str(cert),
         "ca_sha256": hashlib.sha256(cert.read_bytes()).hexdigest(), "token_file": str(token), "max_tokens": 32},
         now, deployment_sha256="b" * 64, evidence_sha256="a" * 64, tenant=scope.tenant_id)
+    if deadline == "policy":
+        document["routes"][0]["policy"]["valid_until"] = (now + timedelta(seconds=1)).isoformat()
     path.write_text(json.dumps(document))
     path.chmod(0o600)
     actor = Principal("caller", scope.tenant_id, frozenset({Role.AI_INVOKER}))

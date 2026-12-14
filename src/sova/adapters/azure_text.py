@@ -8,7 +8,7 @@ import re
 from time import monotonic
 from urllib.parse import urlsplit
 
-from sova.adapters.ai_text_routes import _bounded_post, _openai_text, _registered_tls, _require_current, _tokens
+from sova.adapters.ai_text_routes import _bounded_post, _openai_text, _registered_tls, _require_current, _response_budget, _tokens
 from sova.adapters.azure_arm_inventory import (
     ARM_SCOPE, OPENAI_SCOPE, AzureArmBinding, AzureArmInventory, AzureFileCredential, AzureResourceKind,
 )
@@ -44,7 +44,7 @@ class AzureOpenAITextRoute:
                     for value in (self.arm_token_file, self.inference_token_file, self.ca_file))):
             raise ContractError("A registered Azure geography and separate credentials are required")
 
-    def invoke(self, endpoint, payload, *, clock, inventory_transport=None, inference_transport=None):
+    def invoke(self, endpoint, payload, *, clock, inventory_transport=None, inference_transport=None, policy_valid_until=None):
         import httpx
 
         started = monotonic()
@@ -78,7 +78,7 @@ class AzureOpenAITextRoute:
             current = _require_current(endpoint, clock)
             token_lifetime = credential.expires_on - current.timestamp()
             budget = min(15 - (monotonic() - started), token_lifetime,
-                         (endpoint.valid_until - current).total_seconds())
+                         _response_budget(current, endpoint.valid_until, policy_valid_until))
             if not 0 < token_lifetime <= 5400 or budget <= 0:
                 raise ContractError("Current short-lived Azure inference credential required")
             parts = urlsplit(origin)

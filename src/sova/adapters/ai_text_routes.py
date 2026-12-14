@@ -56,6 +56,14 @@ def _require_current(endpoint, clock):
     return current
 
 
+def _response_budget(current, expires_at, policy_valid_until=None):
+    expires_at = min(expires_at, policy_valid_until) if policy_valid_until is not None else expires_at
+    seconds = (expires_at - current).total_seconds()
+    if seconds <= 0:
+        raise ContractError("No authorized model response window remains")
+    return min(_LOCAL_RESPONSE_SECONDS, seconds)
+
+
 def _registered_tls(ca_file, ca_sha256):
     ca = private_text(ca_file)
     if hashlib.sha256(ca.encode()).hexdigest() != ca_sha256:
@@ -177,7 +185,7 @@ class VLLMTextRoute:
             raise ContractError("Registered local model HTTPS authority and model required")
         object.__setattr__(self, "network_address", checked_private_address(parts.hostname, self.network_address))
 
-    def invoke(self, endpoint, payload, *, clock):
+    def invoke(self, endpoint, payload, *, clock, policy_valid_until=None):
         import httpx
 
         if endpoint.provider != self.provider:
@@ -188,7 +196,7 @@ class VLLMTextRoute:
             if not re.fullmatch(r"[!-~]{32,4096}", token):
                 raise ContractError("Scoped local model credential required")
             current = _require_current(endpoint, clock)
-            budget = min(_LOCAL_RESPONSE_SECONDS, (endpoint.valid_until - current).total_seconds())
+            budget = _response_budget(current, endpoint.valid_until, policy_valid_until)
             parts = urlsplit(self.origin)
             connect = address_origin(parts, self.network_address)
             output = asyncio.run(_bounded_post(connect + "/v1/chat/completions", {
@@ -228,7 +236,7 @@ class VertexGeminiTextRoute:
                 or any(not Path(path).is_absolute() for path in (self.ca_file, self.token_file))):
             raise ContractError("Jurisdictional first-party Gemini text endpoint required")
 
-    def invoke(self, endpoint, payload, *, clock, transport=None):
+    def invoke(self, endpoint, payload, *, clock, transport=None, policy_valid_until=None):
         import httpx
 
         processing = next(rule.locations for rule in endpoint.rules if rule.phase is DataPhase.PROCESSING)
@@ -246,7 +254,7 @@ class VertexGeminiTextRoute:
             current = _require_current(endpoint, clock)
             if not timedelta(0) < expires - current <= timedelta(hours=1):
                 raise ContractError("Current short-lived Gemini credential required")
-            budget = min(_LOCAL_RESPONSE_SECONDS, (min(expires, endpoint.valid_until) - current).total_seconds())
+            budget = _response_budget(current, min(expires, endpoint.valid_until), policy_valid_until)
             target = (f"https://{_VERTEX_HOSTS[self.jurisdiction]}/v1/projects/{self.project_id}"
                       f"/locations/{self.jurisdiction}/publishers/google/models/{self.model}:generateContent")
             response = asyncio.run(_bounded_post(target, {

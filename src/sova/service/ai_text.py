@@ -189,12 +189,16 @@ class HostedTextAI:
             if isinstance(binding.transport, BedrockTextRoute):
                 return binding.transport.invoke(endpoint, payload, client_factory=self.client_factory,
                                                 clock=authorize_dispatch)
+            policy_valid_until = binding.policy.valid_until
             if isinstance(binding.transport, VertexGeminiTextRoute):
-                return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch, transport=self.gemini_transport)
+                return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch, transport=self.gemini_transport,
+                                                policy_valid_until=policy_valid_until)
             if isinstance(binding.transport, AzureOpenAITextRoute):
                 return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch,
-                    inventory_transport=self.azure_inventory_transport, inference_transport=self.azure_inference_transport)
-            return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch)
+                    inventory_transport=self.azure_inventory_transport, inference_transport=self.azure_inference_transport,
+                    policy_valid_until=policy_valid_until)
+            return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch,
+                                            policy_valid_until=policy_valid_until)
 
         gateway = AIGateway(
             policy_provider=lambda *_: binding.policy, endpoint_provider=lambda *_: binding.endpoint,
