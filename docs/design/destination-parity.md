@@ -104,9 +104,11 @@ ARM 응답의 키 방식이 `AzureKeyVault`일 때 주 저장소 키의 유효 �
 
 Storage Account 등록에 `"inspect_blob_service": true`를 지정하면 계정·리전을 확인한 뒤 같은 계정의 `blobServices/default`를 읽는다. 읽기 역할의 범위는 등록 계정과 이 하위 리소스로 제한한다. 하위 조회 직전과 결과를 반환하기 전에 등록 지문과 토큰 유효기간을 다시 확인한다. [Blob Services 조회 API](https://learn.microsoft.com/en-us/rest/api/storagerp/blob-services/get-service-properties?view=rest-storagerp-2025-08-01)
 
-결과는 Blob 버전 보존, Blob·컨테이너 소프트 삭제, 변경 피드, 시점 복원 설정을 담는다. 설정이 빠졌거나 값이 올바르지 않으면 미확인으로 남긴다. 변경 피드의 무기한 보존은 응답에 명시된 경우만 표시한다. 시점 복원 일수는 그 값이 Blob 소프트 삭제 보존일보다 짧을 때 표시한다. 실제 복원 여부는 별도 운영 시험으로 확인한다.
+결과는 Blob 버전 보존, Blob·컨테이너 소프트 삭제, 변경 피드, 시점 복원 설정을 담는다. 설정이 빠졌거나 값이 올바르지 않으면 미확인으로 남긴다. 변경 피드의 무기한 보존은 응답에 명시된 경우만 표시한다. `f070bdb`부터 시점 복원 일수를 표시하려면 Standard 범용 v2 계정의 평면 네임스페이스, 버전 관리, Blob 소프트 삭제, 변경 피드가 모두 확인돼야 한다. 복원 기간은 소프트 삭제 보존일과 유한 변경 피드 보존일보다 적어도 하루 짧아야 한다. 복원 기능의 활성 선언과 실제 복원 성공 여부는 별도로 표시한다. [Azure Blob 시점 복원 조건](https://learn.microsoft.com/en-us/azure/storage/blobs/point-in-time-restore-overview)
 
 합성 ARM 응답에서 다른 계정의 하위 리소스, 부모 리전 불일치와 하위 조회 전 권한 회수를 거부했다. CORS 원문과 자격증명이 결과에 포함되지 않음을 확인했다. Azure 실계정에서 Blob 생성·복원·권한 거부는 검증 범위에 남아 있다.
+
+변경 피드 기간이 복원 기간과 같거나 빠진 경우, 버전 관리가 꺼진 경우, 계층형·Premium·미확인 계정 프로필의 여섯 입력에서 이전 구현은 복원 일수를 표시했다. 수정 후 복원 일수를 비우고 유한·무기한 변경 피드의 정상 사례는 유지했다. 합성 ARM 시험 54개가 통과했다. 실패와 수정 시험의 SHA-256은 `e1d998a1aedb275682af4cf88a3605c398cad810b30166f94441544ea5a2f8d3`, `6b2e16d87536eef4c1defe0106851a298784915633297e207927cb947eec6d87`다.
 
 ### Azure VM의 게스트 보안 설정 조사
 
