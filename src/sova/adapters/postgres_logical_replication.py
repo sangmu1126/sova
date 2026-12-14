@@ -308,7 +308,11 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 time.sleep(0.05)
         with self.connect(self.target_db) as target:
             self._copy_sequences(target)
-        self.release_replication()
+        # Slot progress does not establish that the subscriber's business rows match.
+        # Keep the registered channel available for reconciliation until they do.
+        equal, _ = self._final_content_equal()
+        if equal:
+            self.release_replication()
 
     def release_replication(self):
         """Remove this handoff's subscription, slot and publication (idempotent)."""

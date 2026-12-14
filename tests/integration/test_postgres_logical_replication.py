@@ -135,6 +135,29 @@ def test_changes_flow_before_the_fence_and_nothing_is_left_after(cdc_world, logi
     assert table_rows(logical, "tgt", sequence) == table_rows(logical, "src", sequence)
 
 
+def test_active_replication_is_kept_until_final_business_values_match(cdc_world, logical):
+    adapter = cdc_world.adapter()
+    for action in ("stage_target", "start_sync"):
+        apply(adapter, action)
+    assert readback(adapter, "start_sync") == EffectStatus.APPLIED
+    with logical["connect"](logical["names"]["tgt"]) as conn:
+        conn.execute("UPDATE orders SET amount=775 WHERE id=1")
+    for action in ("pause_admission", "fence_source_writes", "apply_final_changes"):
+        apply(adapter, action)
+    assert readback(adapter, "apply_final_changes") == EffectStatus.UNKNOWN
+    assert adapter.replication_released() == (
+        False, {"publication": True, "slot": True, "subscription": True},
+    )
+    assert not cdc_world.can_write("target", "app")
+    assert cdc_world.route() == cdc_world.route_of("source")
+
+    with logical["connect"](logical["names"]["tgt"]) as conn:
+        conn.execute("UPDATE orders SET amount=10 WHERE id=1")
+    apply(adapter, "apply_final_changes")
+    assert readback(adapter, "apply_final_changes") == EffectStatus.APPLIED
+    assert adapter.replication_released()[0]
+
+
 def test_a_table_that_cannot_publish_deletes_is_refused_untouched(cdc_world, logical):
     """Publishing a table without a replica identity would make the
     application's UPDATE and DELETE on the source fail. Nothing is created;
