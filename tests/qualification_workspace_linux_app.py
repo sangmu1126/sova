@@ -15,7 +15,7 @@ from uuid import uuid4
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from qualification_postgres import certificates
-from qualification_workspace_linux import LINUX_TARGET_ALIAS, _LABEL, _docker, _remove_owned
+from qualification_workspace_linux import LINUX_TARGET_ALIAS, _LABEL, _docker, _remove_owned, seed_runtime_files
 
 _HASH = re.compile(r"sha256:[a-f0-9]{64}")
 _NETWORK = re.compile(r"sova-ui-linux-pg-[a-f0-9]{12}-network")
@@ -88,17 +88,7 @@ def start_linux_app(handoff, scope, token, root, stack, *, identity):
 
     name = "sova-ui-linux-app-" + uuid4().hex[:12]
     volume = name + "-identity"
-    initializer = name + "-init"
-    stack.callback(_remove_owned, "volume", volume)
-    _docker("volume", "create", "--label", f"{_LABEL}={volume}", volume)
-    stack.callback(_remove_owned, "container", initializer)
-    _docker("run", "--rm", "--pull", "never", "--name", initializer, "--label", f"{_LABEL}={initializer}",
-            "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
-            "--user", "0:0", "--security-opt", "no-new-privileges", "--pids-limit", "16",
-            "--mount", f"type=bind,src={mount},dst=/sova-input,readonly",
-            "--mount", f"type=volume,src={volume},dst={_MOUNT},volume-nocopy", "--entrypoint", "sh", digest,
-            "-ec", "cp /sova-input/* /run/sova/; chmod 0600 /run/sova/*; "
-                   "chmod 0700 /run/sova; chown -R 10001:10001 /run/sova")
+    seed_runtime_files(stack, image=digest, name=name, sources=mount, volume=volume, owner="10001:10001")
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     stack.callback(_remove_owned, "container", name, log=artifacts / "linux-target-app.log")
     _docker("run", "--detach", "--pull", "never", "--name", name, "--label", f"{_LABEL}={name}",

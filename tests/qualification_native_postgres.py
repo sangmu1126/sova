@@ -255,7 +255,9 @@ def main(argv=None):
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
-    parser.add_argument("--journey-linux-postgres")
+    databases = parser.add_mutually_exclusive_group()
+    databases.add_argument("--journey-linux-postgres")
+    databases.add_argument("--journey-linux-postgres-build", type=Path)
     parser.add_argument("--journey-linux-app-build", type=Path)
     parser.add_argument("--journey-aws-artifacts", type=Path)
     parser.add_argument("--journey-allow-temporary-aws-role", action="store_true")
@@ -274,26 +276,32 @@ def main(argv=None):
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
+    linux_db = args.journey_linux_postgres
+    linux_db_build = None
+    if linux_db or args.journey_linux_postgres_build:
+        if args.suite != "journey" or not args.journey_haproxy:
+            parser.error("The Linux target database requires the browser journey with a registered HAProxy edge")
+        from qualification_workspace_linux import approved_postgres_build, pinned_postgres_image
+        try:
+            if args.journey_linux_postgres_build:
+                linux_db_build = approved_postgres_build(args.journey_linux_postgres_build, repo)
+                linux_db = linux_db_build["manifest_digest"]
+            else:
+                pinned_postgres_image(linux_db)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if args.journey_allow_temporary_aws_role and not args.journey_aws_artifacts:
         parser.error("Temporary AWS role setup is limited to a run-owned AWS source")
     if args.journey_aws_artifacts:
         cloud_output = args.journey_aws_artifacts
-        if (args.suite != "journey" or not args.journey_linux_postgres or not args.journey_haproxy
+        if (args.suite != "journey" or not linux_db or not args.journey_haproxy
                 or not cloud_output.is_absolute() or cloud_output.exists()
                 or cloud_output.parent.resolve(strict=True) != cloud_output.parent
                 or cloud_output == args.artifacts.resolve()):
             parser.error("An AWS browser journey requires Linux target, HAProxy and a fresh private AWS output directory")
-    if args.journey_linux_postgres:
-        if args.suite != "journey" or not args.journey_haproxy:
-            parser.error("The Linux target database requires the browser journey with a registered HAProxy edge")
-        from qualification_workspace_linux import pinned_postgres_image
-        try:
-            pinned_postgres_image(args.journey_linux_postgres)
-        except ValueError as error:
-            parser.error(str(error))
     linux_app = None
     if args.journey_linux_app_build:
-        if not args.journey_linux_postgres:
+        if not linux_db:
             parser.error("A Linux app requires the dedicated Linux target database")
         from qualification_workspace_linux_app import approved_build
 
@@ -535,9 +543,12 @@ def main(argv=None):
     if args.suite == "journey":
         if args.journey_haproxy:
             report["haproxy_binary_sha256"] = args.journey_haproxy_sha256
-        if args.journey_linux_postgres:
+        if linux_db:
             report["runtime"] = "two independent native PostgreSQL processes and a local Linux VM target"
-            report["linux_target_postgres_image"] = args.journey_linux_postgres
+            report["linux_target_postgres_image"] = linux_db
+        if linux_db_build:
+            report["linux_target_postgres_oci"] = linux_db_build
+            sources.append(repo / "examples/order-canary/Postgres.Dockerfile")
         if args.journey_aws_artifacts:
             report["runtime"] = "owned AWS EC2 app and PostgreSQL, local Linux VM data target, native control database"
             sources.extend(repo / "infra/personal-journey" / name for name in (
@@ -636,17 +647,19 @@ def main(argv=None):
                     stopped=stopped,
                     transport_denials=transport_denials,
                 )
-                for side in sides if not ((side == "target" and args.journey_linux_postgres)
+                for side in sides if not ((side == "target" and linux_db)
                                            or (side == "source" and args.journey_aws_artifacts))
             }
             linux_network = None
-            if args.journey_linux_postgres:
+            if linux_db:
                 from qualification_workspace_linux import start_linux_target
 
                 servers["target"], linux_network = start_linux_target(
-                    root, stack, image=args.journey_linux_postgres, output=output,
-                    stopped=stopped, transport_denials=transport_denials,
+                    root, stack, image=linux_db, output=output, stopped=stopped,
+                    transport_denials=transport_denials, built=bool(linux_db_build),
                 )
+                if linux_db_build:
+                    report["linux_target_postgres_nonroot_verified"] = True
             cloud_config = None
             if args.journey_aws_artifacts:
                 from qualification_workspace_aws import start_workspace_aws_source
