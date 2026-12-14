@@ -37,6 +37,7 @@ bounded by ``max_objects``.
 """
 
 import hashlib
+from contextlib import closing
 from urllib.parse import urlencode
 
 from botocore.exceptions import ClientError
@@ -151,10 +152,17 @@ class S3OfflineCopyAdapter:
         client, bucket = self._client(side), self._bucket(side)
         response = client.get_object(Bucket=bucket, Key=key)
         h, size = hashlib.sha256(), 0
-        for chunk in response["Body"].iter_chunks(_CHUNK):
-            h.update(chunk)
-            size += len(chunk)
-        tags = client.get_object_tagging(Bucket=bucket, Key=key).get("TagSet", ())
+        with closing(response["Body"]) as body:
+            for chunk in body.iter_chunks(_CHUNK):
+                h.update(chunk)
+                size += len(chunk)
+        if type(response.get("ContentLength")) is not int or response["ContentLength"] != size:
+            raise ContractError("S3 object stream differs from its reported size")
+        version = response.get("VersionId")
+        tag_request = {"Bucket": bucket, "Key": key}
+        if version is not None:
+            tag_request["VersionId"] = version
+        tags = client.get_object_tagging(**tag_request).get("TagSet", ())
         return {
             "sha256": h.hexdigest(), "size": size,
             **{name: response.get(name) for name in _HEADERS},
@@ -292,7 +300,8 @@ class S3OfflineCopyAdapter:
             if fingerprint["tags"]:
                 extra["Tagging"] = urlencode([tuple(t) for t in fingerprint["tags"]])
             # A new PUT replaces the object's tags too, so stale target tags go.
-            client.upload_fileobj(response["Body"], bucket, key, ExtraArgs=extra)
+            with closing(response["Body"]) as body:
+                client.upload_fileobj(body, bucket, key, ExtraArgs=extra)
         for key in sorted(set(target) - set(source)):
             client.delete_object(Bucket=bucket, Key=key)
 

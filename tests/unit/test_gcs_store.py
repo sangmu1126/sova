@@ -1,5 +1,6 @@
 """GCS as an object-storage side, on recorded REST answers."""
 
+from contextlib import closing
 import io
 import json
 
@@ -28,12 +29,13 @@ class Response:
         self.status_code, self._body = status, body
         self.content = json.dumps(body).encode() if body is not None else b""
         self.raw, self.headers = Raw(raw), headers or {}
+        self.closed = False
 
     def json(self):
         return self._body
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class Store:
@@ -163,6 +165,15 @@ def test_objects_are_read_as_stored_at_the_generation_read():
     assert params == {"alt": "media", "generation": "77"}
     assert headers == {"Accept-Encoding": "gzip"}  # no decompressive transcoding
     assert found["Body"].response.raw.decoded and not any(found["Body"].response.raw.decoded)
+
+
+def test_consumer_can_close_a_partially_read_gcs_object():
+    client = GcsS3Client(rest(Store()))
+    result = client.get_object(Bucket="orders-src", Key="a/b.gz")
+    with closing(result["Body"]) as body:
+        assert body.read(1) == b"\x1f"
+        assert not body.response.closed
+    assert body.response.closed
 
 
 def test_uploads_are_streamed_in_resumable_chunks(monkeypatch):

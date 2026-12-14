@@ -101,12 +101,15 @@ class _Body:
                     return
                 yield chunk
         finally:
-            self.response.close()
+            self.close()
 
     def read(self, amount=None):
         if amount is None:
             return b"".join(self.iter_chunks())
         return self.response.raw.read(amount, decode_content=False)
+
+    def close(self):
+        self.response.close()
 
 
 class _Pages:

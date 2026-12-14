@@ -90,6 +90,32 @@ def test_version_history_a_current_copy_would_lose_is_not_verified(s3_stores):
     assert readback(world.adapter(), "verify_final_state") == EffectStatus.APPLIED
 
 
+def test_versioned_object_fingerprint_never_combines_content_and_tags_from_different_versions(s3_stores, monkeypatch):
+    world = S3World(s3_stores, versioned=True)
+    adapter = world.adapter()
+    source, bucket = adapter.sides['source'][:2]
+    key = 'orders/0004.json'
+    previous = source.get_object(Bucket=bucket, Key=key)
+    try:
+        original_hash = hashlib.sha256(previous['Body'].read()).hexdigest()
+    finally:
+        previous['Body'].close()
+    assert previous['VersionId'] != 'null'
+    get_tags, observed = source.get_object_tagging, []
+
+    def tag_read_with_concurrent_write(**request):
+        observed.append(request.get('VersionId'))
+        world.root['source'].put_object(Bucket=bucket, Key=key, Body=b'new version', Tagging='class=revised')
+        return get_tags(**request)
+
+    monkeypatch.setattr(source, 'get_object_tagging', tag_read_with_concurrent_write)
+    fingerprint = adapter._object('source', key)
+    assert fingerprint['sha256'] == original_hash
+    assert fingerprint['tags'] == [['class', 'invoice']]
+    assert observed == [previous['VersionId']]
+    assert get_tags(Bucket=bucket, Key=key)['TagSet'] == [{'Key': 'class', 'Value': 'revised'}]
+
+
 def test_a_writer_left_out_of_the_registration_is_not_fenced(s3_stores):
     """The probe tries every writer that really exists, as for PostgreSQL."""
     world = S3World(s3_stores)
