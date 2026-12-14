@@ -29,6 +29,7 @@ from qualification_source_integrity import changed_sources, record_sources
 repo = Path(__file__).resolve().parents[1]
 CORE_TESTS = (
     "tests/integration/test_postgres_handoff_execution.py",
+    "tests/integration/test_postgres_logical_replication.py",
     "tests/integration/test_postgres_migration_programs.py",
     "tests/integration/test_migration_phase_runner.py",
     "tests/integration/test_postgres_security_patch.py",
@@ -549,6 +550,11 @@ def main(argv=None):
         "qualification_intake_client.py", "handoff_drive.py",
     )]
     sources.extend(repo / test for test in tests)
+    if args.suite == "core":
+        sources.extend(repo / "tests" / name for name in (
+            "adapter_conformance.py", "postgres_business.py", "postgres_fixtures.py",
+            "postgres_world.py", "qualification_fixture_placement.py",
+        ))
     if args.suite == "authority":
         sources.extend(repo / "tests" / name for name in (
             "authority_effect_recovery.py", "authority_restore_support.py", "authority_write_transport.py", "handoff_support.py",
@@ -739,6 +745,8 @@ def main(argv=None):
                 "SOVA_TEST_POSTGRES_DSN": servers["control"],
                 "SOVA_TEST_QUALIFICATION_ARTIFACTS": str(output),
             } | suite_env
+            if args.suite == "core":
+                local["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"] = servers["control"]
             if args.suite in ("journey", "program", "subscription"):
                 local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
                              SOVA_TEST_PROGRAM_INDEPENDENT="1",
