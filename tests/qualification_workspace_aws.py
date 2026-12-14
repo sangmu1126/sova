@@ -10,8 +10,6 @@ from uuid import uuid4
 
 import psycopg
 
-from qualification_runtime import private_file
-
 from sova.adapters.kubernetes.https import private_text
 
 
@@ -39,6 +37,13 @@ def read_workspace_source(path):
     return config
 
 
+def _private_file(path, value):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(value)
+    return path
+
+
 def start_workspace_aws_source(root, stack, *, artifacts, allow_temporary_role):
     infrastructure = Path(__file__).resolve().parents[1] / "infra/personal-journey"
     sys.path.insert(0, str(infrastructure))
@@ -57,8 +62,8 @@ def start_workspace_aws_source(root, stack, *, artifacts, allow_temporary_role):
     dsn = aws.cli_dsn("source", "postgres")
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == (True,)
-    ca = private_file(root / "cloud-source-ca.pem", aws.ca_pem.decode())
-    config = private_file(root / "cloud-source.json", json.dumps({
+    ca = _private_file(root / "cloud-source-ca.pem", aws.ca_pem.decode())
+    config = _private_file(root / "cloud-source.json", json.dumps({
         "tenant": TENANT, "run": run, "database": "source_orders", "role": aws.app,
         "password": aws.roles[aws.app], "app_token": token,
         "app_port": aws.ports["source", "app"], "app_name": aws.certs["source", "app"][0],
