@@ -341,12 +341,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                     sql.Identifier(self.name)))
 
     def _final_content_equal(self):
-        source, source_sequences = self._content_and_sequences("source")
-        target, target_sequences = self._content_and_sequences("target")
+        source, source_sequences, source_definitions = self._content_and_sequences("source")
+        target, target_sequences, target_definitions = self._content_and_sequences("target")
         rows = {t: [source[t]["rows"], target[t]["rows"]] for t in source}
-        return source == target and source_sequences == target_sequences, {
+        same_definitions = source_definitions == target_definitions
+        return source == target and source_sequences == target_sequences and same_definitions, {
             "rows": rows, "content_equal": source == target,
-            "sequences_equal": source_sequences == target_sequences}
+            "sequences_equal": source_sequences == target_sequences,
+            "same_sequence_definitions": same_definitions}
 
     def _check_apply_final_changes(self):
         equal, content = self._final_content_equal()

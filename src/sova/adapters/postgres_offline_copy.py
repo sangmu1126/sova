@@ -226,21 +226,29 @@ class PostgresOfflineCopyAdapter:
             columns.extend(["trigger", *row] for row in sorted(triggers))
             extensions = sorted(r[0] for r in conn.execute("SELECT extname FROM pg_extension"))
             unsupported = self._unsupported_table_topology(conn)
-        return columns, extensions, unsupported
-
-    def _sequences(self, which):
-        with self.connect(self._db(which)) as conn:
-            return self._sequence_states(conn)
+            sequence_definitions = self._sequence_definitions(conn)
+        return columns, extensions, unsupported, sequence_definitions
 
     @staticmethod
-    def _sequence_states(conn):
-        return {name: list(read_sequence_state(conn, "public", name)) for (name,) in conn.execute(
-            "SELECT sequencename FROM pg_catalog.pg_sequences WHERE schemaname='public' ORDER BY sequencename")}
+    def _sequence_definitions(conn):
+        return conn.execute(
+            """SELECT c.relname::text, pg_catalog.format_type(s.seqtypid, NULL),
+                      s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle
+               FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+               JOIN pg_catalog.pg_sequence s ON s.seqrelid=c.oid WHERE n.nspname='public'
+               ORDER BY c.relname::text COLLATE "C"
+            """,
+        ).fetchall()
+
+    @staticmethod
+    def _sequence_states(conn, definitions):
+        return {name: list(read_sequence_state(conn, "public", name)) for name, *_ in definitions}
 
     def _content_and_sequences(self, which):
         with self.connect(self._db(which)) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            return self._table_digests(conn), self._sequence_states(conn)
+            definitions = self._sequence_definitions(conn)
+            return self._table_digests(conn), self._sequence_states(conn, definitions), definitions
 
     def _revoke_access_statements(self, which):
         writers = self._writers()
@@ -268,13 +276,14 @@ class PostgresOfflineCopyAdapter:
                           for table, _ in self.tables)
         writable = self._can_write("target")
         connect = self._can_connect("target")
-        (source_cols, source_ext, source_topology), (target_cols, target_ext, target_topology) = (
-            self._structure("source"), self._structure("target"))
+        source_cols, source_ext, source_topology, source_sequences = self._structure("source")
+        target_cols, target_ext, target_topology, target_sequences = self._structure("target")
         same_columns = source_cols == target_cols
+        same_sequences = source_sequences == target_sequences
         missing_extensions = sorted(set(source_ext) - set(target_ext))
-        return (present and same_columns and not (missing_extensions or source_topology or target_topology)
+        return (present and same_columns and same_sequences and not (missing_extensions or source_topology or target_topology)
                 and all(value is False for value in writable.values()) and not any(connect.values())), {
-            "tables_present": present, "same_columns": same_columns,
+            "tables_present": present, "same_columns": same_columns, "same_sequence_definitions": same_sequences,
             "source_unsupported_table_topology": source_topology, "target_unsupported_table_topology": target_topology,
             "missing_extensions": missing_extensions, "target_writable": writable,
             "target_connectable": connect}
@@ -425,7 +434,13 @@ class PostgresOfflineCopyAdapter:
 
     def _copy_sequences(self, target):
         """Every sequence's position, so identifiers are never issued twice (AT-24)."""
-        for name, (last, called) in self._sequences("source").items():
+        with self.connect(self.source_db) as source:
+            source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            definitions = self._sequence_definitions(source)
+            if definitions != self._sequence_definitions(target):
+                raise ContractError("PostgreSQL sequence definitions differ")
+            positions = self._sequence_states(source, definitions)
+        for name, (last, called) in positions.items():
             target.execute("SELECT pg_catalog.setval(%s::pg_catalog.regclass,%s,%s)",
                            (sql.Identifier("public", name).as_string(target), last, called))
 
@@ -438,10 +453,12 @@ class PostgresOfflineCopyAdapter:
         return None  # measurement only; the readback is the comparison
 
     def _check_verify_final_state(self):
-        source, source_sequences = self._content_and_sequences("source")
-        target, target_sequences = self._content_and_sequences("target")
-        return source == target and source_sequences == target_sequences, {
+        source, source_sequences, source_definitions = self._content_and_sequences("source")
+        target, target_sequences, target_definitions = self._content_and_sequences("target")
+        same_definitions = source_definitions == target_definitions
+        return source == target and source_sequences == target_sequences and same_definitions, {
             "source": source, "target": target,
+            "same_sequence_definitions": same_definitions,
             "sequences": {"source": source_sequences, "target": target_sequences}}
 
     def _unregistered_target_access(self, conn):

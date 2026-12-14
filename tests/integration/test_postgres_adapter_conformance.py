@@ -198,6 +198,31 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         with world.b["connect"](world.names["tgt"]) as conn:
             assert conn.execute("SELECT id, adjusted_amount FROM public.orders").fetchall() == [(90, 14)]
 
+    def test_stage_rejects_different_sequence_rules_even_before_any_value_moves(self, world):
+        adapter = world.adapter()
+        apply(adapter, "stage_target")
+        assert readback(adapter, "stage_target") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("ALTER SEQUENCE order_number_seq INCREMENT BY 5")
+        assert readback(adapter, "stage_target") == EffectStatus.UNKNOWN
+        assert world.can_write("source", "app")
+
+    def test_copy_leaves_rows_and_sequences_unchanged_after_late_rule_mismatch(self, world):
+        adapter = world.adapter()
+        for action in SEQUENCES["offline-copy"][:4]:
+            apply(adapter, action)
+        assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("ALTER SEQUENCE order_number_seq CACHE 2")
+        assert readback(adapter, "verify_final_state") == EffectStatus.UNKNOWN
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("UPDATE orders SET amount=77 WHERE id=1")
+        with pytest.raises(ContractError, match="PostgreSQL sequence definitions differ"):
+            apply(adapter, "copy_content")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT amount FROM orders WHERE id=1").fetchone() == (77,)
+            assert conn.execute("SELECT last_value,is_called FROM order_number_seq").fetchone() == (10, True)
+
     def test_activation_refuses_nologin_even_when_database_grants_exist(self, world):
         for action in SEQUENCES["offline-copy"]:
             if action == "commit_route":
