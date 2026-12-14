@@ -8,7 +8,8 @@ kind node, so nothing is pulled. ``SOVA_TEST_KUBE_CONTEXT`` must name a kind
 context whose API server is on loopback.
 """
 
-from datetime import UTC, datetime, timedelta
+from adapter_conformance import SEQUENCES, apply, readback
+from handoff_drive import pieces
 import json
 from threading import Timer
 import time
@@ -25,8 +26,7 @@ from sova.adapters.kubernetes.handoff_controls import (
     pause_deployment,
 )
 from sova.adapters.kubernetes.https import KubernetesRequestRefused
-from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
-from sova.domain.contracts import ContractError, EffectCommand, EffectStatus, ResourceScope
+from sova.domain.contracts import ContractError, EffectStatus
 
 pytestmark = pytest.mark.kubernetes
 PAUSE = "registry.k8s.io/pause:3.10"
@@ -89,13 +89,6 @@ def route(cluster):
     return route
 
 
-def command(adapter_id, action):
-    return EffectCommand(
-        ResourceScope("tenant-orders", "orders", "edge", "unit-orders"), "op-route", action,
-        adapter_id, action, f"op-route:{action}", "e" * 64, "revision-1", 1,
-        datetime.now(UTC) + timedelta(minutes=10), "{}")
-
-
 def test_traffic_moves_only_when_every_endpoint_is_a_target_pod(route):
     assert route.get() == "orders_src"
     route.set("orders_tgt")
@@ -123,21 +116,22 @@ def test_switching_waits_for_target_pods_and_never_reports_a_route_without_them(
         run(cluster, "rollout", "status", "deployment/orders-target", "--timeout=120s")
 
 
-def test_commit_route_of_a_data_adapter_switches_real_traffic(cluster, route):
-    """The PostgreSQL adapter's route step, with the Service as its route store:
-    the step never touches a database, only the route."""
-    adapter = PostgresOfflineCopyAdapter(
-        "postgres-offline-copy", connect=lambda database: None, source_db="orders_src",
-        target_db="orders_tgt", app_role="orders_app", tables=(("orders", "id"),),
-        schema_sql="", route=route)
-    cmd = command(adapter.adapter_id, "commit_route")
-    adapter.validate(cmd)
-    adapter.apply(cmd)
-    assert adapter.readback(cmd, datetime.now(UTC)).status == EffectStatus.APPLIED
+@pytest.mark.postgres
+def test_commit_route_of_a_data_adapter_switches_real_service_endpoints(cluster, route, business):
+    names = business['names']
+    live_route = KubernetesServiceRoute(cluster['controls'](), 'orders', {
+        names['src']: SIDES['orders_src'], names['tgt']: SIDES['orders_tgt'],
+    })
+    adapter, _ = pieces(business, 'postgres-offline-copy', source='src', target='tgt', route=live_route)
+    assert live_route.get() == names['src']
+    for action in SEQUENCES['offline-copy']:
+        apply(adapter, action)
+    assert readback(adapter, 'commit_route') == EffectStatus.APPLIED
+    assert live_route.observe()['ready_endpoints'] == 2
     # Someone points the Service back outside the plan.
     run(cluster, "patch", "service", "orders", "--type=merge", "-p",
         json.dumps({"spec": {"selector": SIDES["orders_src"]}}))
-    assert adapter.readback(cmd, datetime.now(UTC)).status == EffectStatus.UNKNOWN
+    assert readback(adapter, 'commit_route') == EffectStatus.UNKNOWN
 
 
 def test_a_hand_made_endpoint_behind_the_service_keeps_the_route_undecided(cluster, route):

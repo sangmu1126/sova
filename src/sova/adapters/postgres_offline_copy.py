@@ -541,4 +541,7 @@ class PostgresOfflineCopyAdapter:
 
     def _check_commit_route(self):
         current = self.route.get()
-        return current == self.target_db, {"route": current}
+        if current != self.target_db:
+            return False, {"route": current}
+        ready, detail = self._check_activate_target()
+        return ready, {"route": current, **detail}

@@ -319,6 +319,14 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             apply(world.adapter(), "commit_route")
         assert world.route() == world.route_of("source")
 
+    def test_matching_route_without_single_writer_is_not_confirmed(self, world):
+        self._run(world, "commit_route")
+        assert readback(world.adapter(), "commit_route") == EffectStatus.APPLIED
+        world.reopen_source()
+        assert world.can_write("source", "app") and world.can_write("target", "app")
+        assert world.route() == world.route_of("target")
+        assert readback(world.adapter(), "commit_route") == EffectStatus.UNKNOWN
+
     @pytest.mark.parametrize("change", [
         "REVOKE INSERT ON TABLE public.orders FROM {}",
         "REVOKE SELECT ON TABLE public.orders FROM {}",
