@@ -191,11 +191,21 @@ class GcsS3Client:
                    json={"labels": labels}, missing="NoSuchBucket")
 
     # -- objects -----------------------------------------------------------------
-    def _metadata(self, bucket, key, operation):
-        return self._call(operation, "GET", self._object_url(bucket, key))
+    def _metadata(self, bucket, key, operation, generation=None):
+        url = self._object_url(bucket, key)
+        if generation is None:
+            return self._call(operation, "GET", url)
+        if not isinstance(generation, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", generation):
+            raise ContractError("A valid GCS object generation is required")
+        result = self._call(operation, "GET", url, params={"generation": generation})
+        if result.get("generation") != generation:
+            raise ContractError("GCS returned a different object generation")
+        return result
 
-    def get_object(self, Bucket, Key):  # noqa: N803
-        found = self._metadata(Bucket, Key, "GetObject")
+    def get_object(self, Bucket, Key, VersionId=None, IfMatch=None):  # noqa: N803
+        found = self._metadata(Bucket, Key, "GetObject", VersionId)
+        if IfMatch is not None and found.get("etag") != IfMatch:
+            raise _error(412, "PreconditionFailed", "GetObject")
         response = self.rest.session.request(
             "GET", self._object_url(Bucket, Key),
             params={"alt": "media", "generation": found["generation"]},
@@ -206,6 +216,7 @@ class GcsS3Client:
                                                                str(response.status_code))
             raise _error(response.status_code, code, "GetObject")
         result = {"Body": _Body(response), "ContentLength": int(found.get("size", 0)),
+                  "VersionId": found["generation"], "ETag": found.get("etag"),
                   "Metadata": dict(found.get("metadata") or {})}
         for s3_name, gcs_name in _HEADERS.items():
             if found.get(gcs_name):
@@ -218,9 +229,9 @@ class GcsS3Client:
             result["ObjectLockLegalHoldStatus"] = "ON"
         return result
 
-    def get_object_tagging(self, Bucket, Key):  # noqa: N803
-        self._metadata(Bucket, Key, "GetObjectTagging")
-        return {"TagSet": []}  # GCS objects have no tags
+    def get_object_tagging(self, Bucket, Key, VersionId=None):  # noqa: N803
+        found = self._metadata(Bucket, Key, "GetObjectTagging", VersionId)
+        return {"TagSet": [], "VersionId": found["generation"]}  # GCS objects have no tags
 
     def put_object(self, Bucket, Key, Body=b"", **extra):  # noqa: N803
         data = Body if isinstance(Body, bytes) else Body.read()

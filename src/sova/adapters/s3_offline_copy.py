@@ -38,6 +38,7 @@ bounded by ``max_objects``.
 
 import hashlib
 from contextlib import closing
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from botocore.exceptions import ClientError
@@ -61,6 +62,21 @@ class _TooMany(ContractError):
 
 def _code(error):
     return error.response.get("Error", {}).get("Code", "")
+
+
+@dataclass(frozen=True)
+class _ObjectSnapshot:
+    fingerprint: dict
+    version: str | None
+    etag: str | None
+
+
+def _object_metadata(response):
+    return {
+        **{name: response.get(name) for name in _HEADERS},
+        "metadata": dict(sorted(response.get("Metadata", {}).items())),
+        **{name: str(response[name]) for name in _LOCK if name in response},
+    }
 
 
 class S3OfflineCopyAdapter:
@@ -162,17 +178,18 @@ class S3OfflineCopyAdapter:
         tag_request = {"Bucket": bucket, "Key": key}
         if version is not None:
             tag_request["VersionId"] = version
-        tags = client.get_object_tagging(**tag_request).get("TagSet", ())
-        return {
+        tag_response = client.get_object_tagging(**tag_request)
+        if "VersionId" in tag_response and tag_response["VersionId"] != version:
+            raise ContractError("S3 returned tags for a different object version")
+        fingerprint = {
             "sha256": h.hexdigest(), "size": size,
-            **{name: response.get(name) for name in _HEADERS},
-            "metadata": dict(sorted(response.get("Metadata", {}).items())),
-            "tags": sorted([t["Key"], t["Value"]] for t in tags),
-            **{name: str(response[name]) for name in _LOCK if name in response},
+            "tags": sorted([t["Key"], t["Value"]] for t in tag_response.get("TagSet", ())),
+            **_object_metadata(response),
         }
+        return _ObjectSnapshot(fingerprint, version, response.get("ETag"))
 
     def _inventory(self, side):
-        """Key -> fingerprint of every current object; None if the bucket is gone."""
+        """Read the current object representations, or None if the bucket is gone."""
         if not self._exists(side):
             return None
         return {key: self._object(side, key) for key in self._keys(side)}
@@ -211,8 +228,9 @@ class S3OfflineCopyAdapter:
         if source is None or target is None:
             return False, {"source_present": source is not None,
                            "target_present": target is not None}
-        differing = sorted(k for k in set(source) | set(target)
-                           if source.get(k) != target.get(k))
+        source = {key: item.fingerprint for key, item in source.items()}
+        target = {key: item.fingerprint for key, item in target.items()}
+        differing = sorted(k for k in set(source) | set(target) if source.get(k) != target.get(k))
         digest = {side: hashlib.sha256(canonical_json(
             {"objects": inventory}, limit=1 << 30).encode()).hexdigest()
             for side, inventory in (("source", source), ("target", target))}
@@ -290,17 +308,31 @@ class S3OfflineCopyAdapter:
         if source is None or target is None:
             raise ContractError("Both buckets must exist to copy")
         client, bucket = self._client("target"), self._bucket("target")
-        for key, fingerprint in sorted(source.items()):
-            if target.get(key) == fingerprint:
+        source_client, source_bucket = self._client("source"), self._bucket("source")
+        for key, snapshot in sorted(source.items()):
+            fingerprint = snapshot.fingerprint
+            if key in target and target[key].fingerprint == fingerprint:
                 continue
-            response = self._client("source").get_object(Bucket=self._bucket("source"),
-                                                          Key=key)
-            extra = {name: response[name] for name in _HEADERS if response.get(name)}
-            extra["Metadata"] = response.get("Metadata", {})
-            if fingerprint["tags"]:
-                extra["Tagging"] = urlencode([tuple(t) for t in fingerprint["tags"]])
-            # A new PUT replaces the object's tags too, so stale target tags go.
+            request = {"Bucket": source_bucket, "Key": key}
+            if snapshot.version is not None:
+                request["VersionId"] = snapshot.version
+            if snapshot.etag is not None:
+                request["IfMatch"] = snapshot.etag
+            elif snapshot.version in (None, "null"):
+                raise ContractError("An object snapshot requires a version or ETag for transfer")
+            response = source_client.get_object(**request)
             with closing(response["Body"]) as body:
+                expected_metadata = {name: value for name, value in fingerprint.items()
+                                     if name not in ("sha256", "size", "tags")}
+                if ((response.get("VersionId"), response.get("ETag"), response.get("ContentLength"))
+                        != (snapshot.version, snapshot.etag, fingerprint["size"])
+                        or _object_metadata(response) != expected_metadata):
+                    raise ContractError("The original object representation is no longer available")
+                extra = {name: fingerprint[name] for name in _HEADERS if fingerprint[name]}
+                extra["Metadata"] = fingerprint["metadata"]
+                if fingerprint["tags"]:
+                    extra["Tagging"] = urlencode([tuple(t) for t in fingerprint["tags"]])
+                # A replacement also replaces stale target tags.
                 client.upload_fileobj(body, bucket, key, ExtraArgs=extra)
         for key in sorted(set(target) - set(source)):
             client.delete_object(Bucket=bucket, Key=key)

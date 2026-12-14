@@ -109,11 +109,53 @@ def test_versioned_object_fingerprint_never_combines_content_and_tags_from_diffe
         return get_tags(**request)
 
     monkeypatch.setattr(source, 'get_object_tagging', tag_read_with_concurrent_write)
-    fingerprint = adapter._object('source', key)
+    fingerprint = adapter._object('source', key).fingerprint
     assert fingerprint['sha256'] == original_hash
     assert fingerprint['tags'] == [['class', 'invoice']]
     assert observed == [previous['VersionId']]
     assert get_tags(Bucket=bucket, Key=key)['TagSet'] == [{'Key': 'class', 'Value': 'revised'}]
+
+
+@pytest.mark.parametrize('versioned', [True, False])
+def test_copy_cannot_upload_new_content_with_a_previous_objects_tags(s3_stores, monkeypatch, versioned):
+    world = S3World(s3_stores, versioned=versioned)
+    adapter = world.adapter()
+    source, source_bucket = adapter.sides['source'][:2]
+    target, target_bucket = adapter.sides['target'][:2]
+    key = 'orders/0004.json'
+    initial = source.get_object(Bucket=source_bucket, Key=key)
+    try:
+        original = initial['Body'].read()
+    finally:
+        initial['Body'].close()
+    apply(adapter, 'stage_target')
+    fetch = source.get_object
+    requests = []
+
+    def replace_before_transfer(**request):
+        if request['Key'] == key:
+            requests.append(request)
+            if len(requests) == 2:
+                world.root['source'].put_object(Bucket=source_bucket, Key=key, Body=b'changed', Tagging='class=new')
+        return fetch(**request)
+
+    monkeypatch.setattr(source, 'get_object', replace_before_transfer)
+    if versioned:
+        apply(adapter, 'copy_content')
+        copied = target.get_object(Bucket=target_bucket, Key=key)
+        try:
+            assert copied['Body'].read() == original
+        finally:
+            copied['Body'].close()
+        assert target.get_object_tagging(Bucket=target_bucket, Key=key)['TagSet'] == [
+            {'Key': 'class', 'Value': 'invoice'}]
+        assert requests[-1]['VersionId'] == initial['VersionId']
+    else:
+        with pytest.raises(ClientError, match='PreconditionFailed|412'):
+            apply(adapter, 'copy_content')
+        with pytest.raises(ClientError, match='NoSuchKey'):
+            target.get_object(Bucket=target_bucket, Key=key)
+    assert requests[-1]['IfMatch'] == initial['ETag']
 
 
 def test_a_writer_left_out_of_the_registration_is_not_fenced(s3_stores):

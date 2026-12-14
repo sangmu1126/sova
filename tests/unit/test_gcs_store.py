@@ -4,6 +4,7 @@ from contextlib import closing
 import io
 import json
 
+from botocore.exceptions import ClientError
 import pytest
 
 from sova.adapters.gcp_rest import GcpRest
@@ -77,11 +78,13 @@ class Store:
         if url == TROUBLE:
             member = json["accessTuple"]["principal"]
             return Response(200, {"overallAccessState": self.access.get(member, "CAN_ACCESS")})
-        if url == B + "/o/a%2Fb.gz" and not params:
-            return Response(200, {"name": "a/b.gz", "generation": "77", "size": "3",
-                                  "contentEncoding": "gzip", "metadata": {"k": "v"}})
-        if url == B + "/o/a%2Fb.gz" and params.get("alt") == "media":
-            return Response(200, raw=b"\x1f\x8b\x08")
+        if url == B + "/o/a%2Fb.gz":
+            generation = (params or {}).get("generation", "77")
+            if (params or {}).get("alt") == "media":
+                return Response(200, raw=b"\x1f\x8b\x08" if generation == "77" else b"old")
+            return Response(200, {"name": "a/b.gz", "generation": generation, "size": "3",
+                                  "contentEncoding": "gzip", "metadata": {"k": "v"},
+                                  "etag": f"etag-{generation}"})
         if url.endswith("/upload/storage/v1/b/orders-src/o"):
             return Response(200, headers={"Location": "https://upload/session"})
         if url == "https://upload/session":
@@ -174,6 +177,22 @@ def test_consumer_can_close_a_partially_read_gcs_object():
         assert body.read(1) == b"\x1f"
         assert not body.response.closed
     assert body.response.closed
+
+
+def test_gcs_transfer_reads_the_selected_generation_and_requires_its_etag():
+    store = Store()
+    client = GcsS3Client(rest(store))
+    result = client.get_object(Bucket="orders-src", Key="a/b.gz", VersionId="76", IfMatch="etag-76")
+    assert result["VersionId"] == "76" and result["Body"].read() == b"old"
+    assert [entry[2] for entry in store.requests] == [
+        {"generation": "76"}, {"alt": "media", "generation": "76"},
+    ]
+    with pytest.raises(ClientError, match="PreconditionFailed"):
+        client.get_object(Bucket="orders-src", Key="a/b.gz", VersionId="76", IfMatch="etag-77")
+    assert store.requests[-1][2] == {"generation": "76"}
+    assert client.get_object_tagging(Bucket="orders-src", Key="a/b.gz", VersionId="76") == {
+        "TagSet": [], "VersionId": "76",
+    }
 
 
 def test_uploads_are_streamed_in_resumable_chunks(monkeypatch):
