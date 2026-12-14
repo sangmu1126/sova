@@ -87,3 +87,7 @@ Cloud Run에서는 수동 확장 수가 명시적으로 0이고 성공 조건과
 
 
 행 수가 같아도 내용 지문이 달라지면 오프라인 복사 효과는 미확인으로 유지한다. 같은 수의 실제 주문을 복사한 뒤 목적지 금액만 바꿔 동일한 행 수로는 확인 판정을 받지 않는 것을 검증했다. 논리 복제 전환에서도 대상 DB와 지정한 pgoutput 슬롯, 최종 지문, 시퀀스를 대조했다. [확정과 쓰기 정지 실측](durable-order-intake.md)
+
+`ae42031`부터 PostgreSQL의 서버 내부 지문은 저장 공간과 UTF-8로 풀어 쓴 행의 프레임 크기가 기준 안에 있을 때 계산한다. 압축된 데이터의 프레임이 기준을 넘으면 DB가 바이트 순으로 정렬하고 바이너리 COPY로 보내며, 클라이언트는 행을 순차 해시한다. 기존 길이 프레임·정렬·문자열 형식은 보존한다. 큰 입력은 DB 정렬과 행 전송이 여전히 필요하다. [PostgreSQL CTE 평가](https://www.postgresql.org/docs/17/queries-with.html) · [Psycopg COPY](https://www.psycopg.org/psycopg3/docs/basic/copy.html#reading-data-row-by-row)
+
+같은 TLS PostgreSQL에서 합성 8,192행의 지문이 기존 클라이언트 집계·바이너리 스트림·서버 집계에서 일치했다. 이전 집계의 Python 추적 할당 피크는 약 16.4 MiB, 바이너리 스트림은 약 13.2 KiB였다. PostgreSQL 서버나 네이티브 TLS 버퍼의 메모리는 이 수치에 포함되지 않는다. 실행 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/digest-memory-owned.JazRds/results`에 있으며 측정 파일 SHA-256은 `4f95b1832f2b72d0662324736b9fc1e94cb8ee4c90919c60828e08909175a998`다.
