@@ -17,6 +17,7 @@ class DeliveryOutcome:
     status: str
     operation_id: str
     result: dict | None = None
+    retry_after_seconds: int | None = None
 
     def __post_init__(self):
         if type(self.acknowledge) is not bool:
@@ -25,6 +26,11 @@ class DeliveryOutcome:
         identifier(self.operation_id, "operation ID")
         if self.result is not None:
             canonical_json(self.result)
+        if self.retry_after_seconds is not None and (
+            self.acknowledge or type(self.retry_after_seconds) is not int
+            or not 1 <= self.retry_after_seconds <= 900
+        ):
+            raise ContractError("Retry delay requires a pending outcome and a bounded interval")
 
 
 class MigrationOperationDelivery:
@@ -122,10 +128,13 @@ class MigrationOperationDelivery:
 class SQSPhaseWorker:
     """One bounded poll. Process supervision and DLQ alerting are separate."""
 
-    def __init__(self, transport, handler):
+    def __init__(self, transport, handler, *, defer_seconds=30):
         if handler.allowed_tenants != transport.registration.allowed_tenants:
             raise ContractError("Transport and handler tenant scopes must match")
+        if type(defer_seconds) is not int or not 1 <= defer_seconds <= transport.registration.visibility_seconds:
+            raise ContractError("Bounded worker deferral required")
         self.transport, self.handler = transport, handler
+        self.defer_seconds = defer_seconds
 
     def poll_once(self, *, owner_id, wait_seconds=20):
         delivery = self.transport.receive_one(wait_seconds=wait_seconds)
@@ -137,5 +146,6 @@ class SQSPhaseWorker:
         if outcome.acknowledge:
             self.transport.acknowledge(delivery)
         else:
-            self.transport.defer(delivery)
+            delay = max(self.defer_seconds, outcome.retry_after_seconds or self.defer_seconds)
+            self.transport.defer(delivery, seconds=delay)
         return outcome

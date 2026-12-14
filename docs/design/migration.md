@@ -58,3 +58,32 @@ publication의 전체 테이블·열·변경 종류·row filter, subscription id
 실제 논리 복제와 통제된 상담앱의 DB 전환을 시험했다. 7개 데이터 테이블·별도 파일 bytes·시퀀스 보정·목적지 신규 쓰기·중복 방지를 확인했다. 앱의 advisory drain은 하나의 실제 DB transaction 안에서 수행한다. 단, 연결 설정 digest의 일치는 구독 연결의 실시간 TLS 신원·모든 writer 봉쇄·역방향 복구를 대신하지 않는다. 이 구성 요소의 성공 응답은 `cutover_authorized=false`다.
 
 Snapshot 정규화는 `postgres-lossless-v2`로 구분한다. NUMERIC은 decimal context 반올림 없이 처리하고 JSON/JSONB의 큰 소수·타입·SQL NULL과 JSON null을 보존한다. 중복 JSON key·지원 한도 초과를 차단한다. 서로 다른 정규화 버전의 manifest를 비교하지 않는다. DB 측 textual row cap과 statement timeout을 적용하지만 source CPU·격리·실부하 자격은 별도다.
+
+## 2026-12-07 독립 서버 간 복귀 시험
+
+별도 PostgreSQL 세 대를 업무 출발지·목적지·제어 및 승인 원장으로 사용했다. TLS 논리 복제로 목적지에 넘긴 뒤, 별도 사람이 승인한 복귀 계획을 API로 실행했다. 목적지에서 확정한 주문을 원본에서 동일 번호·금액으로 다시 조회했고, 원본 복귀 후 새 주문을 확정했다. 첫 쓰기 중지 요청은 503을 받았고, 같은 멱등 키로 복귀 뒤 재시도하여 한 번만 확정됐다. 최종 4건의 주문이 원본 DB 조회와 일치했다. 복귀 경로는 TLS 보호된 역방향 오프라인 복사이며, 복귀 실행은 `HANDOFF_COMPLETE`와 데이터 무결성 `SATISFIED`를 기록했다. 실행과 시계 검증·정리는 `local-dev-records/sova-independent-service-failback-20261207-a`에 남겼다. 엣지 공급자와 장애 영역이 다른 운영 환경의 복귀는 별도다.
+
+### 메시지·세션·암호화 첨부 결합 시험
+
+독립 PostgreSQL 두 대에서 TLS 순·역방향 논리 복제로 상담 앱의 선언된 테이블 일곱 개를 대조했다. 첨부는 별도 저장소 간 이관 절차로 옮겼다. 목적지의 실제 Versity가 저장한 값이 OpenBao Transit 암호문임을 확인하고, 출발지 첨부 저장 경로가 없는 동안 기존 로그인으로 메시지·첨부를 읽고 목적지에 새 파일을 저장했다. 복귀 전에 목적지 쓰기를 차단하고 최종 데이터와 첨부 두 개를 비교했다. 원본에서 목적지 신규 첨부와 메시지를 읽었고, 복귀 뒤 새 메시지 ID가 겹치지 않았다. 업무 요청은 FastAPI 내부 HTTP 시험 클라이언트, 복귀 순서는 시험 전용 DB 관리 코드로 실행했다. 실행 기록과 자원 정리는 `local-dev-records/sova-consultation-encrypted-20261207/b`에 있다.
+
+쓰기를 허용한 상태에서 이미 확정된 첨부를 먼저 옮기고, 쓰기 차단 직후 전체 목록을 다시 읽는다. 앞서 옮긴 파일은 목적지의 길이와 SHA-256을 다시 검증한다. 그사이 도착한 파일은 이 단계에서 원본을 읽어 옮긴다. 준비 영수증은 현재 프로세스 안에서만 쓰며 같은 DB 주소·DB·스키마, 저장소 객체, 다음 쓰기 권한 번호, 15분 만료에 결속한다. 이 영수증으로 쓰기나 전환을 열 수 없다. 복사 및 복귀 중 서명 원장과의 결합은 운영 인수 항목이다.
+
+최신 전용 시험에서는 한 건을 미리 옮긴 뒤 원본 저장소 그 파일을 격리했다. 최종 전환에서 늦게 들어온 첨부 한 건을 포함해 두 건을 확인했고, 원본 복귀에서는 목적지 신규 첨부까지 세 건을 확인했다. 잘못된 DB·쓰기 권한 번호·만료된 준비 영수증은 거부했다. 로컬 TLS PostgreSQL·Versity·OpenBao 시험 네 건을 통과했다. 동일 시험의 원문과 두 DB·저장소 정리 기록은 `local-dev-records/sova-consultation-encrypted-20261207/d`에 있다.
+
+### 클라우드 원본 중지 증거
+
+AWS ECS에서는 서비스가 중지 목표를 보고하더라도 나열된 모든 작업의 상태를 확인한다. 작업 상세의 항목별 실패, 누락, 다른 서비스의 응답, 조회 한도 초과는 미확인이다. 작업이 모두 종료된 경우에도 서비스의 목표·실행·대기 수를 한 번 더 읽는다. 쓰기 중지·작업 종료·상위 진입점의 독립 검증은 각각 별도 근거다. [ECS DescribeTasks](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTasks.html) · [ECS ListTasks](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ListTasks.html)
+
+Cloud Run에서는 수동 확장 수가 명시적으로 0이고 성공 조건과 현재 세대의 반영을 확인해야 한다. 설정이나 실제 읽기 응답에 태그 리비전이 있으면 확장 0 뒤에도 해당 주소에서 앱이 남을 수 있어 중지로 판정하지 않는다. 변경 시 리소스 ETag가 없으면 중지 요청을 보내지 않는다. [Cloud Run 수동 확장](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)
+
+두 공급자 합성 API 응답 시험 50개에서 조회 누락, 중지 반영 중 재가동, 태그 우회 경로, 세대 및 ETag 누락을 확인했다. 적용 기준을 강화한 이후의 실제 클라우드 실행은 별도 수락 시험이다.
+
+## 전환 단계의 완료 저장
+
+실행기는 변경 직전과 최종 상태 재조회 때 현재 서비스 계약과 대조한다. PostgreSQL에 완료 영수증을 넣는 마지막 트랜잭션에서도 같은 서비스 계약과 검증 근거를 다시 읽고, 정책·근거·승인·실행권의 유효 시간을 함께 확인한다. 서비스 계약 게시와 같은 앱의 최종 완료는 직렬화한다.
+
+실제 TLS PostgreSQL 시험에서 변경 효과는 이미 적용됐지만 완료 저장 직전에 서비스 계약을 교체했다. 이전 계약의 근거로 완료 영수증을 쓸 수 없었고, PostgreSQL에서 기존 효과·실행 소유권과 복구 필요 상태를 확인했다. 같은 변경을 다시 실행하지 않았다. 회귀 시험 46건과 시계·자원 정리 검증을 통과했다. 원문은 `local-dev-records/sova-20261207-sequential-qualification/phase`에 있다.
+
+
+행 수가 같아도 내용 지문이 달라지면 오프라인 복사 효과는 미확인으로 유지한다. 같은 수의 실제 주문을 복사한 뒤 목적지 금액만 바꿔 동일한 행 수로는 확인 판정을 받지 않는 것을 검증했다. 논리 복제 전환에서도 대상 DB와 지정한 pgoutput 슬롯, 최종 지문, 시퀀스를 대조했다. [확정과 쓰기 정지 실측](durable-order-intake.md)

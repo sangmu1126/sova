@@ -58,7 +58,7 @@ jobs:
       - name: Read the pinned security producer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: Softbank-Hackathon-Finals/security
+          repository: sangmu1126/security
           ref: ${{ env.SECURITY_COMMIT }}
           path: .local-notes/security-source
           persist-credentials: false
@@ -71,7 +71,7 @@ jobs:
           enable-cache: false
       - name: Install the producer's locked qualification dependencies
         working-directory: .local-notes/security-source
-        run: uv sync --locked --extra dev --no-install-project --no-build --python '3.12'
+        run: uv sync --locked --extra dev --extra platform-test --no-install-project --no-build --python '3.12'
       - name: Build and install the pinned wheel and consumer without package index fallback
         run: |
           PYTHON="$PWD/.local-notes/security-source/.venv/bin/python"
@@ -93,6 +93,16 @@ jobs:
       - name: Verify offline T14/T33 intake through the installed wheel
         run: |
           "$PWD/.local-notes/security-source/.venv/bin/python" -m pytest -q tests/unit/test_security_intake_cli.py tests/unit/test_security_program_cli.py tests/security/test_module_boundary.py
+      - name: Verify owned workload response protocols and failure boundaries
+        if: matrix.runtime == 'process'
+        run: |
+          PYTHON="$PWD/.local-notes/security-source/.venv/bin/python"
+          "$PYTHON" -m ruff check demo/onprem_response
+          "$PYTHON" -m pytest -q demo/onprem_response \
+            tests/security/unit/test_response_selector.py \
+            tests/security/unit/test_response_probe_identity.py
+          # These are protocol/loopback checks. No cluster credential is present;
+          # CI success is not an operational isolation or migration qualification.
       - name: Build the exact producer service image for container mode
         if: matrix.runtime == 'container'
         run: |
@@ -111,7 +121,7 @@ jobs:
         if: matrix.runtime == 'process'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: Softbank-Hackathon-Finals/platform
+          repository: sangmu1126/platform
           ref: 0795f65e24f58e43545b16b97757efcc0923fd4a
           path: .local-notes/t28-platform
           persist-credentials: false
@@ -131,7 +141,7 @@ jobs:
         if: matrix.runtime == 'process'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: Softbank-Hackathon-Finals/platform
+          repository: sangmu1126/platform
           ref: 42811da4cf19ce941491d4794ab49790881dc409
           path: .local-notes/t28-platform
           persist-credentials: false

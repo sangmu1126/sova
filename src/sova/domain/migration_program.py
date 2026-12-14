@@ -15,6 +15,7 @@ from sova.domain.contracts import (
     ContractError,
     ResourceScope,
     canonical_json,
+    digest,
     identifier,
     utc,
 )
@@ -22,8 +23,12 @@ from sova.domain.evidence import (
     Gate,
     RevisionSet,
     VerificationObligation,
+    VerificationResult,
     evaluate_gate,
 )
+
+
+CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
 
 
 class MigrationArea(StrEnum):
@@ -240,9 +245,14 @@ class MigrationProgram:
     issued_at: datetime
     valid_until: datetime
     requirements: tuple[ProgramRequirement, ...]
+    run_digest: str | None = None
+    verifier_issuers: tuple[tuple[str, str], ...] = ()
+    service_contract_digest: str | None = None
 
     def __post_init__(self):
         a, b = self.source_scope, self.target_scope
+        if self.run_digest is not None:
+            digest(self.run_digest)
         if (
             not isinstance(a, ResourceScope)
             or not isinstance(b, ResourceScope)
@@ -277,6 +287,22 @@ class MigrationProgram:
                 or not requirement.obligation.required
             ):
                 raise ContractError("Program cannot weaken or cross required scope")
+        channels = self.verifier_issuers
+        if type(channels) is not tuple:
+            raise ContractError("Immutable verifier channels required")
+        if bool(channels) != (self.service_contract_digest is not None):
+            raise ContractError("A pinned contract and verifier channels must be provided together")
+        if channels:
+            digest(self.service_contract_digest)
+            if (self.run_digest is None or len(channels) > 64
+                    or any(type(item) is not tuple or len(item) != 2 for item in channels)):
+                raise ContractError("Verifier channels must belong to a pinned migration run")
+            for verifier, issuer in channels:
+                identifier(verifier, "verifier version")
+                identifier(issuer, "issuer")
+            if (tuple(sorted(channels)) != channels or len({key for key, _ in channels}) != len(channels)
+                    or {key for key, _ in channels} != {item.obligation.verifier_version for item in self.requirements}):
+                raise ContractError("One configured issuer for each program verifier required")
         by_id = {r.obligation.obligation_id: r for r in self.requirements}
         for area, name, gate, verifier, _ in _SPECIFICATIONS:
             row = by_id.get(f"{area}:{name}")
@@ -296,7 +322,10 @@ class MigrationProgram:
         from dataclasses import asdict
 
         return {
-            "schema_version": 1,
+            "schema_version": 3 if self.verifier_issuers else (2 if self.run_digest is not None else 1),
+            **({"verifier_issuers": dict(self.verifier_issuers),
+                "service_contract_digest": self.service_contract_digest} if self.verifier_issuers else {}),
+            **({"run_digest": self.run_digest} if self.run_digest is not None else {}),
             "source_scope": asdict(self.source_scope),
             "target_scope": asdict(self.target_scope),
             "revisions": asdict(self.revisions),
@@ -342,14 +371,15 @@ class MigrationProgram:
                 if requirement.area != area:
                     continue
                 d = by_id[requirement.obligation.obligation_id]
+                excluded = d.result == VerificationResult.NOT_APPLICABLE
                 items.append(
                     {
                         "id": d.obligation.obligation_id,
                         "objective": requirement.objective,
                         "due_gate": int(d.obligation.due_gate),
-                        "result": str(d.result),
+                        "result": str(VerificationResult.UNKNOWN if excluded else d.result),
                         "evidence_id": d.evidence_id,
-                        "reason": d.reason,
+                        "reason": "independent_exemption_unverified" if excluded else d.reason,
                     }
                 )
             areas.append(
@@ -357,9 +387,7 @@ class MigrationProgram:
                     "id": str(area),
                     "title": AREA_TITLES[area],
                     "requirements": items,
-                    "fully_verified": all(
-                        i["result"] in {"pass", "not_applicable"} for i in items
-                    ),
+                    "fully_verified": all(i["result"] == "pass" for i in items),
                 }
             )
         return {
@@ -367,14 +395,21 @@ class MigrationProgram:
             "status": "assessment-only",
             "execution_authorized": False,
             "gate": int(gate),
-            "gate_accepted": decision.accepted,
+            "gate_accepted": decision.accepted and all(
+                d.result == VerificationResult.PASS for d in decision.decisions
+                if d.obligation.required and d.obligation.due_gate <= gate
+            ),
             "all_areas_verified": all(a["fully_verified"] for a in areas),
             "carry_forward": list(decision.carry_forward),
             "areas": areas,
         }
 
 
-def six_area_program(source_scope, target_scope, revisions, *, issued_at, valid_until):
+def six_area_program(source_scope, target_scope, revisions, *, issued_at, valid_until,
+                     run=None, issuers=None, service_contract_digest=None):
+    if issuers is not None and (type(issuers) is not dict or not issuers or len(issuers) > 64
+                                or any(type(key) is not str for key in issuers)):
+        raise ContractError("An issuer mapping for all program verifiers is required")
     return MigrationProgram(
         source_scope,
         target_scope,
@@ -389,7 +424,133 @@ def six_area_program(source_scope, target_scope, revisions, *, issued_at, valid_
             )
             for area, name, gate, verifier, objective in _SPECIFICATIONS
         ),
+        run_digest=program_run_digest(run) if run is not None else None,
+        verifier_issuers=tuple(sorted(issuers.items())) if issuers else (),
+        service_contract_digest=service_contract_digest,
     )
+
+
+def check_program_run(run):
+    if type(run) is not dict or set(run) != {"run_id", "cutover_operation_id", "postcheck_operation_id"}:
+        raise ContractError("Exact migration run and phase operations required")
+    checked = {
+        "run_id": identifier(run["run_id"], "run_id", limit=128),
+        "cutover_operation_id": identifier(run["cutover_operation_id"], "cutover operation"),
+        "postcheck_operation_id": identifier(run["postcheck_operation_id"], "postcheck operation"),
+    }
+    if checked["cutover_operation_id"] == checked["postcheck_operation_id"]:
+        raise ContractError("Cutover and postcheck require distinct operations")
+    return checked
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationProgramReference:
+    program_sha256: str
+    run_id: str
+    cutover_operation_id: str
+    postcheck_operation_id: str
+
+    def __post_init__(self):
+        digest(self.program_sha256)
+        check_program_run(self.run)
+
+    @property
+    def run(self):
+        return {"run_id": self.run_id, "cutover_operation_id": self.cutover_operation_id,
+                "postcheck_operation_id": self.postcheck_operation_id}
+
+    @property
+    def document(self):
+        return {"program_sha256": self.program_sha256, "run": self.run}
+
+    @classmethod
+    def from_document(cls, raw):
+        if type(raw) is not dict or set(raw) != {"program_sha256", "run"}:
+            raise ContractError("Exact migration program reference required")
+        return cls(raw["program_sha256"], **check_program_run(raw["run"]))
+
+
+def program_run_digest(run):
+    return hashlib.sha256(canonical_json(check_program_run(run), limit=8192).encode()).hexdigest()
+
+
+def bind_program_observation(program, contract_sha256, obligation_id, observation, *, run=None):
+    """Build the artifact an independent verifier stores and signs by digest."""
+    if not isinstance(program, MigrationProgram) or type(observation) is not dict or not observation:
+        raise ContractError("A stored migration program and a measured observation are required")
+    if not any(item.obligation.obligation_id == obligation_id for item in program.requirements):
+        raise ContractError("Observation does not belong to this migration program")
+    if program.service_contract_digest is not None and program.service_contract_digest != digest(contract_sha256):
+        raise ContractError("Observation differs from the compiled service contract")
+    if program.run_digest is not None and (run is None or program_run_digest(run) != program.run_digest):
+        raise ContractError("Observation differs from the compiled migration run")
+    document = {
+        "artifact_type": "migration_program_observation_v1",
+        "program_sha256": program.fingerprint,
+        "contract_sha256": digest(contract_sha256),
+        "obligation_id": obligation_id,
+        "observation": observation,
+    }
+    if run is not None:
+        document["artifact_type"] = "migration_program_run_observation_v2"
+        document["run"] = check_program_run(run)
+    return document
+
+
+def matches_program_observation(document, program_sha256, contract_sha256, obligation_id,
+                                *, require_client_receipts=False, availability=None, run=None):
+    if type(document) is not dict:
+        return False
+    fields = {"artifact_type", "program_sha256", "contract_sha256", "obligation_id", "observation"}
+    if document.get("artifact_type") == "migration_program_run_observation_v2":
+        try:
+            observed_run = check_program_run(document.get("run"))
+        except ContractError:
+            return False
+        fields.add("run")
+        if run is not None and observed_run != run:
+            return False
+    elif document.get("artifact_type") != "migration_program_observation_v1" or run is not None:
+        return False
+    bound = (
+        set(document) == fields
+        and document["program_sha256"] == program_sha256
+        and document["contract_sha256"] == contract_sha256
+        and document["obligation_id"] == obligation_id
+        and type(document["observation"]) is dict
+        and bool(document["observation"])
+    )
+    return bound and (not require_client_receipts or _within_client_completion_budget(document["observation"], availability))
+
+
+def _within_client_completion_budget(observation, availability):
+    """A trusted verifier signs a bounded summary of independent client and database readbacks."""
+    if type(availability) is not dict or set(observation) != {
+        "method", "latency_budget_ref", "report_sha256", "scheduled", "first_attempt_accepted",
+        "client_confirmed", "database_reconciled", "maximum_completion_ms", "write_admission_pause_ms",
+    }:
+        return False
+    if (observation["method"] != "reconciled_client_receipts_v1"
+            or not availability.get("latency_budget_ref")
+            or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
+        return False
+    try:
+        digest(observation["report_sha256"])
+    except ContractError:
+        return False
+    total = observation["scheduled"]
+    counts = (observation[key] for key in ("first_attempt_accepted", "client_confirmed", "database_reconciled"))
+    if type(total) is not int or not 1 <= total <= 1_000_000:
+        return False
+    if not all(type(count) is int and count == total for count in counts):
+        return False
+    for measurement, budget in (("maximum_completion_ms", "max_client_completion_wait_ms"),
+                                ("write_admission_pause_ms", "max_write_admission_pause_ms")):
+        value = observation[measurement]
+        limit = availability.get(budget)
+        if type(value) is not int or type(limit) is not int or not 0 <= value <= limit:
+            return False
+    return True
 
 
 def six_area_catalog():

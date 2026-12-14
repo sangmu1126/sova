@@ -12,6 +12,7 @@ from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit
 from sova.domain.phase_completion import PhaseCompletion
 from sova.domain.workflows import OperationProfile, OperationStatus
 from sova.ports.plans import RecordNotFound
+from sova_security.contracts.authority import require_accept, require_authentication
 
 
 class MigrationPhaseRunner:
@@ -47,7 +48,7 @@ class MigrationPhaseRunner:
         registry = self.action_registry_provider(
             self.programs.tenant_id, application_id
         )
-        self.authenticate_registry(registry)
+        require_accept(self.authenticate_registry, registry)
         return registry
 
     @staticmethod
@@ -89,7 +90,7 @@ class MigrationPhaseRunner:
             admitted.request.plan_id,
             action_registry=self.registry(application_id),
         )
-        self.authenticate_program(binding.program)
+        require_authentication(self.authenticate_program, binding.program)
         plan = binding.plan
         approved = lifecycle.get_approval(application_id, admitted.request.approval_id)
         lease = self.ownership.acquire(
@@ -122,6 +123,7 @@ class MigrationPhaseRunner:
                 plan.plan_id,
                 admitted.request.approval_id,
                 evidence=evidence,
+                operation_id=operation_id,
             )
 
         def deadline(verification):
@@ -199,6 +201,7 @@ class MigrationPhaseRunner:
                 if receipt.status != EffectStatus.APPLIED:
                     raise UncertainEffect("Phase effect not confirmed")
             advance(OperationStatus.VERIFYING)
+            run_digest = self.programs.require_evidence(binding, evidence, operation_id=operation_id)
             observations = []
             for step in plan.steps:
                 lease = self.ownership.renew(lease, lease_seconds=180)
@@ -222,6 +225,7 @@ class MigrationPhaseRunner:
                 owner_id,
                 deadline(final),
                 tuple(observations),
+                run_digest=run_digest,
             )
             committed, proof = self.programs.finish_phase(
                 self.operations,
@@ -230,6 +234,7 @@ class MigrationPhaseRunner:
                 completion,
                 expected_revision=state.revision,
                 action_registry=self.registry(application_id),
+                evidence=evidence,
             )
             state = committed.state
             return self.outcome(committed, proof)

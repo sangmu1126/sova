@@ -1,20 +1,21 @@
 """Durable phase orchestration; verifier authentication remains a test double."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from dataclasses import replace
 
 import pytest
 
-from test_postgres_migration_programs import saved as saved
+from test_postgres_migration_programs import phase_evidence, saved as saved
 from test_postgres_write_gate import gate as gate
 from sova.adapters.postgres_effects import PostgresEffectJournal
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_operations import PostgresOperationRepository
+from sova.adapters.postgres_registrations import PostgresRegistrations
 from sova.application.migration_phase_runner import MigrationPhaseRunner
 from sova.application.migration_phases import PhaseAction, compile_migration_phase
 from sova.domain.contracts import ContractError, EffectStatus
-from sova.domain.evidence import EvidenceRecord, Gate, VerificationResult
+from sova.domain.evidence import Gate, VerificationResult
 from sova.domain.governance import SecurityHold
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.operations import OperationRequest
@@ -59,7 +60,8 @@ def runner(saved, services, now, **changes):
         authenticate_approval=lambda *_: None,
         authenticate_evidence=lambda _: None,
         governance_guard=lambda *_: now + timedelta(minutes=1),
-        clock=lambda: now,
+        # Preserve the one-second database clock margin while real SQL work elapses.
+        clock=lambda: max(now, datetime.now(UTC) - timedelta(seconds=1)),
     )
     args.update(changes)
     return MigrationPhaseRunner(*services, **args)
@@ -101,6 +103,29 @@ def test_completed_phase_is_not_full_migration_and_duplicate_delivery_is_read_on
         and again["completion_recovered_read_only"]
     )
     assert len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize("boundary", ["authenticate_registry", "authenticate_program"])
+def test_explicit_authority_rejection_prevents_phase_dispatch(saved, now, adapter, boundary):
+    _, operations, _ = services = setup(saved)
+    engine = runner(saved, services, now, **{boundary: lambda _: False})
+    with pytest.raises(ContractError, match="did not accept"):
+        engine.run("app", "phase-op", owner_id="worker", evidence=saved[3], adapter_factory=lambda *_: adapter)
+    assert operations.get("app", "phase-op").state.status == OperationStatus.REGISTERED
+    assert not adapter.calls
+
+
+def test_due_migration_obligation_requires_pass_even_after_a_new_exemption(saved, now, adapter):
+    _, operations, _ = services = setup(saved)
+    evidence = saved[3]
+    ownership = next(record for record in evidence if record.obligation_id == "governance:ownership")
+    excluded = replace(ownership, evidence_id="bare-exemption", observed_at=now, result=VerificationResult.NOT_APPLICABLE,
+                       justification="not tested", approved_by="claimed-approver")
+    with pytest.raises(ContractError, match="confirmed pass"):
+        runner(saved, services, now).run("app", "phase-op", owner_id="worker",
+            evidence=(*evidence, excluded), adapter_factory=lambda *_: adapter)
+    assert operations.get("app", "phase-op").state.status == OperationStatus.BLOCKED
+    assert not adapter.calls
 
 
 def test_committed_completion_reply_loss_reads_receipt_without_replaying(
@@ -297,6 +322,38 @@ def test_final_readback_failure_does_not_become_phase_success(saved, now, adapte
     )
 
 
+def test_service_contract_changed_between_final_read_and_commit_requires_recovery(saved, now, adapter, monkeypatch):
+    programs, operations, _ = services = setup(saved)
+    registrations = PostgresRegistrations(programs.lifecycle.connect, tenant_id=programs.tenant_id)
+    final_commit = programs.finish_phase
+    original = registrations.current("service_contract", "app")
+    changed = original.document
+    changed["metadata"]["revision"] += 1
+    changed["spec"]["availability"]["latency_budget_ref"] = "replacement-latency-budget"
+
+    def finish(*args, **kwargs):
+        assert operations.get("app", "phase-op").state.status == OperationStatus.VERIFYING
+        updated = registrations.register(
+            "service_contract", "app", changed,
+            expected_revision=original.revision, registered_by="contract-publisher",
+        )
+        assert updated.digest != original.digest
+        return final_commit(*args, **kwargs)
+
+    monkeypatch.setattr(programs, "finish_phase", finish)
+    with pytest.raises(ContractError, match="current program and service contract"):
+        runner(saved, services, now).run(
+            "app", "phase-op", owner_id="worker", evidence=saved[3], adapter_factory=lambda *_: adapter,
+        )
+    assert len(adapter.calls) == 1
+    assert operations.get("app", "phase-op").state.status == OperationStatus.RECOVERY_REQUIRED
+    with pytest.raises(RecordNotFound):
+        programs.get_phase_completion(operations, "app", "phase-op")
+    with programs.lifecycle.transaction() as conn:
+        assert conn.execute("SELECT owner_id FROM sova_control.app_execution").fetchone() == ("worker",)
+        assert conn.execute("SELECT status FROM sova_control.effects").fetchone() == (str(EffectStatus.APPLIED),)
+
+
 def test_adapter_cannot_request_another_steps_grant(saved, now, adapter):
     services = setup(saved)
 
@@ -351,22 +408,7 @@ def writer_phase_profile(saved, gate, now):
         ),
     )
     programs.save_binding(binding, action_registry=registry, actor_id="publisher")
-    evidence = tuple(
-        EvidenceRecord(
-            f"e-{i}",
-            o.obligation_id,
-            o.scope,
-            binding.program.revisions,
-            o.verifier_version,
-            now - timedelta(microseconds=1),
-            now + timedelta(minutes=1),
-            VerificationResult.PASS,
-            "test-only",
-            "e" * 64,
-        )
-        for i, o in enumerate(binding.plan.obligations)
-        if o.due_gate <= Gate.PROTECTION
-    )
+    evidence = phase_evidence(programs, binding, Gate.PROTECTION, now)
     new_saved = (programs, binding, registry, evidence)
     operations = PostgresOperationRepository(programs.lifecycle)
     operations.submit(
@@ -391,16 +433,23 @@ def writer_phase_profile(saved, gate, now):
     return new_saved, services, factory
 
 
+@pytest.mark.postgres_tls  # the writer gate accepts only verified TLS
 def test_actual_database_writer_is_executed_by_phase_worker(saved, gate, now):
     new_saved, services, factory = writer_phase_profile(saved, gate, now)
     programs, operations, _ = services
-    result = runner(new_saved, services, now).run(
-        "app",
-        "phase-op",
-        owner_id="worker",
-        evidence=new_saved[3],
-        adapter_factory=factory,
-    )
+    with programs.lifecycle.connect() as conn:
+        conn.autocommit = True
+
+        def clock():
+            return conn.execute("SELECT clock_timestamp()").fetchone()[0]
+
+        result = runner(new_saved, services, now, clock=clock).run(
+            "app",
+            "phase-op",
+            owner_id="worker",
+            evidence=new_saved[3],
+            adapter_factory=factory,
+        )
     assert result["phase"] == "quiesce" and result["status"] == "phase_verified"
     _, proof = programs.get_phase_completion(operations, "app", "phase-op")
     assert proof.observations[0].status == EffectStatus.APPLIED

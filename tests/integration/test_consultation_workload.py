@@ -2,9 +2,10 @@
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import timedelta
 import hashlib
-from threading import Event
+from threading import Barrier, Event
 from uuid import uuid4
 
 import psycopg
@@ -17,9 +18,10 @@ pytest.importorskip(
 pytest.importorskip("opentelemetry.sdk")
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from examples.consultation import attachment_handoff
 from examples.consultation.operator import prepare, set_writes
 from examples.consultation.objects import LocalObjects
-from examples.consultation.service import create_app
+from examples.consultation.service import ATTACHMENT_CONCURRENCY, create_app
 from examples.consultation.storage import ConsultationStore
 from examples.consultation.telemetry import WorkloadTelemetry
 
@@ -28,7 +30,12 @@ ORIGIN = "http://127.0.0.1:8794"
 
 
 @pytest.fixture
-def consultation(postgres_database, now, tmp_path):
+def consultation_objects(tmp_path):
+    return LocalObjects(tmp_path / "objects")
+
+
+@pytest.fixture
+def consultation(postgres_database, now, consultation_objects):
     dsn, _ = postgres_database
     schema, role = "chat_" + uuid4().hex, "chat_role_" + uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
@@ -47,7 +54,7 @@ def consultation(postgres_database, now, tmp_path):
         )
 
     store = ConsultationStore(connect, environment="source", schema=schema)
-    objects = LocalObjects(tmp_path / "objects")
+    objects = consultation_objects
     telemetry = WorkloadTelemetry(
         application_id="consultation-test",
         environment="source",
@@ -118,6 +125,46 @@ def test_customer_room_and_attachment_access_isolation(consultation):
     assert (
         counselor.get(f"/api/rooms/{room}/attachments/{attachment}").content == content
     )
+
+
+def test_attachment_saturation_preserves_messages_and_recovers(consultation, monkeypatch):
+    c = consultation
+    customer, unrelated, _ = c["clients"]
+    room, unrelated_room = (user["room_id"] for user in c["users"][:2])
+    registered = f"/api/rooms/{room}/attachments/{uuid4()}"
+    overflow = f"/api/rooms/{room}/attachments/{uuid4()}"
+    payload, headers = b"synthetic attachment", {"Content-Type": "application/octet-stream",
+                                                 "X-Filename": "statement.txt"}
+    assert customer.put(registered, content=payload, headers=headers).status_code == 200
+
+    local_read = c["objects"].get
+    begun, released = Barrier(ATTACHMENT_CONCURRENCY + 1), Event()
+
+    def blocked_read(key):
+        begun.wait(timeout=5)
+        assert released.wait(10)
+        return local_read(key)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(c["objects"], "get", blocked_read)
+        with ThreadPoolExecutor(max_workers=ATTACHMENT_CONCURRENCY) as pool:
+            admitted = [pool.submit(customer.get, registered) for _ in range(ATTACHMENT_CONCURRENCY)]
+            try:
+                begun.wait(timeout=5)
+                result = customer.put(overflow, content=payload, headers=headers)
+                assert result.status_code == 503 and result.headers["retry-after"] == "2"
+                assert result.json() == {"error": "attachment_capacity"}
+                response = unrelated.post(f"/api/rooms/{unrelated_room}/messages", json={
+                    "client_request_id": str(uuid4()), "content": "available during attachment incident"})
+                assert response.status_code == 200
+                assert unrelated.get(registered).status_code == 403
+                assert customer.get(overflow).status_code == 403
+            finally:
+                released.set()
+            assert all(future.result(timeout=5).content == payload for future in admitted)
+
+    assert customer.put(overflow, content=payload, headers=headers).status_code == 200
+    assert customer.get(overflow).content == payload
 
 
 def test_commit_ack_and_retry_do_not_duplicate_message_or_room_sequence(consultation):
@@ -245,6 +292,10 @@ def test_pause_drains_attachment_storage_and_metadata_commit(consultation):
         store.upload_attachment(
             actor, room, str(uuid4()), "blocked", b"no", lambda *_: called.append(True)
         )
+    with pytest.raises(WritesPaused):
+        store.upload_attachment(
+            actor, room, attachment, "file.txt", b"drained data", lambda *_: called.append(True)
+        )
     assert called == []
 
 
@@ -291,6 +342,64 @@ def test_storage_response_loss_leaves_no_ready_metadata_and_retry_converges(
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.parametrize("expires_during,expected", [
+    ("source_read", ["source_read"]),
+    ("target_write", ["source_read", "target_write"]),
+    ("staged_read", ["staged_read"]),
+])
+def test_attachment_handoff_stops_at_the_next_boundary_after_expiry(
+    consultation, tmp_path, monkeypatch, expires_during, expected,
+):
+    app = consultation["clients"][0]
+    schema = consultation["schema"]
+    room, key = consultation["users"][0]["room_id"], str(uuid4())
+    content = b"synthetic handoff attachment"
+    upload = app.put(f"/api/rooms/{room}/attachments/{key}", content=content,
+                     headers={"Content-Type": "application/octet-stream", "X-Filename": "trial.txt"})
+    assert upload.status_code == 200
+    source = consultation["objects"]
+    target = LocalObjects(tmp_path / "destination-objects")
+    staged = None
+    calls, clock = [], 100.0
+
+    def record(operation, step):
+        def call(*args):
+            nonlocal clock
+            calls.append(step)
+            result = operation(*args)
+            if step == expires_during:
+                clock = 101.0
+            return result
+        return call
+
+    with psycopg.connect(consultation["dsn"], autocommit=True) as owner:
+        if expires_during == "staged_read":
+            staged = attachment_handoff.stage_ready_attachments(
+                owner, schema=schema, expected_epoch=app.get("/health").json()["writer_epoch"],
+                source=source, destination=target,
+            )
+            staged = replace(staged, expires=101.0)
+        epoch = set_writes(owner, schema=schema, enabled=False)
+        with monkeypatch.context() as delay:
+            delay.setattr(attachment_handoff, "monotonic", lambda: clock)
+            delay.setattr(source, "get", record(source.get, "source_read"))
+            delay.setattr(target, "put", record(target.put, "target_write"))
+            delay.setattr(target, "get", record(target.get, "staged_read"))
+            with pytest.raises(attachment_handoff.AttachmentHandoffBlocked, match="deadline reached"):
+                attachment_handoff.transfer_attachments(
+                    owner, schema=schema, expected_epoch=epoch, source=source, destination=target,
+                    timeout_seconds=10 if staged else 1, staged=staged,
+                )
+        assert app.get("/health").json()["writes_enabled"] is False
+        assert calls == expected
+        assert (target.root / key).exists() is (expires_during != "source_read")
+        receipt = attachment_handoff.transfer_attachments(
+            owner, schema=schema, expected_epoch=epoch, source=source, destination=target,
+        )
+        assert receipt["attachments_verified"] == 1 and receipt["authorizes_execution"] is False
+        assert target.get(key) == content
 
 
 def test_app_role_cannot_disable_gate_or_rewrite_audit(consultation):

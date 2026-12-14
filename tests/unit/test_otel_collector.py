@@ -1,10 +1,10 @@
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from sova.adapters.otel_collector import TelemetryProducer, collector_configuration
-from sova.adapters.otlp_projection import project_otlp
+from sova.adapters.otlp_projection import project_otlp, project_otlp_health_events
 from sova.domain.contracts import ContractError
 
 
@@ -60,6 +60,19 @@ def test_expired_or_duplicate_producer_blocked(producer, now):
             collector_configuration(
                 producers, backend_endpoint="https://backend", now=now
             )
+
+
+def test_distinct_metric_backend_gets_distinct_credentials(producer, now):
+    producer = replace(producer, operational_signals=True)
+    config = collector_configuration((producer,), backend_endpoint="https://backend:8443",
+                                     metrics_backend_endpoint="https://metrics:8443", now=now)
+    assert config["service"]["pipelines"]["metrics/source"]["exporters"] == ["otlp_http/metrics"]
+    assert "otlp_http/metrics" not in config["service"]["pipelines"]["traces/source"]["exporters"]
+    assert config["extensions"]["bearertokenauth/metrics"]["filename"] == "/secrets/metrics-backend.token"
+    assert config["exporters"]["otlp_http/metrics"]["tls"]["cert_file"] == "/tls/metrics-client.pem"
+    with pytest.raises(ContractError):
+        collector_configuration((producer,), backend_endpoint="https://BACKEND:8443",
+                                metrics_backend_endpoint="https://backend:8443/otlp", now=now)
 
 
 def frame(producer, now):
@@ -131,6 +144,19 @@ def test_projection_transport_denial_precedes_any_parsing(producer, now):
     with pytest.raises(PermissionError):
         project_otlp(b"invalid", (producer,), authenticate_collector=deny, now=now)
 
+    msg = frame(producer, now)
+    with pytest.raises(ContractError, match="boundary"):
+        project_otlp(msg.SerializeToString(), (producer,), authenticate_collector=lambda: False, now=now)
+
+
+@pytest.mark.parametrize("field", ["events", "links"])
+def test_collector_projection_does_not_accept_spans_with_filtered_shape(producer, now, field):
+    msg = frame(producer, now)
+    span = msg.resource_spans[0].scope_spans[0].spans[0]
+    getattr(span, field).add()
+    with pytest.raises(ContractError, match="events or links"):
+        project_otlp(msg.SerializeToString(), (producer,), authenticate_collector=lambda: True, now=now)
+
 
 def test_client_or_internal_span_cannot_inflate_server_request_counts(producer, now):
     for kind in (0, 1, 3, 4, 5):
@@ -143,3 +169,71 @@ def test_client_or_internal_span_cannot_inflate_server_request_counts(producer, 
                 authenticate_collector=lambda: None,
                 now=now,
             )
+
+
+def test_spans_and_health_share_an_exclusive_producer_expiry(producer):
+    expiry = datetime(2026, 12, 12, 5, 25, 0, 1, tzinfo=UTC)
+    expiry_ns = 1797053100000001000
+    now = expiry - timedelta(seconds=1)
+    producer = replace(producer, operational_signals=True, valid_until=expiry)
+    trace = frame(producer, now)
+    span = trace.resource_spans[0].scope_spans[0].spans[0]
+
+    module = pytest.importorskip("opentelemetry.proto.collector.logs.v1.logs_service_pb2")
+    log = module.ExportLogsServiceRequest()
+    resource = log.resource_logs.add()
+    for key, value in producer.labels.items():
+        resource.resource.attributes.add(key=key).value.string_value = value
+    event = resource.scope_logs.add().log_records.add(event_name="sova.workload.ready",
+                                                      trace_id=span.trace_id, span_id=span.span_id)
+
+    args = {"producers": (producer,), "authenticate_collector": lambda: True, "now": now}
+    span.end_time_unix_nano = event.time_unix_nano = expiry_ns - 1
+    assert project_otlp(trace.SerializeToString(), **args)[0].end_ns == expiry_ns - 1
+    assert project_otlp_health_events(log.SerializeToString(), **args)[0].timestamp_ns == expiry_ns - 1
+    span.end_time_unix_nano = event.time_unix_nano = expiry_ns
+    with pytest.raises(ContractError, match="exceeds producer registration"):
+        project_otlp(trace.SerializeToString(), **args)
+    with pytest.raises(ContractError, match="outside the ingestion window"):
+        project_otlp_health_events(log.SerializeToString(), **args)
+
+
+@pytest.mark.parametrize("fault", [None, "body", "attributes", "event", "future", "old", "scope", "opt-out", "conflict", "trace", "authorization"])
+def test_projected_health_event_has_registered_scope_and_trace(producer, now, fault):
+    module = pytest.importorskip("opentelemetry.proto.collector.logs.v1.logs_service_pb2")
+    producer = replace(producer, operational_signals=fault != "opt-out")
+    message = module.ExportLogsServiceRequest()
+    resource = message.resource_logs.add()
+    for key, value in producer.labels.items():
+        attr = resource.resource.attributes.add(key=key)
+        attr.value.string_value = value
+    group = resource.scope_logs.add()
+    event = group.log_records.add(event_name="sova.workload.degraded", trace_id=b"\x01" * 16, span_id=b"\x02" * 8,
+                                  time_unix_nano=int(now.timestamp() * 10**9))
+    if fault == "body":
+        event.body.string_value = "private payload"
+    if fault == "attributes":
+        event.attributes.add(key="device.id").value.string_value = "private attribute"
+    if fault == "event":
+        event.event_name = "unknown.event"
+    if fault == "future":
+        event.time_unix_nano += 60 * 10**9
+    if fault == "old":
+        event.time_unix_nano -= 1800 * 10**9
+    if fault == "scope":
+        resource.resource.attributes[0].value.string_value = "foreign-tenant"
+    if fault == "trace":
+        event.trace_id = bytes(16)
+    duplicate = group.log_records.add()
+    duplicate.CopyFrom(event)
+    if fault == "conflict":
+        duplicate.event_name = "sova.workload.recovered"
+    args = (message.SerializeToString(), (producer,))
+    if fault is not None:
+        with pytest.raises(ContractError):
+            project_otlp_health_events(*args, authenticate_collector=lambda: fault != "authorization", now=now)
+        return
+    clean, = project_otlp_health_events(*args, authenticate_collector=lambda: True, now=now)
+    assert clean.scope == producer.scope and clean.deployment_digest == producer.deployment_digest
+    assert (clean.trace_id, clean.span_id, clean.timestamp_ns, clean.event) == (
+        "01" * 16, "02" * 8, event.time_unix_nano, event.event_name)

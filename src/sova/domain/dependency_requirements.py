@@ -12,6 +12,7 @@ import hashlib
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, utc
 from sova.domain.evidence import Gate, VerificationObligation
 from sova.domain.migration_program import (
+    CLIENT_COMPLETION_VERIFIER,
     MigrationArea,
     ProgramRequirement,
     six_area_program,
@@ -26,6 +27,12 @@ _CHECKS = {
             "behavior",
             Gate.BEHAVIOR,
             "resource-business-behavior-v1",
+        ),
+        (
+            MigrationArea.MIGRATION,
+            "client-completion",
+            Gate.POSTFLIGHT,
+            CLIENT_COMPLETION_VERIFIER,
         ),
         (
             MigrationArea.SANDBOX,

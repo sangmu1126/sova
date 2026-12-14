@@ -6,7 +6,8 @@ executes schema migrations, invents an AI summary or exposes an admin endpoint.
 
 import asyncio
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import copy_context
 from dataclasses import asdict
 import hashlib
 from http.cookies import SimpleCookie, CookieError
@@ -24,9 +25,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 import psycopg
 
 from .private_files import private_text
-from .objects import LocalObjects, S3Objects
+from .objects import LocalObjects, ObjectUnavailable, S3Objects
 from .storage import AccessDenied, AppError, ConsultationStore
-from .telemetry import WorkloadTelemetry
+from .telemetry import configured_telemetry
+
+
+BODY_READ_SECONDS = 10
+ATTACHMENT_CONCURRENCY = 4
 
 
 class TooLarge(AppError):
@@ -34,12 +39,28 @@ class TooLarge(AppError):
     code = "body_too_large"
 
 
+class BodyTimeout(AppError):
+    status = 408
+    code = "body_timeout"
+
+
+class AttachmentCapacity(AppError):
+    status = 503
+    code = "attachment_capacity"
+
+
 async def body_bytes(request, maximum):
     result = bytearray()
-    async for chunk in request.stream():
-        if len(result) + len(chunk) > maximum:
-            raise TooLarge()
-        result.extend(chunk)
+    try:
+        async with asyncio.timeout(BODY_READ_SECONDS):
+            async for chunk in request.stream():
+                if len(result) + len(chunk) > maximum:
+                    raise TooLarge()
+                result.extend(chunk)
+    except TimeoutError:
+        raise BodyTimeout() from None
+    if len(result) != request.state.body_size:
+        raise AppError()
     return bytes(result)
 
 
@@ -101,8 +122,12 @@ def configured_objects():
     backend = os.environ.get("CONSULTATION_OBJECT_BACKEND", "local")
     if backend == "local":
         return LocalObjects(os.environ.get("CONSULTATION_OBJECT_DIR", "/data/objects"))
+    if backend == "onprem-s3":
+        from .onprem_objects import configured_onprem_objects
+
+        return configured_onprem_objects()
     if backend != "s3":
-        raise ValueError("Explicit local or S3 object backend required")
+        raise ValueError("Explicit local, S3 or on-prem S3 object backend required")
     if any(
         key.startswith("AWS_ENDPOINT_URL") and value
         for key, value in os.environ.items()
@@ -119,6 +144,7 @@ def configured_objects():
             read_timeout=3,
             retries={"total_max_attempts": 1, "mode": "standard"},
             signature_version="s3v4",
+            ignore_configured_endpoint_urls=True,
         ),
     )
     try:
@@ -163,7 +189,7 @@ def create_app(
         )
     owns_objects = objects is None
     objects = objects if objects is not None else configured_objects()
-    telemetry = telemetry or WorkloadTelemetry(
+    telemetry = telemetry or configured_telemetry(
         application_id="consultation",
         environment=store.environment,
         deployment_revision=os.environ.get(
@@ -181,6 +207,37 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store, app.state.telemetry = store, telemetry
     login_attempts, login_lock = deque(maxlen=64), threading.Lock()
+    attachment_slots = threading.BoundedSemaphore(ATTACHMENT_CONCURRENCY)
+
+    @contextmanager
+    def attachment_slot():
+        if not attachment_slots.acquire(blocking=False):
+            raise AttachmentCapacity()
+        submitted = False
+
+        def start(function, *args):
+            nonlocal submitted
+            if submitted:
+                raise RuntimeError("Attachment slot is already in use")
+
+            def work():
+                try:
+                    return function(*args)
+                finally:
+                    attachment_slots.release()
+
+            future = asyncio.get_running_loop().run_in_executor(None, copy_context().run, work)
+            submitted = True
+            # A disconnected caller can stop waiting. The storage operation
+            # and its permit still belong to the thread until it actually ends.
+            future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            return asyncio.shield(future)
+
+        try:
+            yield start
+        finally:
+            if not submitted:
+                attachment_slots.release()
 
     @app.exception_handler(AppError)
     async def rejected(_request, exc):
@@ -212,10 +269,11 @@ def create_app(
             lengths = request.headers.getlist("content-length")
             if (
                 len(lengths) != 1
-                or not lengths[0].isdigit()
+                or not re.fullmatch(r"[0-9]{1,12}", lengths[0])
                 or int(lengths[0]) > 1048576
             ):
                 return JSONResponse({"error": "bounded_body_required"}, status_code=413)
+            request.state.body_size = int(lengths[0])
         with telemetry.tracer.start_as_current_span(
             "HTTP",
             kind=SpanKind.SERVER,
@@ -228,6 +286,8 @@ def create_app(
                 span.set_attribute("http.route", route)
                 span.set_attribute("http.request.method", request.method)
                 span.set_attribute("http.response.status_code", response.status_code)
+                if route == "/health" and request.method == "GET":
+                    telemetry.observe_health(response.status_code)
         response.headers.update(
             {
                 "Cache-Control": "no-store",
@@ -345,20 +405,13 @@ def create_app(
         current = await asyncio.to_thread(actor, request)
         if request.headers.get("content-type") != "application/octet-stream":
             raise AppError()
-        content = await body_bytes(request, 1048576)
-        # Keep the known writer gate across storage I/O and metadata commit.
-        result = await traced(
-            request,
-            "/api/rooms/{room_id}/attachments",
-            store.upload_attachment,
-            current,
-            room_id,
-            attachment_id,
-            attachment_filename(request.headers),
-            content,
-            objects.put,
-        )
-        return result
+        with attachment_slot() as start:
+            content = await body_bytes(request, 1048576)
+            # Keep the writer gate across storage I/O and metadata commit.
+            return await start(
+                store.upload_attachment, current, room_id, attachment_id,
+                attachment_filename(request.headers), content, objects.put,
+            )
 
     @app.get("/api/rooms/{room_id}/attachments/{attachment_id}")
     async def download(request: Request, room_id: str, attachment_id: str):
@@ -371,7 +424,11 @@ def create_app(
             room_id,
             attachment_id,
         )
-        content = await asyncio.to_thread(objects.get, meta["id"])
+        try:
+            with attachment_slot() as start:
+                content = await start(objects.get, meta["id"])
+        except OSError:
+            raise ObjectUnavailable() from None
         if (
             len(content) != meta["byte_length"]
             or hashlib.sha256(content).hexdigest() != meta["content_digest"]

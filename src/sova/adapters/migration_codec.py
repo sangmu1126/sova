@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from sova.adapters.plan_codec import fields
-from sova.domain.contracts import ContractError, ResourceScope, canonical_json
+from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest
 from sova.domain.evidence import Gate, RevisionSet, VerificationObligation
 from sova.domain.migration_program import (
     MigrationArea,
@@ -13,21 +13,24 @@ from sova.domain.migration_program import (
 
 
 def decode_migration_program(value):
-    fields(
-        value,
-        (
-            "schema_version",
-            "source_scope",
-            "target_scope",
-            "revisions",
-            "issued_at",
-            "valid_until",
-            "requirements",
-        ),
-    )
-    canonical_json(value, limit=131072)
-    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
+    version = value.get("schema_version") if type(value) is dict else None
+    if type(version) is not int or version not in (1, 2, 3):
         raise ContractError("Unsupported stored program schema")
+    common = ("schema_version", "source_scope", "target_scope", "revisions", "issued_at",
+              "valid_until", "requirements")
+    if version >= 2:
+        common += ("run_digest",)
+    if version == 3:
+        common += ("verifier_issuers", "service_contract_digest")
+    fields(value, common)
+    canonical_json(value, limit=131072)
+    if version >= 2:
+        digest(value["run_digest"])
+    if version == 3:
+        digest(value["service_contract_digest"])
+    issuers = value.get("verifier_issuers", {})
+    if version == 3 and (type(issuers) is not dict or not 1 <= len(issuers) <= 64):
+        raise ContractError("Bounded stored verifier channels required")
     requirements = value["requirements"]
     if type(requirements) is not list or not 1 <= len(requirements) <= 256:
         raise ContractError("Bounded stored program requirements required")
@@ -64,6 +67,9 @@ def decode_migration_program(value):
             datetime.fromisoformat(value["issued_at"]),
             datetime.fromisoformat(value["valid_until"]),
             tuple(rows),
+            run_digest=value.get("run_digest"),
+            verifier_issuers=tuple(sorted(issuers.items())),
+            service_contract_digest=value.get("service_contract_digest"),
         )
     except (ValueError, TypeError, KeyError) as exc:
         raise ContractError("Invalid stored migration program") from exc

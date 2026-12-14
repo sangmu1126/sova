@@ -1,9 +1,12 @@
 from dataclasses import replace
 from datetime import timedelta
+import hashlib
+import json
 from unittest.mock import Mock
 
 import pytest
 
+from sova.adapters.sandbox.harbor import review_harbor_candidate
 from sova.application.sandbox_admission import SandboxArtifactAdmission
 from sova.domain.contracts import ContractError
 from sova.domain.evidence import EvidenceRecord, RevisionSet, VerificationResult
@@ -71,6 +74,66 @@ def test_verified_output_only_becomes_eligible_for_human_review(prepared, now):
     assert "deployed-image-digest-readback" in result["remaining"]
 
 
+def test_a_new_applicability_observation_cannot_replace_independent_egress_verification(prepared, now):
+    request, artifact, records = prepared
+    prior = next(record for record in records if record.verifier_version == "sandbox-egress-denial-v1")
+    waived = replace(prior, evidence_id="unverified-waiver", observed_at=now, result=VerificationResult.NOT_APPLICABLE,
+                     justification="egress was not checked", approved_by="claimed-approver")
+    report = assess((request, artifact, (*records, waived)), now)
+    assert not report["eligible_for_approval"]
+    assert any(row["evidence_id"] == "unverified-waiver" for row in report["results"])
+
+
+def harbor_review_fixture(now):
+    return {
+        "schema_version": 1, "task_checksum": "4" * 64, "exception_info": None,
+        "reward_valid": True, "verifier_environment_mode": "separate",
+        "config": {"verifier": {"disable": False}}, "verifier_result": {"rewards": {"reward": 1.0}},
+        "started_at": (now - timedelta(seconds=10)).isoformat(),
+        "finished_at": (now - timedelta(seconds=1)).isoformat(),
+    }
+
+
+def review(request, trial, now, **changes):
+    raw = json.dumps(trial).encode()
+    patch = b"-label = 'old'\n+label = 'ready'\n"
+    options = {"task_checksum": "4" * 64, "result_bytes": raw,
+               "expected_result_digest": hashlib.sha256(raw).hexdigest(), "patch_bytes": patch,
+               "verified_patch_digest": hashlib.sha256(patch).hexdigest(), "candidate_image_digest": "f" * 64,
+               "registered_at": now - timedelta(seconds=15), "now": now}
+    return review_harbor_candidate(request, **(options | changes))
+
+
+def test_real_shape_harbor_receipt_creates_candidate_but_supplies_no_signed_evidence(prepared, now):
+    request, _, earlier = prepared
+    artifact = review(request, harbor_review_fixture(now), now)
+    assert artifact.request_digest == request.fingerprint
+    decision = assess((request, artifact, earlier), now)
+    assert decision["execution_authorized"] is False
+    assert decision["eligible_for_approval"] is False
+
+
+@pytest.mark.parametrize("overrides", [
+    {"reward_valid": False}, {"verifier_environment_mode": "same"}, {"exception_info": {"kind": "timeout"}},
+    {"task_checksum": "5" * 64}, {"verifier_result": {"rewards": {"reward": True}}},
+    {"verifier_result": {"rewards": {"reward": 0}}}, {"config": {"verifier": {"disable": True}}},
+])
+def test_harbor_failed_or_mismatched_trials_do_not_create_candidates(prepared, now, overrides):
+    trial = harbor_review_fixture(now) | overrides
+    with pytest.raises(ContractError, match="did not complete"):
+        review(prepared[0], trial, now)
+
+
+def test_harbor_requires_same_trial_and_independently_verified_candidate_bytes(prepared, now):
+    request = prepared[0]
+    trial = harbor_review_fixture(now)
+    for changes in ({"expected_result_digest": "5" * 64}, {"patch_bytes": b"different"}):
+        with pytest.raises(ContractError, match="matching provenance"):
+            review(request, trial, now, **changes)
+    with pytest.raises(ContractError, match="did not complete"):
+        review(request, trial, now, registered_at=now - timedelta(seconds=8))
+
+
 def test_agent_success_or_missing_independent_verifier_is_not_enough(prepared, now):
     request, artifact, evidence = prepared
     assert not assess((request, artifact, evidence[:-1]), now)["eligible_for_approval"]
@@ -108,9 +171,9 @@ def test_revoked_issuer_blocks_admission_before_any_success(prepared, now):
     request, artifact, evidence = prepared
     authority = Mock(side_effect=ContractError("revoked"))
     service = SandboxArtifactAdmission(
-        authorize=Mock(),
-        authenticate_request=Mock(),
-        authenticate_artifact=Mock(),
+        authorize=Mock(return_value=None),
+        authenticate_request=Mock(return_value=None),
+        authenticate_artifact=Mock(return_value=None),
         authenticate_evidence=authority,
         clock=lambda: now,
     )
@@ -124,6 +187,33 @@ def test_revoked_issuer_blocks_admission_before_any_success(prepared, now):
             environment_digest="2" * 64,
         )
     assert authority.call_count == 1
+
+
+@pytest.mark.parametrize("callback", ["authorize", "authenticate_request", "authenticate_artifact", "authenticate_evidence"])
+def test_refused_sandbox_artifact_cannot_be_advanced(prepared, now, callback):
+    checks = dict.fromkeys(("authorize", "authenticate_request", "authenticate_artifact",
+                           "authenticate_evidence"), lambda *_: None)
+    checks[callback] = lambda *_: False
+    service = SandboxArtifactAdmission(clock=lambda: now, **checks)
+    with pytest.raises(ContractError, match="did not accept"):
+        service.assess("reviewer", *prepared, policy_digest="1" * 64, environment_digest="2" * 64)
+
+
+def test_proof_predating_the_actual_sandbox_artifact_never_counts(prepared, now):
+    request, artifact, evidence = prepared
+    older = replace(evidence[0], observed_at=artifact.created_at - timedelta(seconds=1))
+    result = assess((request, artifact, (older, *evidence[1:])), now)
+    assert not result["eligible_for_approval"]
+
+
+def test_sandbox_role_is_rechecked_after_verifier_work(prepared, now):
+    authorization = Mock(side_effect=[True, False])
+    service = SandboxArtifactAdmission(
+        authorize=authorization, authenticate_request=lambda _: None,
+        authenticate_artifact=lambda _: None, authenticate_evidence=lambda row: row, clock=lambda: now,
+    )
+    with pytest.raises(ContractError, match="boundary"):
+        service.assess("reviewer", *prepared, policy_digest="1" * 64, environment_digest="2" * 64)
 
 
 def test_image_repository_alias_does_not_hide_identical_agent_and_verifier_bytes(

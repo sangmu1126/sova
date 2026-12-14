@@ -2,6 +2,7 @@
 
 from dataclasses import fields, is_dataclass, replace
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from sova_security.domain.assessment import assess_risk
 from sova_security.domain.patch_reassessment import reassess_patch
 
 
-def patch_bundle(scope, now):
+def patch_bundle(scope, now, *, deployed=None, scan_source=None, request_id=None):
     data = json.loads(
         (
             Path(__file__).parent / "fixtures/security/synthetic-patch-v1.json"
@@ -38,22 +39,55 @@ def patch_bundle(scope, now):
         return value
 
     inventory, scan, exposure, policy = tuple(shift(v) for v in originals)
-    scan = replace(scan, inventory_digest=inventory.fingerprint)
-    exposure = replace(exposure, inventory_digest=inventory.fingerprint)
+    if deployed is not None:
+        inventory = replace(inventory, image_digest=deployed.old_digest, configuration_digest=deployed.config_digest,
+                            resource_revision=deployed.resource_version, source_digest=deployed.source_digest)
+    scan = replace(scan, inventory_digest=inventory.fingerprint, image_digest=inventory.image_digest)
+    exposure = replace(exposure, inventory_digest=inventory.fingerprint, resource_revision=inventory.resource_revision)
     inputs = (inventory, scan, exposure, policy)
+    if scan_source is not None:
+        inventory, scan, exposure, policy = inputs = scan_source.baseline(inputs, now)
     assessment = assess_risk(*inputs, now=now)
+    decisions = assessment.decisions[:1]
+    if scan_source is not None:
+        from sova_security.domain.assessment import Severity
+
+        selected = {finding.advisory_id for finding in scan.findings if finding.severity == Severity.HIGH}
+        decisions = tuple(decision for decision in assessment.decisions if decision.advisory_id in selected)
     request = shift(restore(data["request"]))
     proposal = replace(
         request.proposal,
         assessment_digest=assessment.fingerprint,
         inventory_digest=inventory.fingerprint,
         policy_digest=policy.fingerprint,
-        findings=(assessment.decisions[0].fingerprint,),
+        base_source_digest=inventory.source_digest,
+        base_image_digest=inventory.image_digest,
+        base_configuration_digest=inventory.configuration_digest,
+        findings=tuple(decision.fingerprint for decision in decisions),
     )
+    profile = request.profile
+    requirements = request.requirements
+    if deployed is not None:
+        from sova_security.domain.remediation import FileChange, fix_test_id
+
+        changed = FileChange(deployed.changed_path, hashlib.sha256(deployed.before_patch_bytes).hexdigest(),
+                             hashlib.sha256(deployed.patch_bytes).hexdigest())
+        proposal = replace(proposal, patch_artifact_digest=changed.after_digest, changes=(changed,))
+        profile = replace(profile, allowed_files=(changed.path,), test_bundle_digest=deployed.tests_digest,
+                          runner_image_digest=deployed.runner_digest, verifier_image_digest=deployed.verifier_digest,
+                          egress_policy_digest=deployed.egress_digest)
+        fix_tests = tuple(map(fix_test_id, proposal.findings))
+        fix_template, = (test for test in requirements if test.test_id.startswith("security-fix:"))
+        requirements = (*(test for test in requirements if test != fix_template),
+                        *(replace(fix_template, test_id=test) for test in fix_tests))
     request = replace(
         request,
+        request_id=request.request_id if request_id is None else request_id,
         proposal=proposal,
-        targets=(replace(request.targets[0], snapshot_digest=inventory.fingerprint),),
+        profile=profile,
+        requirements=requirements,
+        targets=(replace(request.targets[0], snapshot_digest=inventory.fingerprint,
+                         base_image_digest=inventory.image_digest),),
     )
     receipt = shift(restore(data["receipt"]))
     receipt = replace(
@@ -61,17 +95,32 @@ def patch_bundle(scope, now):
         request_digest=request.fingerprint,
         proposal_digest=proposal.fingerprint,
     )
+    if deployed is not None:
+        proofs = []
+        for proof in receipt.proofs:
+            manifest = deployed.old_digest if proof.phase == "before" else deployed.new_digest
+            if not proof.test_id.startswith("security-fix:"):
+                proofs.append(replace(proof, image_digest=manifest))
+                continue
+            evidence = proof.evidence_digest if scan_source is None else scan_source.proof_digests[proof.phase]
+            proofs.extend(replace(proof, image_digest=manifest, test_id=test, evidence_digest=evidence) for test in fix_tests)
+        receipt = replace(receipt, changed_files=proposal.changes, test_bundle_digest=profile.test_bundle_digest,
+                          runner_image_digest=profile.runner_image_digest, verifier_image_digest=profile.verifier_image_digest,
+                          egress_policy_digest=profile.egress_policy_digest,
+                          artifacts=(replace(receipt.artifacts[0], source_digest=deployed.candidate_source_digest,
+                                             configuration_digest=deployed.config_digest, image_digest=deployed.new_digest),),
+                          proofs=tuple(proofs))
     return inputs, assessment, request, receipt
 
 
-def patch_rescan(inputs, baseline, proposal, artifact, at):
+def patch_rescan(inputs, baseline, proposal, artifact, at, *, resource_revision="resource-v2"):
     """Synthetic fixed-package observations, not a real scanner invocation."""
     inventory = replace(
         inputs[0],
         source_digest=artifact.source_digest,
         image_digest=artifact.image_digest,
         configuration_digest=artifact.configuration_digest,
-        resource_revision="resource-v2",
+        resource_revision=resource_revision,
         observed_at=at,
         components=(replace(inputs[0].components[0], version="1.1"),),
     )
@@ -135,7 +184,9 @@ def signed_input_authority(connect, scope, values, *, revisions, clock):
         record = assessment_input_record(
             value, revisions=revisions, evidence_id="input-" + uuid4().hex
         )
-        now = clock()
+        # Approvals are written to a database whose clock can trail this host's
+        # by milliseconds; stamped a second early they are never "in the future".
+        now = clock() - timedelta(seconds=1)
         trust = VerifierTrust(
             signer.issuer_id,
             signer.key_id,
@@ -174,7 +225,7 @@ def signed_input_authority(connect, scope, values, *, revisions, clock):
 
     def revoke(kind):
         change = changes[kind]
-        now = clock()
+        now = clock() - timedelta(seconds=1)
         registry.publish(
             replace(
                 change,

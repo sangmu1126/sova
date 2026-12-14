@@ -63,6 +63,19 @@ def test_complete_evidence_still_never_authorizes_execution(program, now):
     assert result["execution_authorized"] is False
 
 
+def test_new_unverified_exemption_does_not_fall_back_to_previous_pass(program, now):
+    evidence = records(program, now)
+    previous = evidence[0]
+    excluded = replace(previous, evidence_id="exemption", observed_at=now,
+                       result=VerificationResult.NOT_APPLICABLE, justification="not currently tested",
+                       approved_by="claimed-approver")
+    report = program.assess((*evidence, excluded), Gate.POSTFLIGHT, now=now)
+    assert not report["gate_accepted"] and not report["all_areas_verified"]
+    row = report["areas"][0]["requirements"][0]
+    assert row["result"] == "unknown" and row["reason"] == "independent_exemption_unverified"
+    assert row["evidence_id"] == "exemption"
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -110,8 +123,8 @@ def test_authority_rejection_happens_before_readiness_success(program, now):
     service = MigrationReadinessService(
         program_provider=lambda _: program,
         evidence_provider=lambda _: records(program, now),
-        authorize=Mock(),
-        authenticate_program=Mock(),
+        authorize=Mock(return_value=None),
+        authenticate_program=Mock(return_value=None),
         authenticate_evidence=authenticate,
         clock=lambda: now,
     )
@@ -131,10 +144,37 @@ def test_source_access_does_not_authorize_reading_target_evidence(program, now):
         program_provider=lambda _: program,
         evidence_provider=provider,
         authorize=authorize,
-        authenticate_program=Mock(),
-        authenticate_evidence=Mock(),
+        authenticate_program=Mock(return_value=None),
+        authenticate_evidence=Mock(return_value=None),
         clock=lambda: now,
     )
     with pytest.raises(PermissionError):
         service.assess("operator", program.source_scope, Gate.PREFLIGHT)
     provider.assert_not_called()
+
+
+@pytest.mark.parametrize("boundary", ["authorize", "authenticate_program", "authenticate_evidence"])
+def test_explicit_denial_cannot_produce_a_positive_readiness_result(program, now, boundary):
+    args = {name: Mock(return_value=name != boundary) for name in (
+        "authorize", "authenticate_program", "authenticate_evidence",
+    )}
+    provider = Mock(return_value=records(program, now))
+    service = MigrationReadinessService(program_provider=lambda _: program, evidence_provider=provider,
+                                        clock=lambda: now, **args)
+    with pytest.raises(ContractError, match="did not accept"):
+        service.assess("operator", program.source_scope, Gate.POSTFLIGHT)
+    assert provider.called == (boundary == "authenticate_evidence")
+
+
+def test_readiness_rechecks_endpoint_permissions_and_discards_pre_program_evidence(program, now):
+    older = tuple(replace(record, observed_at=program.issued_at - timedelta(seconds=1))
+                  for record in records(program, now))
+    authorize = Mock(return_value=True)
+    service = MigrationReadinessService(program_provider=lambda _: program, evidence_provider=lambda _: older,
+        authorize=authorize, authenticate_program=lambda value: value, authenticate_evidence=lambda value: value,
+        clock=lambda: now)
+    assert not service.assess("operator", program.source_scope, Gate.POSTFLIGHT)["gate_accepted"]
+    assert authorize.call_count == 5
+    authorize.side_effect = (True, True, True, True, False)
+    with pytest.raises(ContractError, match="did not accept"):
+        service.assess("operator", program.source_scope, Gate.POSTFLIGHT)
