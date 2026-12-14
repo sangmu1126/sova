@@ -196,3 +196,15 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 | 원복 재시험 | 별도 승인으로 복귀, 정지 구간 주문의 원본 정착과 목적지 미반영, HAProxy 재시작 뒤 원본 응답 확인 | `83121178b24b89e32324ac7d0042fc880d5cc7a1fb6afffdff4114f31cd2d0d2` |
 
 최초 원복 실패 뒤 PostgreSQL 오류 단계·SQLSTATE와 HAProxy가 관측한 응답·시간을 비공개 시험 기록에 추가했다. 원복 재시험은 통과했고 첫 503의 원인은 미확정으로 남아 있다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{linux-target-retry,linux-diagnostic.jDSJ6V}`의 각 `run.json`이다. 앞의 세 사례는 `cce2b85`, 재시험은 `e1d784d`에서 실행했다. 시험용 DB·컨테이너·브라우저 로그인 서버 정리를 확인했다.
+
+### 실제 개인 AWS EC2에서 Linux VM으로 전환과 원복
+
+`e1d784d`에서 서울 리전의 전용 EC2에 주문 앱과 PostgreSQL을 띄웠다. Sova의 HAProxy는 EC2 앱의 TLS 이름과 배포 표지를 확인했다. 목적지 앱과 Edge는 Mac에서 실행했고 목적지 PostgreSQL은 Linux VM 안에서 실행했다. 두 신원이 브라우저에서 로그인해 계획을 작성하고 전환과 복귀를 각각 승인했다. 전환 뒤 목적지 응답과 쓰기를 확인한 시점에서 원복을 시작했으므로 전환 후 안정화 단계는 이 사례에 포함하지 않았다.
+
+- 전환 중 접수한 주문은 HTTP 202 이후 목적지에 한 건 저장됐고, 원복 뒤 원본에서 같은 영수증을 읽었다.
+- 원복 중 접수한 별도 주문도 HTTP 202였다. 원복 뒤 원본에 한 건 저장됐으며 목적지에서는 발견되지 않았다.
+- 등록된 한 HTTPS 주소에서 목적지와 원본 전환을 확인했고, 각 경로에서 HAProxy 재시작 뒤에도 같은 환경이 응답했다.
+- 직접 호출한 논리 주문 4건을 모두 대조했다. 쓰기 차단 중 의도한 HTTP 503이 한 번 있었고 미확정 커밋은 0건이었다. 운영 무중단 자격은 발급하지 않았다.
+- 시험에 소유권을 붙인 AWS 인스턴스·디스크·접속 엔드포인트·네트워크와 임시 서비스 연결 역할을 정리했다. 목적지 DB와 시험 로그인 서버도 제거했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-browser-failback.fmRUJB`에 있다. 실행 보고서 SHA-256은 `5752ede98cbb5117b24c9b3f35a164d0c6367a48af09a28838510f61e01f9205`, 브라우저 업무 대조 보고서는 `847eff029caedc2876f495bb0ce269feda7311e348a5d3c5b893a64f859d48a9`, AWS 준비·정리 기록은 `b43c7ed0ea799fc9f2be5b51495922ae21b2c10390087e1b2ed0a3b8308d2905`다. 계획 등록과 승인 신뢰는 전용 시험 환경의 설정을 사용했다.
