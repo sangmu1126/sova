@@ -2,13 +2,44 @@
 
 from adapter_conformance import HandoffAdapterConformance
 from adapter_conformance import apply, readback, SEQUENCES
+from contextlib import contextmanager
 from postgres_world import PostgresWorld
 import pytest
 from psycopg import sql
+from uuid import uuid4
 
 from sova.domain.contracts import ContractError, EffectStatus
 
 pytestmark = pytest.mark.postgres
+
+
+@contextmanager
+def undeclared_login(world, side, *, delegated):
+    database, suffix = world.names[side], uuid4().hex[:12]
+    member = sql.Identifier("unrecorded_app_" + suffix)
+    granted = sql.Identifier("unrecorded_group_" + suffix) if delegated else member
+    with world.b["connect"](database) as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT").format(member))
+        if delegated:
+            conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(granted))
+            conn.execute(sql.SQL("GRANT {} TO {}").format(granted, member))
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), member))
+        conn.execute(sql.SQL("GRANT UPDATE (amount) ON public.orders TO {}").format(granted))
+    try:
+        with world.b["connect"](database) as conn, conn.transaction(force_rollback=True):
+            conn.execute(sql.SQL("SET SESSION AUTHORIZATION {}").format(member))
+            if delegated:
+                conn.execute(sql.SQL("SET ROLE {}").format(granted))
+            assert conn.execute("UPDATE public.orders SET amount=12.50").rowcount > 0
+        yield
+    finally:
+        with world.b["connect"](database) as conn:
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(member))
+            if delegated:
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(granted))
+            conn.execute(sql.SQL("DROP ROLE {}").format(member))
+            if delegated:
+                conn.execute(sql.SQL("DROP ROLE {}").format(granted))
 
 
 class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
@@ -57,3 +88,17 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         with pytest.raises(ContractError, match="Single writer"):
             apply(world.adapter(), "commit_route")
         assert world.route() == world.route_of("source")
+
+    def test_unregistered_role_switch_blocks_pause_before_affecting_the_app(self, world):
+        with undeclared_login(world, "src", delegated=True):
+            with pytest.raises(ContractError, match="Unregistered PostgreSQL source writer"):
+                apply(world.adapter(), "pause_admission")
+            assert world.can_write("source", "app")
+
+    def test_unregistered_target_writer_invalidates_the_final_route_check(self, world):
+        self._run(world, "activate_target")
+        with undeclared_login(world, "tgt", delegated=False):
+            assert readback(world.adapter(), "activate_target") == EffectStatus.UNKNOWN
+            with pytest.raises(ContractError, match="Single writer"):
+                apply(world.adapter(), "commit_route")
+            assert world.route() == world.route_of("source")

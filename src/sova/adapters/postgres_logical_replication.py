@@ -191,6 +191,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                              AND CASE WHEN c.relkind IN ('r','p') THEN
                                  NOT pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'SELECT')
                                  OR pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                                 OR pg_catalog.has_any_column_privilege(%(reader)s::oid, c.oid, 'INSERT,UPDATE')
                                  ELSE true END
                        )
                        OR EXISTS (

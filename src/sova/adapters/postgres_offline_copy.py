@@ -121,6 +121,43 @@ class PostgresOfflineCopyAdapter:
                CROSS JOIN LATERAL (SELECT to_regclass(name)::oid AS relation) AS resolved""",
             (", ".join(_WRITE), list(roles), [t for t, _ in self.tables]))}
 
+    def _unregistered_writer(self, conn, allowed=()):
+        # The database administrator is trusted and remains outside the
+        # application writer guarantee. An ordinary login must still be
+        # checked for write privileges reachable through SET ROLE.
+        conn.execute("SET LOCAL statement_timeout='2s'")
+        return conn.execute(
+            """WITH protected AS MATERIALIZED (
+                   SELECT c.oid,c.relkind FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                   WHERE n.nspname='public' AND
+                       (c.relkind='S' OR (c.relkind IN ('r','p') AND c.relname=ANY(%(tables)s)))
+               ), connected AS MATERIALIZED (
+                   SELECT r.oid FROM pg_catalog.pg_roles r
+                   WHERE NOT r.rolsuper AND r.rolname NOT IN (current_user, session_user)
+                     AND r.rolname<>ALL(%(allowed)s)
+                     AND ((r.rolcanlogin AND pg_catalog.has_database_privilege(r.oid,current_database(),'CONNECT'))
+                          OR EXISTS (
+                              SELECT FROM pg_catalog.pg_stat_activity a
+                              WHERE a.usesysid=r.oid AND a.datname=current_database()
+                          ))
+               )
+               SELECT EXISTS (
+                   SELECT FROM connected login, pg_catalog.pg_roles r
+                   WHERE (login.oid=r.oid OR pg_catalog.pg_has_role(
+                          login.oid,r.oid,CASE WHEN current_setting('server_version_num')::int>=160000
+                                               THEN 'SET' ELSE 'MEMBER' END))
+                     AND EXISTS (
+                         SELECT FROM protected p WHERE CASE WHEN p.relkind='S' THEN
+                             pg_catalog.has_sequence_privilege(r.oid,p.oid,'USAGE,UPDATE')
+                         ELSE pg_catalog.has_table_privilege(r.oid,p.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+                              OR pg_catalog.has_any_column_privilege(r.oid,p.oid,'INSERT,UPDATE')
+                         END
+                     )
+               )""",
+            {"tables": [table for table, _ in self.tables], "allowed": list(allowed)},
+        ).fetchone()[0]
+
     def _can_connect(self, which, roles=None):
         roles = roles or self.writer_roles
         with self.connect(self._db(which)) as conn:
@@ -214,8 +251,11 @@ class PostgresOfflineCopyAdapter:
             "target_connectable": connect}
 
     def _pause_admission(self):
-        self._execute("source", [sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
-            sql.Identifier(self.source_db), self._writers())])
+        with self.connect(self.source_db) as conn:
+            if self._unregistered_writer(conn, self.writer_roles):
+                raise ContractError("Unregistered PostgreSQL source writer remains")
+            conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
+                sql.Identifier(self.source_db), self._writers()))
 
     def _check_pause_admission(self):
         connect = self._can_connect("source")
@@ -243,8 +283,8 @@ class PostgresOfflineCopyAdapter:
                    ), EXISTS (
                        SELECT 1 FROM unnest(%s::text[]) AS roles(role)
                        CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                       WHERE n.nspname = 'public' AND c.relkind = 'S'
-                         AND has_sequence_privilege(role::name, c.oid, 'USAGE, UPDATE')
+                       WHERE n.nspname = 'public' AND CASE WHEN c.relkind='S' THEN
+                             has_sequence_privilege(role::name, c.oid, 'USAGE, UPDATE') ELSE false END
                    ), (
                        SELECT count(*) FROM pg_stat_activity
                        WHERE usename = ANY(%s) AND datname = current_database()
@@ -253,10 +293,11 @@ class PostgresOfflineCopyAdapter:
                    )""",
                 (list(self.writer_roles), list(self.writer_roles), list(self.writer_roles)),
             ).fetchone()
+            unregistered_writer = self._unregistered_writer(conn, self.writer_roles)
         return (all(value is False for value in writable.values())
-                and not (connectable or sequences or sessions or prepared)), {
+                and not (connectable or sequences or sessions or prepared or unregistered_writer)), {
             "source_writable": writable, "source_connectable_writers": connectable,
-            "source_sequence_writes": sequences, "source_sessions": sessions,
+            "source_sequence_writes": sequences, "source_sessions": sessions, "source_unregistered_writer": unregistered_writer,
             "prepared_transactions": prepared}
 
     def _require_source_fenced(self):
@@ -336,14 +377,18 @@ class PostgresOfflineCopyAdapter:
 
     def _activate_target(self):
         self._require_source_fenced()
-        self._execute("target", [
-            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
-                sql.Identifier(self.target_db), self._role()),
-            sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public "
-                    "TO {}").format(self._role()),
-            sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public "
-                    "TO {}").format(self._role()),
-        ])
+        with self.connect(self.target_db) as conn:
+            if self._unregistered_writer(conn, (self.app_role,)):
+                raise ContractError("Unexpected PostgreSQL target writer remains")
+            for statement in (
+                sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(self.target_db), self._role()),
+                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public "
+                        "TO {}").format(self._role()),
+                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public "
+                        "TO {}").format(self._role()),
+            ):
+                conn.execute(statement)
 
     def _check_activate_target(self):
         # A database grant does not override a cluster role's NOLOGIN. Never
@@ -355,12 +400,13 @@ class PostgresOfflineCopyAdapter:
                 "SELECT rolcanlogin, has_database_privilege(oid, current_database(), 'CONNECT') "
                 "FROM pg_roles WHERE rolname=%s", (self.app_role,),
             ).fetchone()
+            unexpected_writer = self._unregistered_writer(conn, (self.app_role,))
         login = role is not None and role[0] is True
         connect = role is not None and role[1] is True
         fenced, source = self._check_fence_source_writes()
-        return connect and login and all(target.values()) and fenced, {
+        return connect and login and all(target.values()) and fenced and not unexpected_writer, {
             **source, "target_writable": target,
-            "target_connectable": connect, "target_role_login": login}
+            "target_connectable": connect, "target_role_login": login, "target_unexpected_writer": unexpected_writer}
 
     def _commit_route(self):
         ready, _ = self._check_activate_target()
