@@ -1,7 +1,7 @@
 """Bind real durable HTTPS order intake to the browser-initiated move."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 import ssl
 import time
@@ -99,12 +99,12 @@ class FencedOrder:
 
 
 @contextmanager
-def fenced_order_probe(handoff, journal, intake_roles, tmp_path):
+def fenced_order_probe(handoff, journal, intake_roles, tmp_path, *, service_token):
     scope = journal.scope
     tenant, run = scope["tenant_id"], scope["run_id"]
     intake, _ = intake_roles(tenant, run)
     dispatcher, _ = intake_roles(tenant, run, dispatch=True)
-    service_token, requester = uuid4().hex, uuid4().hex
+    requester = uuid4().hex
     tls_dir = tmp_path / "durable-https"
     tls_dir.mkdir(mode=0o700)
     ca, cert, key = tls_material(tls_dir)
@@ -114,10 +114,18 @@ def fenced_order_probe(handoff, journal, intake_roles, tmp_path):
     headers = {"authorization": "Bearer " + requester, "x-qualification-tenant": tenant,
                "x-qualification-run": run, "idempotency-key": "accepted-while-fenced",
                "x-order-customer": "ui-durable-customer"}
-    upstream = application(business, handoff.route, scope, service_token, database_sides=sides)
-    with serve(upstream, certificate=cert, key=key) as origin:
-        gateway = order_gateway(origin, ca_file=ca, bearer_token=service_token, tenant=tenant, run=run,
+    edge = getattr(handoff, "workspace_edge", None)
+    if edge:
+        upstream = nullcontext(edge.origin)
+        upstream_ca = str(edge.ca)
+    else:
+        backend = application(business, handoff.route, scope, service_token, database_sides=sides)
+        upstream = serve(backend, certificate=cert, key=key)
+        upstream_ca = ca
+    with upstream as origin:
+        gateway = order_gateway(origin, ca_file=upstream_ca, bearer_token=service_token, tenant=tenant, run=run,
                                 client_token=requester, intake=intake, client_customer=headers["x-order-customer"])
         with (serve(gateway, certificate=cert, key=key, lifespan=True) as entry,
               httpx.Client(verify=trust, trust_env=False, timeout=5) as client):
-            yield FencedOrder(business, origin, entry, trust, client, headers, dispatcher, service_token)
+            yield FencedOrder(business, origin, entry, ssl.create_default_context(cafile=upstream_ca),
+                              client, headers, dispatcher, service_token)

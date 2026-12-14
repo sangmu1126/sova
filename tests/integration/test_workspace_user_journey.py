@@ -101,8 +101,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                             (reverse["snapshot"], reverse["manifest"], reverse["qualification"])],
                     "attestations": [w["sign"](v).document for v in
                         (reverse["snapshot"], reverse["qualification"])]}
-            with (orders(h) as (journal, client),
-                  fenced_order_probe(h, journal, intake_roles, tmp_path) as durable):
+            edge_binary = os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
+            with (orders(h, edge_binary=edge_binary) as (journal, client),
+                  fenced_order_probe(h, journal, intake_roles, tmp_path, service_token=client.token) as durable):
+                edge = getattr(h, "workspace_edge", None)
+                if edge:
+                    report["stable_haproxy_edge"] = {"tls": True, "verified_restarts": []}
                 assert client.submit(OrderIntent("before", "ui-customer", "before", "10")) == 200
                 browser = subprocess.Popen([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],
                     str(Path(__file__).resolve().parents[1] / "qualification_workspace_browser.mjs")],
@@ -136,6 +140,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
                     assert h.route.get() == business["names"]["tgt"]
+                    if edge:
+                        edge.restart(business["names"]["tgt"])
+                        report["stable_haproxy_edge"]["verified_restarts"].append("target")
                     durable.confirm_on("target")
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
@@ -156,6 +163,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         e["owner"] == successor.owner and e.get("state") is None
                         for e in successor.events()))
                     report["successor"] = successor.stop()
+                    if edge:
+                        edge.restart(business["names"]["src"])
+                        report["stable_haproxy_edge"]["verified_restarts"].append("source")
                     assert h.route.get() == business["names"]["src"]
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
                     assert durable.status()["state"] == "accepted"
@@ -185,6 +195,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         e["owner"] == returned_worker.owner and e.get("state") == "HANDOFF_COMPLETE"
                         for e in returned_worker.events()), timeout=45)
                     report["return_worker_wait_seconds"] = round(time.monotonic() - started, 3)
+                    if edge:
+                        edge.restart(business["names"]["src"])
+                        report["stable_haproxy_edge"]["verified_restarts"].append("source")
                     assert h.route.get() == business["names"]["src"]
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200

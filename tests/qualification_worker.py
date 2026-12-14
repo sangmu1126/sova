@@ -25,6 +25,7 @@ from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
 from sova.service.main import _connect, _logging, _settings, schema_ready
 from sova.service.config import ServiceConfig
 from sova.service.postgres_execution import postgres_factory
+from sova.service.route_stores import route_from
 from sova.service.worker import AdapterCatalog, Execution, HandoffWorker
 
 
@@ -115,7 +116,9 @@ def child(path):
         if spec["tag_requests"]:
             options.setdefault("application_name", spec["owner"])
         return psycopg.connect(connections[database], dbname=database, **options)
-    route = FixtureRoute(spec["route_file"], scope=spec["scope"], databases=(names["src"], names["tgt"]))
+    registration = spec["route_registration"]
+    route = (route_from(registration) if registration else
+             FixtureRoute(spec["route_file"], scope=spec["scope"], databases=(names["src"], names["tgt"])))
 
     def resolve(tenant, app):
         if (tenant, app) != (spec["tenant"], spec["application"]):
@@ -182,12 +185,15 @@ class WorkerProcess:
         connections = private_file(h.directory / (label + ".dsns"), json.dumps(database_dsns))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
+        registered_edge = getattr(h, "workspace_edge", None)
+        route = ({"route_registration": registered_edge.registration} if registered_edge else
+                 {"route_registration": None, "route_file": str(h.route.path), "scope": h.route.scope})
         private_file(self.path, json.dumps({
             "owner": self.owner, "tenant": h.tenant, "application": h.app,
             "names": names, "business_dsns_file": str(connections),
             "app_role": h.business["app"], "batch_role": h.business["batch"],
             "adapter_id": h.world["manifest"].adapter_id,
-            "route_file": str(h.route.path), "scope": h.route.scope,
+            **route,
             "key_file": str(key), "key_id": h.signer.key_id,
             "pause_after": pause_after, "trace": str(self.trace_file),
             "tag_requests": business_dsn is not None, "remote_after_apply": remote_after_apply,

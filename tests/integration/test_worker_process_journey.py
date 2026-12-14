@@ -7,8 +7,10 @@ quiescence is fabricated and lease expiry alone never permits recovery.
 from contextlib import contextmanager
 import hashlib
 from pathlib import Path
+import ssl
 from uuid import uuid4
 
+import httpx
 import pytest
 from qualification_orders import application, observe, serve
 from qualification_runtime import runtime_service_journey
@@ -35,16 +37,25 @@ def execution(h):
 
 
 @contextmanager
-def orders(h):
+def orders(h, *, edge_binary=None):
     profile = Path(__file__).resolve().parents[2] / "examples/qualification/orders-http-postgres-v1.json"
     journal = RequestJournal.create(h.directory / "client.sqlite", run_id="worker-" + uuid4().hex,
                                     tenant_id=h.tenant, profile_digest=hashlib.sha256(profile.read_bytes()).hexdigest())
-    route = FixtureRoute(h.directory / "route.json", scope={"tenant": h.tenant, "application": h.app,
-                         "run": journal.scope["run_id"]}, databases=(h.business["names"]["src"], h.business["names"]["tgt"]))
-    route.set(h.business["names"]["src"])
-    h.route = route
     try:
         token = uuid4().hex
+        if edge_binary:
+            from qualification_workspace_edge import workspace_edge
+
+            with workspace_edge(h, journal.scope, token, edge_binary) as edge:
+                h.workspace_edge, h.route = edge, edge.route
+                with httpx.Client(verify=ssl.create_default_context(cafile=str(edge.ca)), trust_env=False) as https:
+                    yield journal, OrderHttpClient(edge.origin, bearer_token=token, journal=journal, client=https)
+            return
+        route = FixtureRoute(h.directory / "route.json",
+                             scope={"tenant": h.tenant, "application": h.app, "run": journal.scope["run_id"]},
+                             databases=(h.business["names"]["src"], h.business["names"]["tgt"]))
+        route.set(h.business["names"]["src"])
+        h.route = route
         with serve(application(h.business, route, journal.scope, token)) as origin:
             client = OrderHttpClient(origin, bearer_token=token, journal=journal)
             try:

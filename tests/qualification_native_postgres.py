@@ -255,6 +255,8 @@ def main(argv=None):
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
+    parser.add_argument("--journey-haproxy", type=Path)
+    parser.add_argument("--journey-haproxy-sha256")
     parser.add_argument("--scanner-runtime", type=Path)
     parser.add_argument("--scanner-tool", type=Path)
     parser.add_argument("--alert-runtime", type=Path)
@@ -268,6 +270,14 @@ def main(argv=None):
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
+    if args.journey_haproxy or args.journey_haproxy_sha256:
+        if (args.suite != "journey" or not args.journey_haproxy or not args.journey_haproxy.is_absolute()
+                or not args.journey_haproxy.is_file()
+                or not re.fullmatch(r"[a-f0-9]{64}", args.journey_haproxy_sha256 or "")):
+            parser.error("An absolute HAProxy binary and exact SHA-256 are supported for browser journeys")
+        with args.journey_haproxy.open("rb") as executable:
+            if file_digest(executable, "sha256").hexdigest() != args.journey_haproxy_sha256:
+                parser.error("HAProxy binary differs from the qualification pin")
     suite_env, identity_owner, suite_timeout = {}, None, 270
     storage_ca = None
     if args.suite == "intake":
@@ -409,6 +419,8 @@ def main(argv=None):
                      "SOVA_TEST_RECOVERY_BROWSER_TOOLS": str(args.browser_tools),
                      "SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE": str(args.browser_executable),
                      "SOVA_TEST_RECOVERY_BROWSER_NODE": str(args.browser_node)}
+        if args.journey_haproxy:
+            suite_env["SOVA_TEST_WORKSPACE_HAPROXY"] = str(args.journey_haproxy)
     output = args.artifacts.resolve()
     output.mkdir(mode=0o700)
     os.umask(0o077)
@@ -489,8 +501,11 @@ def main(argv=None):
             "tests/handoff_support.py", "tests/postgres_fixtures.py",
         ))
     if args.suite == "journey":
+        if args.journey_haproxy:
+            report["haproxy_binary_sha256"] = args.journey_haproxy_sha256
         sources.extend(repo / "tests" / name for name in (
-            "qualification_workspace_orders.py", "qualification_orders.py", "postgres_fixtures.py",
+            "qualification_workspace_orders.py", "qualification_workspace_edge.py",
+            "qualification_orders.py", "postgres_fixtures.py",
             "integration/test_order_intake.py", "integration/test_worker_process_journey.py",
         ))
     if args.suite == "program":
@@ -679,6 +694,17 @@ def main(argv=None):
                 browser_verified = (journey["browser"].get("plan_workload_map_visible") is True
                                     and journey["independent_database_servers"] is True and durable == expected)
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
+                if args.journey_haproxy:
+                    restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}
+                    edge = journey["stable_haproxy_edge"]
+                    browser_verified = browser_verified and edge == {
+                        "tls": True, "verified_restarts": restarts[args.journey_case],
+                    }
+                    report["stable_haproxy_edge"] = edge
+                    with args.journey_haproxy.open("rb") as executable:
+                        browser_verified = browser_verified and (
+                            file_digest(executable, "sha256").hexdigest() == args.journey_haproxy_sha256
+                        )
             else:
                 case = "workspace-change-history"
                 history = json.loads((output / "change-history-browser/result.json").read_text())
