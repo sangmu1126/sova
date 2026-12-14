@@ -223,6 +223,42 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             assert conn.execute("SELECT amount FROM orders WHERE id=1").fetchone() == (77,)
             assert conn.execute("SELECT last_value,is_called FROM order_number_seq").fetchone() == (10, True)
 
+    def test_sequence_and_rows_roll_back_together_on_deferred_constraint_failure(self, world):
+        with world.b["connect"](world.names["src"]) as conn:
+            conn.execute("UPDATE public.work_items SET order_id=500 WHERE id=1")
+            conn.execute("SELECT setval('public.order_number_seq', 87, true)")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("INSERT INTO public.orders VALUES (91, 'retained', 'retained', 77)")
+            conn.execute("INSERT INTO public.work_items VALUES (91, 91, 'pending')")
+            conn.execute("ALTER TABLE public.work_items ADD FOREIGN KEY (order_id) REFERENCES public.orders(id) "
+                         "DEFERRABLE INITIALLY DEFERRED")
+            conn.execute("SELECT setval('public.order_number_seq', 92, true)")
+
+        with pytest.raises(errors.ForeignKeyViolation):
+            apply(world.adapter(), "copy_content")
+
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT id, amount FROM public.orders").fetchall() == [(91, 77)]
+            assert conn.execute("SELECT last_value, is_called FROM public.order_number_seq").fetchone() == (92, True)
+
+    @pytest.mark.parametrize("value,called,expected_next", [(60, False, 60), (60, True, 57), (1, True, 100)])
+    def test_sequence_handoff_keeps_cached_descending_sequence_state(self, world, value, called, expected_next):
+        for side in ("src", "tgt"):
+            with world.b["connect"](world.names[side]) as conn:
+                conn.execute("ALTER SEQUENCE public.order_number_seq INCREMENT BY -3 MINVALUE 1 MAXVALUE 100 "
+                             "START WITH 90 CACHE 4 CYCLE")
+        with world.b["connect"](world.names["src"]) as conn:
+            conn.execute("SELECT setval('public.order_number_seq', %s, %s)", (value, called))
+
+        adapter = world.adapter()
+        apply(adapter, "copy_content")
+        assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT last_value, is_called FROM public.order_number_seq").fetchone() == (value, called)
+            assert conn.execute("SELECT seqcache FROM pg_sequence WHERE seqrelid='public.order_number_seq'::regclass"
+                                ).fetchone() == (4,)
+            assert conn.execute("SELECT nextval('public.order_number_seq')").fetchone() == (expected_next,)
+
     def test_activation_refuses_nologin_even_when_database_grants_exist(self, world):
         for action in SEQUENCES["offline-copy"]:
             if action == "commit_route":

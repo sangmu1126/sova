@@ -433,16 +433,26 @@ class PostgresOfflineCopyAdapter:
                 self._copy_sequences(target)
 
     def _copy_sequences(self, target):
-        """Every sequence's position, so identifiers are never issued twice (AT-24)."""
+        """Restore sequence positions inside the transaction that owns the copy."""
         with self.connect(self.source_db) as source:
             source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             definitions = self._sequence_definitions(source)
             if definitions != self._sequence_definitions(target):
                 raise ContractError("PostgreSQL sequence definitions differ")
             positions = self._sequence_states(source, definitions)
-        for name, (last, called) in positions.items():
-            target.execute("SELECT pg_catalog.setval(%s::pg_catalog.regclass,%s,%s)",
-                           (sql.Identifier("public", name).as_string(target), last, called))
+        target.execute("SET LOCAL lock_timeout='2s'")
+        for name, _, _, _, _, _, cache, _ in definitions:
+            last, called = positions[name]
+            relation = sql.Identifier("public", name)
+            # RESTART is transactional. Apply nextval to the restarted storage
+            # with one value cached when the source had already used that value.
+            target.execute(sql.SQL("ALTER SEQUENCE {} RESTART WITH {} CACHE {}").format(
+                relation, sql.Literal(last), sql.Literal(1 if called else cache)))
+            if called:
+                target.execute("SELECT pg_catalog.nextval(%s::pg_catalog.regclass)",
+                               (relation.as_string(target),))
+                if cache != 1:
+                    target.execute(sql.SQL("ALTER SEQUENCE {} CACHE {}").format(relation, sql.Literal(cache)))
 
     def _check_copy_content(self):
         source, target = self._digests("source"), self._digests("target")
