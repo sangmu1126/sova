@@ -152,6 +152,7 @@ def application_resolver(app, *, route_for=kubernetes_route):
         "probe_insert": app["probe_insert"], "route": route,
         "zone_of": (lambda database: zones.get(database)) if zones else None,
         "source_conninfo": source_conninfo,
+        "verify_subscription_source": source_conninfo is not None,
         "replication": _replication(app.get("replication"))}
 
     def resolve(tenant_id, application_id):

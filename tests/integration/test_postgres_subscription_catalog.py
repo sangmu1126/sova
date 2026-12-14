@@ -6,6 +6,7 @@ from pathlib import Path
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg import sql
 import pytest
 
 from adapter_conformance import apply
@@ -13,6 +14,7 @@ from postgres_business import Route
 from qualification_runtime import private_file
 from test_order_intake import independent_business
 
+from sova.domain.contracts import ContractError
 from sova.qualification.order_schema import PROBE_INSERT, SCHEMA, TABLES
 from sova.service.catalog import catalog_from
 
@@ -74,6 +76,28 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             ).fetchone()
             assert conninfo_to_dict(stored) == conninfo_to_dict(adapter.source_conninfo)
             assert "password" not in conninfo_to_dict(stored)
+        different = make_conninfo(stored, application_name="another-registered-consumer")
+        subscription = sql.Identifier(adapter.name)
+        with world["connect"](target) as conn:
+            conn.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(subscription))
+            conn.execute(sql.SQL("ALTER SUBSCRIPTION {} CONNECTION {}").format(subscription, sql.Literal(different)))
+        try:
+            with pytest.raises(ContractError, match="differs from the registered PostgreSQL source"):
+                apply(adapter, "start_sync")
+            with pytest.raises(ContractError, match="differs from the registered PostgreSQL source"):
+                adapter.release_replication()
+            with world["connect"](target) as conn:
+                assert conn.execute(
+                    "SELECT subenabled FROM pg_subscription WHERE subname=%s", (adapter.name,),
+                ).fetchone() == (False,)
+            with world["connect"](source) as conn:
+                assert conn.execute(
+                    "SELECT count(*) FROM pg_replication_slots WHERE slot_name=%s", (adapter.name,),
+                ).fetchone() == (1,)
+        finally:
+            with world["connect"](target) as conn:
+                conn.execute(sql.SQL("ALTER SUBSCRIPTION {} CONNECTION {}").format(subscription, sql.Literal(stored)))
+                conn.execute(sql.SQL("ALTER SUBSCRIPTION {} ENABLE").format(subscription))
         with world["connect_as"](source, app) as conn:
             conn.execute("INSERT INTO orders VALUES (771,'late','after-copy',19.70)")
             conn.execute("INSERT INTO work_items VALUES (771,771,'done')")
@@ -94,5 +118,6 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "publisher_tls_verified": True, "incorrect_server_name_denied": True,
             "source_role_writes_denied": True, "subscription_has_inline_password": False,
             "post_snapshot_order_preserved": True, "replication_released": True,
+            "different_subscription_left_untouched": True,
             "operational_qualification": False,
         }))

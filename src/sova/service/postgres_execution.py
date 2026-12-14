@@ -90,6 +90,7 @@ def postgres_factory(adapter_id, resolve, *, cdc=False):
                 raise ContractError("CDC needs the source as the target server sees it")
             adapter = PostgresLogicalReplicationAdapter(adapter_id,
                                                         source_conninfo=d["source_conninfo"],
+                                                        verify_subscription_source=d.get("verify_subscription_source", False),
                                                         **common)
         else:
             adapter = PostgresOfflineCopyAdapter(adapter_id, **common)

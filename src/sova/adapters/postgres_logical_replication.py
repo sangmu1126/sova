@@ -53,11 +53,12 @@ def replication_name(source_db, target_db):
 
 class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def __init__(self, adapter_id, *, source_conninfo, sync_wait_seconds=120.0,
-                 final_sync_wait_seconds=30.0, **kwargs):
+                 final_sync_wait_seconds=30.0, verify_subscription_source=False, **kwargs):
         super().__init__(adapter_id, **kwargs)
         if type(source_conninfo) is not str or not source_conninfo.strip():
             raise ContractError("The source connection as seen from the target required")
         self.source_conninfo = source_conninfo
+        self.verify_subscription_source = verify_subscription_source
         self.sync_wait_seconds = sync_wait_seconds
         self.final_sync_wait_seconds = final_sync_wait_seconds
         self.name = replication_name(self.source_db, self.target_db)
@@ -114,6 +115,13 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 "WHERE s.subname=%s AND d.datname=%s", (self.name, self.target_db)).fetchone()
             if row is None:
                 return None
+            if self.verify_subscription_source:
+                matches = conn.execute(
+                    "SELECT subconninfo = %s FROM pg_subscription WHERE oid=%s",
+                    (self.source_conninfo, row[0]),
+                ).fetchone()
+                if matches != (True,):
+                    raise ContractError("Existing subscription differs from the registered PostgreSQL source")
             states = dict(conn.execute(
                 "SELECT c.relname, r.srsubstate FROM pg_subscription_rel r "
                 "JOIN pg_class c ON c.oid = r.srrelid WHERE r.srsubid=%s", (row[0],)).fetchall())
@@ -131,6 +139,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def _start_sync(self):
         if self._wal_level() != "logical" or self._without_identity():
             return  # nothing is created; the readback reports why
+        if self.verify_subscription_source:
+            self._subscription()  # Refuse a mismatched subscriber before creating anything on the publisher.
         slot = self._slot()
         if slot is not None and slot["plugin"] != "pgoutput":
             raise ContractError("The logical replication slot is not registered with pgoutput")
