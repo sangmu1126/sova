@@ -213,6 +213,12 @@ SDK 계측을 포함한 중계 실행 중 앱의 Transit 인증서를 40회 교�
 
 `a565019`의 실제 Chromium 상담 앱과 TLS PostgreSQL에서 PUT을 한 번 커밋시킨 직후 시험 서버가 응답을 HTTP 503으로 바꿨다. 새로고침 뒤 내용이 다른 파일은 요청을 보내기 전에 거부됐다. 원래 파일은 같은 ID로 HTTP 200을 받았고 실제 내려받은 파일과 원문이 같았다. 저장 객체, 완료 DB 행, 첨부 감사 기록은 각각 한 건이었다. 이 브라우저 시험은 로컬 파일 저장소와 합성 자료를 사용했다. 전용 DB와 파일 정리까지 확인했으며 원문 `local-dev-records/sova-dec15-production-BxRjzDff/attachment-browser.XAE415/results/run.json`의 SHA-256은 `4f371122b05602022bca09953f8b29f9f634fe77cd7fde13673c9bceaf23ed4b`다.
 
+#### 90분 직접 TLS와 중계 비교
+
+12월 15일 `97509d8`에서 각 경로를 90분 동안 순차 실행했다. 직접 TLS는 4,688회 성공과 42회 응답 불가를 기록했다. 쓰기 39건은 확인 조회 시간 초과 37건과 객체 미확인 2건으로 확정하지 못했다. 기존 파일 읽기 2건과 새 파일 읽기 1건도 시간 초과됐다. 최장 표본 간격은 14.685초였다. 중계 경로는 5,039회 중 응답 불가가 0건이고 최장 표본 간격은 2.263초였다. 두 시험 전용 컨테이너와 볼륨은 정리했다. 직접 경로 실패의 원인과 장기 운영 가용성은 미확정이다.
+
+직접·중계 실행 보고서의 SHA-256은 각각 `8717d73c8fb76d3b0826bddea3594bd684cd8734983b0a43e3731e4dd295c794`, `7e0084c7f8950def009e73b79796c401c241c11b1a6d25de6474558210658751`이다.
+
 ### 12월 13일 이전 원장의 버전 보존과 사설 CA
 
 Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Versity에서는 버전 관리 상태와 쓰기 버전이 모두 없었다. `c63d1af`부터 실제 원장 항목을 추가하기 전에 Object Lock과 버전 보존을 함께 조회한다. 이 환경에서 원장을 추가하려는 호출을 거부하고 독립 조회로 기록이 0건임을 확인했다. 버전 보관 경로가 있는 전용 저장소에서는 기록 1건을 추가한 뒤 버전이 지정된 내용과 잠금을 다시 읽었다. [버킷 버전 관리 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html) · [Object Lock 구성 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html)
