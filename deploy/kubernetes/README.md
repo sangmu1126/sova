@@ -134,6 +134,10 @@ rules:
 | `kubernetes-session` | `sova.service.composite_execution` | 다른 클러스터의 token | 경로는 Service selector 또는 Gateway API HTTPRoute |
 | `composite` | 같음 | 구성 요소의 것 | 볼륨·세션 구성 요소를 한 단위로 묶는다 |
 
+PostgreSQL의 `logical_replication`을 배포할 때 `source_conninfo_file`에는 구독을 실행하는 목적지 DB에서 접근 가능한 원본을 등록한다. 연결에는 단일 호스트, 등록한 원본 DB명, 별도 복제 역할, `sslmode=verify-full`, 목적지에 마운트한 CA의 절대 경로가 필요하다. SCRAM을 사용할 때는 `passfile`을 마운트하고, 클라이언트 인증서 인증에는 `sslcert`와 `sslkey`를 지정한다. PostgreSQL이 구독 카탈로그에 연결 문자열을 저장하므로 `password`는 이 연결 설정에서 거부한다. 기본 연결 시간은 5초이며 최소 TLS 버전은 1.2다. 목적지 PostgreSQL 17에서는 파일 자격을 읽을 수 있는 구독 소유자와 구독 생성 권한을 확인한다. 관리형 목적지에서 이 권한을 제공하는지는 배포 전에 별도로 검증한다. [PostgreSQL 연결 설정](https://www.postgresql.org/docs/17/libpq-connect.html) · [구독 권한과 인증](https://www.postgresql.org/docs/17/sql-createsubscription.html)
+
+`058cea9`에서 분리한 PostgreSQL 17 세 대로 이 설정을 검증했다. 실제 publisher의 구독 연결에서 TLS를 확인했고 다른 호스트명은 거부됐다. 복제 역할에는 업무 테이블의 쓰기 권한이 없었으며 구독 카탈로그에 평문 비밀번호가 없었다. 최초 복사 뒤의 주문을 목적지에서 대조하고 publication·slot·subscription이 모두 해제됐는지 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/subscription-real-tls.GhKZLf`이며 실행 보고서 SHA-256은 `55fb82f3b83ef784ad590d8870b2f07696949e7048a11d619b44f21d23763cd6`다.
+
 경로 저장소(`route`)는 `kubernetes_service` 또는 `gateway_httproute`다(`sova.service.route_stores`). Gateway 경로의 표본 요청은 앱이 응답 헤더로 내는 쪽 표식을 HTTPS로 읽는다.
 
 ## 배포 순서
