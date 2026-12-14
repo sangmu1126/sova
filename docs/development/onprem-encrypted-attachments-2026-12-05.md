@@ -219,6 +219,12 @@ SDK 계측을 포함한 중계 실행 중 앱의 Transit 인증서를 40회 교�
 
 직접·중계 실행 보고서의 SHA-256은 각각 `8717d73c8fb76d3b0826bddea3594bd684cd8734983b0a43e3731e4dd295c794`, `7e0084c7f8950def009e73b79796c401c241c11b1a6d25de6474558210658751`이다.
 
+#### 직접 TLS 암호화 저장소를 사용하는 상담 브라우저
+
+`e3be1e9`에서 실제 Chromium과 TLS PostgreSQL, OpenBao Transit, 직접 HTTPS Versity를 연결했다. 앱이 첫 PUT을 처리한 뒤 시험 서버가 응답만 HTTP 503으로 바꿨다. 새로고침 뒤 내용이 다른 파일은 브라우저에서 차단됐고 기존 파일은 같은 첨부 ID로 HTTP 200을 받았다. 다운로드 바이트가 원문과 일치했으며 다른 상담방의 계정에는 같은 요청이 HTTP 403이었다. 버킷의 암호화 객체, PostgreSQL의 완료 행과 감사 기록은 각각 한 건이었다. 전용 DB와 저장소 컨테이너·볼륨을 정리했다.
+
+합성 파일 한 건과 두 시험 계정을 사용했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/encrypted-browser-room.KHP87y/results`에 있다. 실행 보고서와 브라우저 결과의 SHA-256은 각각 `01494e7126fdc4e9fa809d3a72921863393c663a29ceb0d9ffd9e2ffce4471b8`, `87b3beec4427869d777a66c74431b014ead9a71cb4eb570ab7dd268b97551351`이다.
+
 ### 12월 13일 이전 원장의 버전 보존과 사설 CA
 
 Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Versity에서는 버전 관리 상태와 쓰기 버전이 모두 없었다. `c63d1af`부터 실제 원장 항목을 추가하기 전에 Object Lock과 버전 보존을 함께 조회한다. 이 환경에서 원장을 추가하려는 호출을 거부하고 독립 조회로 기록이 0건임을 확인했다. 버전 보관 경로가 있는 전용 저장소에서는 기록 1건을 추가한 뒤 버전이 지정된 내용과 잠금을 다시 읽었다. [버킷 버전 관리 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html) · [Object Lock 구성 API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html)
