@@ -39,6 +39,7 @@ from psycopg import sql
 
 from sova.adapters.evidence_bounds import bounded
 from sova.adapters.postgres_digest import set_portable_row_format, table_digest
+from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.adapters.row_digest import client_digest
 from sova.adapters.postgres_sequences import read_sequence_state
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
@@ -388,48 +389,17 @@ class PostgresOfflineCopyAdapter:
     def _truncate_staged_tables(self, target):
         target.execute(sql.SQL("TRUNCATE {} RESTRICT").format(self._physical_tables()))
 
-    def _copy_layout(self, conn):
-        return conn.execute(
-            """SELECT t.relname::text, a.attname::text, a.attgenerated, a.attidentity,
-                      tn.nspname::text, ty.typname::text, a.atttypmod
-               FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
-               JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid
-               JOIN pg_catalog.pg_type ty ON ty.oid=a.atttypid
-               JOIN pg_catalog.pg_namespace tn ON tn.oid=ty.typnamespace
-               WHERE n.nspname='public' AND t.relname=ANY(%s) AND a.attnum>0 AND NOT a.attisdropped
-               ORDER BY t.relname::text COLLATE "C", a.attnum""",
-            ([table for table, _ in self.tables],),
-        ).fetchall()
-
     def _copy_content(self):
         with self.connect(self.source_db) as source, self.connect(self.target_db) as target:
             source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             set_portable_row_format(source)
             source.execute(sql.SQL("SET LOCAL lock_timeout='2s'; LOCK TABLE {} IN ACCESS SHARE MODE").format(
                 self._physical_tables()), prepare=False)
-            layout = self._copy_layout(source)
             with target.transaction():
                 set_portable_row_format(target)
                 target.execute("SET LOCAL lock_timeout='2s'")
                 self._truncate_staged_tables(target)
-                if layout != self._copy_layout(target):
-                    raise ContractError("PostgreSQL copy column definitions differ")
-                writable = {table: [] for table, _ in self.tables}
-                for table, column, generated, *_ in layout:
-                    if not generated:
-                        writable[table].append(sql.Identifier(column))
-                for table, key in self.tables:
-                    if not writable[table]:
-                        raise ContractError("PostgreSQL copy requires an input column for each table")
-                    relation = sql.Identifier("public", table)
-                    columns = sql.SQL(", ").join(writable[table])
-                    with source.cursor().copy(sql.SQL(
-                        "COPY (SELECT {} FROM ONLY {} ORDER BY {}) TO STDOUT (ENCODING 'UTF8')").format(
-                            columns, relation, sql.Identifier(key))) as out, \
-                            target.cursor().copy(sql.SQL("COPY {} ({}) FROM STDIN (ENCODING 'UTF8')").format(
-                                relation, columns)) as into:
-                        for chunk in out:
-                            into.write(chunk)
+                copy_public_rows(source, target, self.tables)
                 self._copy_sequences(target)
 
     def _copy_sequences(self, target):

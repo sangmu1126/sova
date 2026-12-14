@@ -24,6 +24,7 @@ import psycopg
 from psycopg import sql
 
 from sova.adapters.postgres_digest import set_portable_row_format, table_digest
+from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.domain.contracts import ContractError, canonical_json
 
 
@@ -222,21 +223,18 @@ class PostgresHandoffProbes:
                 raise ContractError("Restore scratch does not match its registered PostgreSQL database")
             tables = sql.SQL(", ").join(sql.SQL("ONLY {}").format(sql.Identifier("public", table))
                                        for table, _ in self.tables)
-            with scratch.transaction():
-                set_portable_row_format(source)
+            source.execute("SET LOCAL lock_timeout='2s'")
+            source.execute(sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(tables))
+            set_portable_row_format(source)
+            with scratch.transaction() as restoration:
                 set_portable_row_format(scratch)
+                scratch.execute("SET LOCAL lock_timeout='2s'")
                 scratch.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
-                expected = {}
-                for table, key in self.tables:
-                    relation = sql.Identifier("public", table)
-                    expected[table] = table_digest(source, table)
-                    with source.cursor().copy(sql.SQL(
-                        "COPY (SELECT * FROM ONLY {} ORDER BY {}) TO STDOUT (ENCODING 'UTF8')").format(
-                            relation, sql.Identifier(key))) as out, \
-                            scratch.cursor().copy(sql.SQL("COPY {} FROM STDIN (ENCODING 'UTF8')").format(relation)) as into:
-                        for chunk in out:
-                            into.write(chunk)
+                expected = {table: table_digest(source, table) for table, _ in self.tables}
+                copy_public_rows(source, scratch, self.tables)
                 restored = {table: expected[table] == table_digest(scratch, table) for table, _ in self.tables}
+                if not all(restored.values()):
+                    raise psycopg.Rollback(restoration)
         return all(restored.values()), {"probe": "restore_drill", "tables": restored,
             "source_snapshot": snapshot, "source_isolation": isolation, "source_read_only": True,
             "source_database": actual_source, "scratch_database": actual_scratch,

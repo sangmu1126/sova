@@ -77,12 +77,15 @@ def test_concurrent_commit_between_table_copies_is_not_misclassified_as_restore_
 def test_actual_restored_row_corruption_is_still_rejected(business):
     b, probes = business, prepared(business)
     with b['connect'](b['names']['scratch']) as conn:
+        conn.execute("INSERT INTO public.orders VALUES (900, 'retained', 'sentinel', 9)")
         conn.execute("CREATE FUNCTION corrupt_restore() RETURNS trigger LANGUAGE plpgsql AS $$ "
                      "BEGIN NEW.amount := NEW.amount + 1; RETURN NEW; END $$")
         conn.execute("CREATE TRIGGER corrupt_restore BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION corrupt_restore()")
     passed, observation = probes.restore_drill(b['names']['scratch'])
     assert not passed and observation['tables']['orders'] is False
     assert counts(b, b['names']['tgt'])['orders'] == 50
+    with b['connect'](b['names']['scratch']) as conn:
+        assert conn.execute('SELECT id, amount FROM public.orders').fetchall() == [(900, 9)]
 
 
 @pytest.mark.parametrize('which', ['src', 'tgt'])
@@ -140,3 +143,14 @@ def test_restore_copies_only_registered_public_relations_and_keeps_existing_fore
     assert set(counts(b, scratch).values()) == {50}
     with b['connect'](scratch) as conn:
         assert conn.execute('SELECT id FROM shadow.orders').fetchall() == [(702,)]
+
+
+def test_restore_copies_identity_and_recomputes_generated_columns(business):
+    b, probes = business, prepared(business)
+    for name in (b['names']['tgt'], b['names']['scratch']):
+        with b['connect'](name) as conn:
+            conn.execute('ALTER TABLE public.orders ALTER id ADD GENERATED ALWAYS AS IDENTITY (START WITH 2000)')
+            conn.execute('ALTER TABLE public.orders ADD COLUMN gross numeric GENERATED ALWAYS AS (amount * 2) STORED')
+    assert probes.restore_drill(b['names']['scratch'])[0]
+    with b['connect'](b['names']['scratch']) as conn:
+        assert conn.execute('SELECT id, gross FROM public.orders WHERE id=1').fetchone() == (1, 20)
