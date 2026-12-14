@@ -230,3 +230,22 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 같은 `162b45a`를 사용한 별도 실행에서 개인 AWS EC2의 실제 TLS 앱·PostgreSQL에서 Linux VM의 패치 앱 `sha256:6f726f4606e5f6c7b2300e5b27b9f9df85a21a867259d6ce41dc20317abc65b9`과 PostgreSQL로 전환했다. 브라우저에서 실제 목적지 응답과 같은 계획의 워크로드 지도 표시를 확인했다. 논리 주문 3건이 모두 확인됐고 의도한 쓰기 차단 응답 HTTP 503은 한 건이었다. 별도 주문 접수는 차단 중 HTTP 202를 반환하고 대상 DB에 한 행만 남겼다. 이 실행의 데이터 무결성은 충족했고 계약 부하에서의 지속 가용성은 미자격이다. 시험 EC2·네트워크·접속 자원과 임시 역할을 회수했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-patched-linux-map.fop8kS`이다. 실행·사용자·AWS 정리 원문의 SHA-256은 각각 `4a8b20f8f94d437466b6fc44ce2f628b5bd4a036cf9457d05a8f491f41428524`, `91dc710bd641bf1fecf31aa0bf1edf8c7401d9b59397be52f9323c66f9745d03`, `ef5a10c5394a971e8f6bff151f08f52a97abf8def82959546c188bbc843e3fc2`다.
+
+### 패치한 앱과 PostgreSQL을 함께 실행
+
+`cd4c37a`에서 주문 앱과 PostgreSQL 17.12의 검증된 arm64 이미지를 같은 전용 Linux VM에 실행했다. 앱은 UID 10001, DB는 UID 70으로 기동했다. 실제 브라우저의 정상 이전·장애 보류·원복 세 사례를 통과했다. 목적지 DB가 인증서 없는 연결을 거부했고 완료 뒤 DB·브리지·자격 볼륨이 제거됐다. Mac의 독립 원본을 사용했다. 이번 두 이미지 동시 검증 범위는 로컬이고, 앞의 AWS 실행과 구분해 보존했다.
+
+정상·보류·원복 실행 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/patched-app-and-pg-journey.6cfBXB`이며 SHA-256은 각각 `b303695668e43cce524d6ce50978b1123733f4a1eba6cc920ef79b21f458400f`, `81cc8a90dc7b4c2572dbd09ad6dc40cd2336bcec8eb2207cfe08533b92908972`, `a5c380bdef0d492db9c8ebb478f057ed4a58f8394af4a4da0ab0e28d3be64c8f`다.
+
+### 125ms 주문 도착 간격에서 접수 연결 예열 비교
+
+`789af4d`에서 독립 TLS PostgreSQL 세 개, 외부 HTTP 클라이언트 프로세스 두 개, 일괄 상태 조회, 네 차례 순차 실행을 사용했다. 각 실행에서 예정 주문 720건을 첫 시도에 접수했고, 주문·금액·영수증을 모두 대조했다. 예열은 작업자 두 곳의 DB 연결·상태를 미리 확인하는 시험 선택지다.
+
+| 실행 | 첫 접수 최장 | 쓰기 정지 | 최종 영수증 최장 |
+|---|---:|---:|---:|
+| 기본 A | 69.37ms | 358.73ms | 3.10초 |
+| 예열 A | 48.91ms | 401.78ms | 3.10초 |
+| 예열 B | 64.36ms | 465.28ms | 3.12초 |
+| 기본 B | 48.69ms | 368.45ms | 3.11초 |
+
+모두 이 시험의 125ms 도착 일정, 5초 쓰기 정지, 15초 업무 완료 기준을 충족했다. 네 실행에서 예열 효과가 일관되지 않아 기본 동작을 그대로 사용했다. 부하가 달랐던 이전 측정이나 실제 고객 네트워크의 결과로 확대하지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/intake-calibration.6TVJRE`에 있다. 기본 A·예열 A·예열 B·기본 B 실행 SHA-256은 각각 `ff0b2008ca04bd1168a20f17f81471587eae6bad7c2b609c6d3c1f51c23f8d90`, `db4ea9e3d6306ccd98d41634041cbbb7d3546f742c4d8ba9ef62c213bb9bba5f`, `1362ff7497d12d0d5880141e04522cc06ea441cd557451cc5e361bad5e443d3b`, `48d76238f0c2dfacf10d6a815f40c9b28793adcfc9c6b26606826a208c9d38a4`다.
