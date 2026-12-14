@@ -21,6 +21,8 @@ _PROFILE = re.compile(r"arn:aws:bedrock:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
 _BODY_LIMIT = 65536
 _LOCAL_RESPONSE_SECONDS = 15
+_BEDROCK_CONNECT_SECONDS = 3
+_BEDROCK_READ_SECONDS = 12
 _VERTEX_PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 _VERTEX_MODEL = re.compile(r"gemini-3(?:\.[0-9]+)?-(?:flash(?:-lite)?|pro)(?:-[0-9]{3})?")
 _VERTEX_HOSTS = {"us": "aiplatform.us.rep.googleapis.com", "eu": "aiplatform.eu.rep.googleapis.com"}
@@ -62,6 +64,13 @@ def _response_budget(current, expires_at, policy_valid_until=None):
     if seconds <= 0:
         raise ContractError("No authorized model response window remains")
     return min(_LOCAL_RESPONSE_SECONDS, seconds)
+
+
+def _bedrock_dispatch_window(endpoint, clock, policy_valid_until):
+    current = _require_current(endpoint, clock)
+    available = _response_budget(current, endpoint.valid_until, policy_valid_until)
+    if available < _BEDROCK_CONNECT_SECONDS + _BEDROCK_READ_SECONDS:
+        raise ContractError("AI authorization will expire within the Bedrock transport window")
 
 
 def _registered_tls(ca_file, ca_sha256):
@@ -112,7 +121,7 @@ class BedrockTextRoute:
                 or len(self.profile_models) != len(set(self.profile_models))):
             raise ContractError("Exact AWS regional model or approved inference profile required")
 
-    def invoke(self, endpoint, payload, *, client_factory, clock):
+    def invoke(self, endpoint, payload, *, client_factory, clock, policy_valid_until=None):
         expected_models = self.profile_models or (self.model_arn,)
         regions = {_FOUNDATION.fullmatch(model)[1] for model in expected_models}
         processing = next(rule.locations for rule in endpoint.rules if rule.phase is DataPhase.PROCESSING)
@@ -127,12 +136,14 @@ class BedrockTextRoute:
                 if (profile["status"] != "ACTIVE" or profile["inferenceProfileArn"] != self.model_arn
                         or sorted(current) != sorted(expected_models)):
                     raise ContractError("Bedrock inference profile destinations changed")
+            _bedrock_dispatch_window(endpoint, clock, policy_valid_until)
             with client_factory("bedrock-runtime", region) as runtime:
-                _require_current(endpoint, clock)
+                _bedrock_dispatch_window(endpoint, clock, policy_valid_until)
                 response = runtime.converse(
                     modelId=self.model_arn, messages=[{"role": "user", "content": [{"text": payload}]}],
                     inferenceConfig={"maxTokens": self.max_tokens},
                 )
+            _response_budget(_require_current(endpoint, clock), endpoint.valid_until, policy_valid_until)
             message = response["output"]["message"]
             if (response["stopReason"] != "end_turn" or message["role"] != "assistant"
                     or type(message["content"]) is not list or not message["content"]
@@ -151,7 +162,8 @@ def bedrock_client(service, region):
     from botocore.config import Config
 
     return closing(Session().client(service, region_name=region, verify=True, config=Config(
-        connect_timeout=3, read_timeout=12, ignore_configured_endpoint_urls=True,
+        connect_timeout=_BEDROCK_CONNECT_SECONDS, read_timeout=_BEDROCK_READ_SECONDS,
+        ignore_configured_endpoint_urls=True,
         proxies={}, retries={"total_max_attempts": 1, "mode": "standard"},
     )))
 

@@ -186,10 +186,10 @@ class HostedTextAI:
                     raise ContractError("AI policy expired before send")
                 return current
 
+            policy_valid_until = binding.policy.valid_until
             if isinstance(binding.transport, BedrockTextRoute):
                 return binding.transport.invoke(endpoint, payload, client_factory=self.client_factory,
-                                                clock=authorize_dispatch)
-            policy_valid_until = binding.policy.valid_until
+                                                clock=authorize_dispatch, policy_valid_until=policy_valid_until)
             if isinstance(binding.transport, VertexGeminiTextRoute):
                 return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch, transport=self.gemini_transport,
                                                 policy_valid_until=policy_valid_until)

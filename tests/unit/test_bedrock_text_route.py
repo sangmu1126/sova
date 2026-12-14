@@ -16,14 +16,16 @@ SEOUL = f"arn:aws:bedrock:ap-northeast-2::foundation-model/{MODEL}"
 PROFILE = "arn:aws:bedrock:ap-northeast-2:111122223333:inference-profile/apac.amazon.nova-lite-v1:0"
 
 
-@pytest.mark.parametrize("mode", ["allowed", "drift", "region-denied", "expired", "truncated"])
+@pytest.mark.parametrize("mode", [
+    "allowed", "drift", "region-denied", "expired", "truncated", "short-endpoint", "short-policy", "late-response",
+])
 def test_bedrock_uses_only_the_verified_model_and_complete_text(scope, now, mode):
     route = BedrockTextRoute(PROFILE, (TOKYO, SEOUL), 64)
     locations = ("ap-northeast-2",) if mode == "region-denied" else ("ap-northeast-1", "ap-northeast-2")
     facts = AIEndpointFacts(
         scope, "bedrock-chat", "deployment", "bedrock", ("chat",),
         tuple(LocationRule(p, locations if p is DataPhase.PROCESSING else ()) for p in DataPhase),
-        now - timedelta(minutes=1), now + timedelta(minutes=1),
+        now - timedelta(minutes=1), now + timedelta(seconds=5 if mode == "short-endpoint" else 60),
     )
     session = get_session()
     service = {
@@ -46,20 +48,27 @@ def test_bedrock_uses_only_the_verified_model_and_complete_text(scope, now, mode
                 "inferenceProfileArn": PROFILE,
                 "models": [{"modelArn": v} for v in ((SEOUL,) if mode == "drift" else (SEOUL, TOKYO))],
             }, {"inferenceProfileIdentifier": PROFILE})
-        if mode in {"allowed", "truncated"}:
+        if mode in {"allowed", "truncated", "late-response"}:
             runtime.add_response("converse", {
                 "output": {"message": {"role": "assistant", "content": [{"text": "summary"}]}},
-                "stopReason": "end_turn" if mode == "allowed" else "max_tokens",
+                "stopReason": "max_tokens" if mode == "truncated" else "end_turn",
                 "usage": {"inputTokens": 3, "outputTokens": 5, "totalTokens": 8},
                 "metrics": {"latencyMs": 3},
             }, {"modelId": PROFILE, "messages": [{"role": "user", "content": [{"text": "synthetic"}]}],
                 "inferenceConfig": {"maxTokens": 64}})
         when = facts.valid_until if mode == "expired" else now
+        clocks = iter((when, when, facts.valid_until if mode == "late-response" else when))
+
+        def send():
+            policy = {"policy_valid_until": now + timedelta(seconds=5)} if mode == "short-policy" else {}
+            return route.invoke(facts, "synthetic", client_factory=factory, clock=lambda: next(clocks), **policy)
+
         if mode == "allowed":
-            assert route.invoke(facts, "synthetic", client_factory=factory, clock=lambda: when) == "summary"
+            assert send() == "summary"
         else:
             with pytest.raises(ContractError):
-                route.invoke(facts, "synthetic", client_factory=factory, clock=lambda: when)
+                send()
         control.assert_no_pending_responses()
         runtime.assert_no_pending_responses()
-        assert len(requested) == {"region-denied": 0, "drift": 1}.get(mode, 2)
+        metadata_only = {"drift", "expired", "short-endpoint", "short-policy"}
+        assert len(requested) == (0 if mode == "region-denied" else 1 if mode in metadata_only else 2)
