@@ -25,6 +25,11 @@ import httpx
 from sova.domain.contracts import ContractError
 
 _SKEW = 60  # seconds of clock difference tolerated on iat/exp
+_GRANT_REFUSED = "invalid_grant"
+_CLIENT_ERROR_CODES = frozenset({
+    "invalid_request", "invalid_client", _GRANT_REFUSED,
+    "unauthorized_client", "unsupported_grant_type", "invalid_scope",
+})
 
 
 def _b64(segment):
@@ -53,8 +58,7 @@ class OidcProbes:
         return config
 
     def _token(self, issuer, data):
-        """The token response, or the OAuth error code when refused; None when
-        the issuer cannot be reached at all."""
+        """Return a token response or a bounded outcome without provider text."""
         try:
             with self._http() as http:
                 config = self._discover(http, issuer)
@@ -64,12 +68,18 @@ class OidcProbes:
             return None, "unreachable"
         except ContractError:
             return None, "discovery_names_another_issuer"
-        if response.status_code == 200:
-            return response.json(), None
         try:
-            return None, str(response.json().get("error", response.status_code))
+            body = response.json()
         except ValueError:
-            return None, str(response.status_code)
+            body = None
+        if response.status_code == 200:
+            return (body, None) if isinstance(body, dict) else (None, "invalid_token_response")
+        error = body.get("error") if isinstance(body, dict) else None
+        if response.status_code == 400 and isinstance(error, str) and error in _CLIENT_ERROR_CODES:
+            return None, error
+        if response.status_code == 401 and error == "invalid_client":
+            return None, error
+        return None, f"token_endpoint_http_{response.status_code}"
 
     def login(self, issuer, username, password):
         return self._token(issuer, {"grant_type": "password", "username": username,
@@ -157,14 +167,14 @@ class OidcProbes:
         if tokens is None:
             return False, {"probe": "refresh_not_portable", "outcome": f"source: {error}"}
         refreshed, error = self.refresh(target, tokens["refresh_token"])
-        return refreshed is None and error != "unreachable", {
+        return refreshed is None and error == _GRANT_REFUSED, {
             "probe": "refresh_not_portable",
             "outcome": "accepted" if refreshed is not None else error}
 
     def cross_tenant_denied(self, issuer, username, password):
         """IAM-04: another tenant's account cannot sign in at this issuer."""
         tokens, error = self.login(issuer, username, password)
-        return tokens is None and error != "unreachable", {
+        return tokens is None and error == _GRANT_REFUSED, {
             "probe": "cross_tenant_denied", "issuer": issuer,
             "outcome": "signed_in" if tokens is not None else error}
 

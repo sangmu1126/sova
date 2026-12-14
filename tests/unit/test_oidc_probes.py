@@ -7,6 +7,7 @@ audience or lifetime, an unsigned token, an unknown key.
 
 import base64
 import json
+from urllib.parse import parse_qs
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -108,3 +109,37 @@ def test_an_unreachable_issuer_fails_closed():
     assert down.login(ISSUER, "alice", "pw") == (None, "unreachable")
     # Unreachable is never mistaken for a refusal: the denial probe fails.
     assert down.cross_tenant_denied(ISSUER, "mallory", "pw")[0] is False
+
+
+@pytest.mark.parametrize("status, body, expected", [
+    (400, {"error": "invalid_grant"}, True),
+    (400, {"error": "invalid_client"}, False),
+    (400, {"error": "unsupported_grant_type"}, False),
+    (401, {"error": "invalid_client"}, False),
+    (403, {"error": "invalid_grant"}, False),
+    (404, {"error": "invalid_grant"}, False),
+    (429, {"error": "invalid_grant"}, False),
+    (503, {"error": "invalid_grant"}, False),
+    (400, [{"error": "invalid_grant"}], False),
+])
+def test_only_an_explicit_oauth_grant_refusal_proves_identity_denial(status, body, expected):
+    source = ISSUER + "-source"
+
+    def handle(request):
+        if request.method == "GET":
+            discovered = str(request.url).removesuffix("/.well-known/openid-configuration")
+            return httpx.Response(200, json={"issuer": discovered, "token_endpoint": discovered + "/token"})
+        if str(request.url) == source + "/token":
+            assert parse_qs(request.content.decode())["grant_type"] == ["password"]
+            return httpx.Response(200, json={"refresh_token": "synthetic-source-refresh"})
+        return httpx.Response(status, json=body)
+
+    probe = probes(transport=httpx.MockTransport(handle))
+    assert probe.cross_tenant_denied(ISSUER, "outsider", "fixture-password")[0] is expected
+    assert probe.refresh_not_portable(source, ISSUER, "member", "fixture-password")[0] is expected
+
+
+def test_discovery_failure_is_not_a_tenant_policy_denial():
+    probe = probes(transport=transport(issuer=ISSUER + "-unrelated"))
+    passed, observation = probe.cross_tenant_denied(ISSUER, "outsider", "fixture-password")
+    assert not passed and observation["outcome"] == "discovery_names_another_issuer"
