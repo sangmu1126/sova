@@ -202,3 +202,13 @@ if __name__ == "__main__":
 Sova의 실제 정책 API, TLS PostgreSQL, vLLM 공식 HTTPS API를 연결했다. 위치 정책 위반은 모델 호출 전에 거부됐고, 승인된 합성 문장 1건에서 실제 모델 완료 카운터와 예약 원장이 각각 한 건 증가했다. 같은 요청의 재제출은 HTTP 409였으며 예약에 프롬프트 원문이 없었다. 외부 IPv4·IPv6 시험 주소에 연결 경로가 없었고 모델 컨테이너, TLS 중계, 시험 DB를 정리했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/vllm-api/stock`에 있다. 실행 보고서 SHA-256은 `abd6c4f6d686f75d4ceae88a7445fc9b3c415861eb09ad5f3d8c6f7b7fdc3a60`, 호출 영수증 SHA-256은 `8aacc3dfd6c346ab976c1abad2413fc22bf00c927999de3480ae8598bac4121f`다. 고객 자료와 운영 모델의 품질·가용성·지역 자격은 별도 검증 범위다. [vLLM ARM64 CPU 환경](https://docs.vllm.ai/en/v0.21.0/getting_started/installation/cpu/)
+
+### 등록 모델의 응답 적격성과 모델별 품질
+
+최신 네이티브 시험기는 `--suite ai-model --local-model-quality english-six` 또는 `multilingual-54`를 명시해 호출 경계와 합성 분류 품질을 함께 판정한다. 정책·연결·불완전 응답·미확정 한도 오류는 정해진 비식별 코드로 저장한다. 같은 분류 입력과 합격선은 유지했다.
+
+SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. 영어 분류 6문항을 적용했을 때 첫 모델 응답이 완료 조건을 충족하지 못해 예약 한 건을 미확정으로 보존했다. 이후 다섯 건은 미확정 예약 한도에서 차단됐다. 이 모델은 해당 분류 용도의 적격성을 받지 못했다.
+
+같은 소스에서 외부 통신을 차단한 Mac Metal의 Qwen2.5 7B를 시험했다. 한국어·일본어·영어 54문항 중 47개를 정확히 분류해 전체 합격선 45개와 언어별 기준을 충족했다. 예약·검증 결과는 각각 54건이었고 출력 토큰 한도를 넘는 요청은 422로 거부됐다. 이 결과는 지정한 합성 입력과 체크포인트에 적용한다.
+
+작은 모델의 실행 보고서 SHA-256은 `6c074a489a8d9ea8b13ce5c55d7ae00c46a9f34c3534d30a8e8ea90eb177ec93`, Qwen 실행 보고서는 `847c5e8cbdc88a0aa49133b5ff91837af02cac2175c21198c0b47ef8c50ccf61`다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{vllm-api/stock-english-redacted,llama-native-quality}/qualification`에 있다.
