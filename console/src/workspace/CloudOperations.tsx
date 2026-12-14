@@ -44,7 +44,7 @@ const outcomes: Record<Outcome, string> = {
 const billingReasons: Record<string, string> = {
   allocation_tag_not_active: "AWS 비용 귀속 태그 비활성",
   billing_data_unavailable: "비용 데이터 미수신",
-  billing_interval_incomplete: "청구 기간 일부 누락",
+  billing_interval_incomplete: "청구 기간 확인 필요",
   estimated_zero_not_verified: "귀속되지 않은 잠정 0원",
   billing_query_unavailable: "AWS 청구 조회 미확인",
   no_visible_export_dataset:

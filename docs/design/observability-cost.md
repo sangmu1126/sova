@@ -228,3 +228,5 @@ Prometheus 조회기는 권한과 크기를 확인한 열린 파일에서만 클
 `d0b176d`에서 실제 Collector·Prometheus·TLS PostgreSQL 시험 두 개가 통과했다. 발행자 자격 회수 뒤 접근 거부, 재시작 뒤 같은 시점의 표본 조회, 앱·환경별 관측 기록을 확인했다. 고정한 `a791a0d`에서는 실제 Alertmanager와 전용 mTLS 수신기의 DB 연결 실패와 첨부 읽기 실패 시험 두 개가 통과했다. 시험 중 소스가 바뀐 앞선 실행은 두 시험이 통과했어도 전체 근거로 수락하지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{observability.kbofIj/collector,alert-replay.gcET5r/results}`다. 실행 보고서 SHA-256은 각각 `1832d672e9804510cedc60a93d996c6b5f22cc349970256b8435c90ad1655855`와 `6d4c820bbce0832daf87d4d5773f4bdce4e52d13011b13455abcc1e8a885d621`이다.
 
 `1d64f3b`는 AWS 태그 귀속 자료에서 공급자가 반환한 소수 문자열을 검증하고, 정밀도를 유지해 일별 금액을 합산한다. 비용과 차감액이 상쇄된 뒤 남은 금액도 보존한다. 지원하는 범위를 벗어난 정밀도·값과 잘못된 통화·기간은 집계에서 거부한다. 청구 응답 계약과 화면 입력 시험 31개가 통과했다. 이번 변경의 시험에는 합성 금액을 사용했다.
+
+GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 조회 범위 안에 들어오는 비용만 더한다. 기간 경계에 걸린 비용이나 사용할 수 없는 비용 값이 함께 있으면 콘솔에 부분 합계를 보내지 않는다. SQL 조건과 응답 계약은 합성 자료로 검증했다. 실제 내보내기 조회는 남아 있다. [Google Cloud 상세 비용 필드](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/detailed-usage)
