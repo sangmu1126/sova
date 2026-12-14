@@ -40,9 +40,16 @@ class PostgresWorkloadTelemetry:
     @contextmanager
     def _transaction(self, *, permission="read"):
         with self.repository.transaction() as conn:
-            if conn.execute("""SELECT pg_has_role(current_user, relowner, 'MEMBER') FROM pg_class
-                WHERE oid='sova_observability.workload_samples'::regclass""").fetchone() != (False,):
-                raise ContractError("Telemetry role must not own the sample table")
+            if conn.execute("""SELECT current_user = session_user
+                    AND sample.relrowsecurity AND sample.relforcerowsecurity
+                    AND roles.rolcanlogin AND NOT roles.rolsuper AND NOT roles.rolbypassrls
+                    AND NOT roles.rolcreaterole AND NOT roles.rolcreatedb AND NOT roles.rolreplication
+                    AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=roles.oid)
+                    AND NOT pg_has_role(current_user, sample.relowner, 'MEMBER')
+                FROM pg_class AS sample CROSS JOIN pg_roles AS roles
+                WHERE sample.oid='sova_observability.workload_samples'::regclass
+                AND roles.rolname=current_user""").fetchone() != (True,):
+                raise ContractError("Dedicated telemetry role and enforced row security required")
             if conn.execute("SELECT sova_observability.tenant_allowed(%s,%s)", (self.tenant_id, permission)).fetchone() != (True,):
                 raise TelemetryTenantUnavailable("Telemetry login has no permission for this tenant and operation")
             yield conn

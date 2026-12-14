@@ -116,6 +116,32 @@ def test_dedicated_writer_and_reader_cannot_change_other_control_plane_state(tel
     assert len(reader.recent_health(scope, "a" * 64, now=now)["events"]) == 1
 
 
+def test_telemetry_roles_fail_closed_after_database_privilege_drift(telemetry_database, now):
+    scope = ResourceScope("tenant-" + uuid4().hex, "orders", "vm", "app")
+    dsn, ingest, read = telemetry_database(scope.tenant_id)
+    writer = PostgresWorkloadTelemetry(lambda: psycopg.connect(dsn, user=ingest), tenant_id=scope.tenant_id)
+    reader = PostgresWorkloadTelemetry(lambda: psycopg.connect(dsn, user=read), tenant_id=scope.tenant_id)
+    digest = "a" * 64
+    event = WorkloadHealthEvent(
+        scope, digest, "1" * 32, "a" * 16, utc_nanoseconds(now) - 1000, "sova.workload.ready",
+    )
+    writer.record((event,))
+    original = reader.recent_health(scope, digest, now=now)
+    assert len(original["events"]) == 1
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL("ALTER ROLE {} BYPASSRLS").format(sql.Identifier(read)))
+        admin.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(read), sql.Identifier(ingest)))
+        try:
+            with pytest.raises(ContractError, match="Dedicated telemetry role"):
+                reader.recent_health(scope, digest, now=now)
+            with pytest.raises(ContractError, match="Dedicated telemetry role"):
+                writer.record((replace(event, trace_id="2" * 32),))
+        finally:
+            admin.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(read), sql.Identifier(ingest)))
+            admin.execute(sql.SQL("ALTER ROLE {} NOBYPASSRLS").format(sql.Identifier(read)))
+    assert reader.recent_health(scope, digest, now=now) == original
+
+
 def test_only_registered_app_auditor_can_query_persisted_health(service, telemetry_database, now):
     tenant, app, plane = service["tenant"], service["app"], service["plane"]
     dsn, ingest, read = telemetry_database(tenant)
