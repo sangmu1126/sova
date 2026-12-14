@@ -105,7 +105,11 @@ async function post(page, suffix, trigger, expected = [200, 201]) {
   return response.json();
 }
 async function gate(name) {
-  const deadline = Date.now() + 60000;
+  // Physical routes include two bounded worker observations before a checkpoint.
+  // This does not extend an operator session or any production transition budget.
+  const deadline = Date.now() + (
+    c.physicalCloudSource && ["execution.ready", "execution-final.ready"].includes(name) ? 95_000 : 60_000
+  );
   while (Date.now() < deadline) {
     try { await access(join(c.directory, name)); return; } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));

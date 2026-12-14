@@ -99,7 +99,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     (w["contract"], w["snapshot"], w["qualification"])],
                 "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                 "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
-                "directory": str(visible), "outcome": outcome}
+                "directory": str(visible), "outcome": outcome, "physicalCloudSource": cloud is not None}
             if observation:
                 config["linuxMap"] = {"node": LINUX_ORDER_LABEL, "observed": outcome == "complete"}
             if outcome == "failback":
@@ -152,7 +152,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 # process consumes the existing ledger rather than a UI shortcut.
                 worker = WorkerProcess(h, label="workspace-worker", pause_after="copy_content",
                     stop_before_stabilization=outcome == "failback")
-                worker.wait(worker.ready.exists)
+                observer_budget = 40 if cloud else 20
+                copy_wait_started = time.monotonic()
+                try:
+                    worker.wait(worker.ready.exists, timeout=observer_budget)
+                finally:
+                    report["copy_checkpoint_wait_seconds"] = round(time.monotonic() - copy_wait_started, 3)
                 durable.accept_while_fenced()
                 report["durable_order"] = {"accepted_http_status": 202, "deferred_during_fence": True}
                 assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
@@ -223,7 +228,10 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     returned_worker = WorkerProcess(h, label="workspace-return-worker",
                                                     pause_after="apply_final_changes", reverse=True)
                     started = time.monotonic()
-                    returned_worker.wait(returned_worker.ready.exists)
+                    try:
+                        returned_worker.wait(returned_worker.ready.exists, timeout=observer_budget)
+                    finally:
+                        report["return_checkpoint_wait_seconds"] = round(time.monotonic() - started, 3)
                     return_order = durable.next_order("accepted-during-failback", "31.08")
                     return_order.accept_while_fenced()
                     returned_worker.release.touch(mode=0o600)
