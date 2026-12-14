@@ -2,8 +2,12 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
 
-async function browser(fetch = async () => { throw Error("Unexpected request"); }) {
+const roomId = "10000000-0000-4000-8000-000000000001";
+let nextAttachment = 0;
+
+async function browser(fetch = async () => { throw Error("Unexpected request"); }, storage = new Map()) {
   const source = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   const sockets = [], timers = [], elements = new Map();
   class Socket {
@@ -22,16 +26,21 @@ async function browser(fetch = async () => { throw Error("Unexpected request"); 
   });
   const context = vm.createContext({
     WebSocket: Socket, URL, TextEncoder, fetch, AbortSignal,
-    crypto: {randomUUID: (() => { let next = 0; return () => 'attachment-' + ++next; })()},
+    crypto: {subtle: webcrypto.subtle, randomUUID: () =>
+      "20000000-0000-4000-8000-" + String(++nextAttachment).padStart(12, "0")},
     location: { href: 'http://127.0.0.1:8794/', protocol: 'http:', hash: '' },
     history: { replaceState() {} },
-    sessionStorage: { getItem() { return null; } },
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
     document: { createElement: element, getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); } },
     setTimeout(callback) { timers.push(callback); },
   });
   vm.runInContext(source, context);
-  vm.runInContext('room="test-room";proof="synthetic-proof";', context);
-  return { context, sockets, timers, elements, stream: () => vm.runInContext('stream()', context) };
+  vm.runInContext(`room=${JSON.stringify(roomId)};proof="synthetic-proof";`, context);
+  return { context, sockets, timers, elements, storage, stream: () => vm.runInContext('stream()', context) };
 }
 
 test('late error/close from an old socket cannot close a replacement connection', async () => {
@@ -64,14 +73,20 @@ test('adjacent PostgreSQL BIGINT values remain distinct and sort exactly', async
 });
 
 
-async function attach(browser) {
+async function attach(browser, { name = "statement.txt", firstByte = 0 } = {}) {
   browser.elements.get("file").files = [{
-    name: "statement.txt", size: 9, arrayBuffer: async () => new Uint8Array(9).buffer,
+    name, size: 9, arrayBuffer: async () => Uint8Array.of(firstByte, 0, 0, 0, 0, 0, 0, 0, 0).buffer,
   }];
   return browser.elements.get("file").onchange();
 }
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
+
+async function until(observed) {
+  for (let attempts = 0; attempts < 50 && !observed(); attempts++)
+    await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(observed());
+}
 
 test("attachment transport retry preserves content and ID", async () => {
   const calls = [];
@@ -82,7 +97,7 @@ test("attachment transport retry preserves content and ID", async () => {
       : {ok: true};
   });
   const pending = attach(b);
-  await turn();
+  await until(() => b.timers.length === 1);
   assert.equal(b.timers.length, 1);
   b.timers.shift()();
   await pending;
@@ -101,7 +116,7 @@ test("after bounded retries the confirmation button reuses the same request", as
   });
   const pending = attach(b);
   for (let attempt = 0; attempt < 4; attempt++) {
-    await turn();
+    await until(() => b.timers.length === 1);
     b.timers.shift()();
   }
   await pending;
@@ -117,9 +132,38 @@ test("attachment from an old room never appears in a new room", async () => {
   let complete;
   const b = await browser(() => new Promise(resolve => { complete = resolve; }));
   const pending = attach(b);
-  await turn();
+  await until(() => complete);
   await vm.runInContext('choose("another-room")', b.context);
   complete({ok: true});
   await pending;
   assert.equal(b.elements.get("attachment").children.length, 0);
+});
+
+test("reload resumes an ambiguous attachment with its original ID and rejects a different file", async () => {
+  const stored = new Map(), writes = [];
+  const first = await browser(async path => {
+    writes.push(path);
+    return {ok: false, status: 502, json: async () => ({error: "fixture_missing_response"})};
+  }, stored);
+  await attach(first);
+  const key = "consultation-attachment-resume-v1", saved = stored.get(key);
+  assert.equal(writes.length, 1);
+  assert.ok(saved && !saved.includes("statement.txt") && !saved.includes("synthetic-proof"));
+  stored.set("consultation-proof", "synthetic-proof");
+  const reloaded = await browser(async path => {
+    if (path === "/api/me") return {ok: true, json: async () => ({role: "counselor"})};
+    if (path === "/api/rooms") return {ok: true, json: async () => [{id: roomId}]};
+    writes.push(path);
+    return {ok: true};
+  }, stored);
+  await vm.runInContext(`choose(${JSON.stringify(roomId)})`, reloaded.context);
+  assert.match(reloaded.elements.get("attachment").children[0].textContent, /미확정/);
+  await attach(reloaded, { firstByte: 9 });
+  await attach(reloaded, { name: "modified.txt" });
+  assert.equal(writes.length, 1);
+  assert.equal(stored.get(key), saved);
+  await attach(reloaded);
+  assert.deepEqual(writes, [writes[0], writes[0]]);
+  assert.equal(stored.has(key), false);
+  assert.match(reloaded.elements.get("attachment").children[0].textContent, /다운로드/);
 });

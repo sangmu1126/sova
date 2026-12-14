@@ -8,6 +8,73 @@ let proof = sessionStorage.getItem("consultation-proof") || "",
 const messages = new Map(),
   outbox = new Map(),
   pendingAttachments = new Map();
+const attachmentResumeKey = "consultation-attachment-resume-v1";
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const attachmentResumes = readAttachmentResumes();
+
+function readAttachmentResumes() {
+  if (!proof) return new Map();
+  try {
+    const raw = sessionStorage.getItem(attachmentResumeKey);
+    if (!raw || raw.length > 2048) return new Map();
+    const records = JSON.parse(raw);
+    if (!Array.isArray(records) || records.length > 8 || records.some((row) =>
+      !Array.isArray(row) || row.length !== 3 || !row.every((value) => typeof value === "string") ||
+      !uuid.test(row[0]) || !uuid.test(row[1]) || !/^[0-9a-f]{64}$/.test(row[2]))) return new Map();
+    return new Map(records.map(([target, id, fingerprint]) => [target, { id, fingerprint }]));
+  } catch {
+    return new Map();
+  }
+}
+
+function persistAttachmentResumes() {
+  try {
+    if (attachmentResumes.size) {
+      sessionStorage.setItem(attachmentResumeKey, JSON.stringify(Array.from(
+        attachmentResumes, ([target, { id, fingerprint }]) => [target, id, fingerprint],
+      )));
+    } else {
+      sessionStorage.removeItem(attachmentResumeKey);
+    }
+  } catch {
+    // The current tab can still retry with its in-memory request.
+  }
+}
+
+function resetAttachments() {
+  pendingAttachments.clear();
+  attachmentResumes.clear();
+  persistAttachmentResumes();
+}
+
+async function attachmentFingerprint(filename, content, sessionProof) {
+  const encoder = new TextEncoder(), name = encoder.encode(filename);
+  const payload = new Uint8Array(4 + name.byteLength + content.byteLength);
+  new DataView(payload.buffer).setUint32(0, name.byteLength);
+  payload.set(name, 4);
+  payload.set(new Uint8Array(content), 4 + name.byteLength);
+  const key = await crypto.subtle.importKey("raw", encoder.encode(sessionProof),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, payload);
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function showAttachmentResume(target) {
+  if (!attachmentResumes.has(target) || pendingAttachments.has(target)) return;
+  const message = document.createElement("p"), dismiss = document.createElement("button");
+  message.textContent = "이전 첨부 저장이 미확정입니다. 같은 파일을 선택해 결과를 확인하세요.";
+  dismiss.textContent = "이전 첨부 확인 닫기";
+  dismiss.onclick = () => {
+    if (room !== target || pendingAttachments.has(target)) return;
+    attachmentResumes.delete(target);
+    persistAttachmentResumes();
+    message.remove();
+    dismiss.remove();
+    status("이전 요청이 저장됐을 수 있습니다. 현재 탭의 확인 기록을 닫았습니다.");
+  };
+  $("attachment").append(message, dismiss);
+}
+
 function status(text) {
   $("status").textContent = text;
 }
@@ -92,6 +159,7 @@ async function choose(id) {
   $("messages").replaceChildren();
   $("attachment").replaceChildren();
   showAttachmentRetry(pendingAttachments.get(room));
+  showAttachmentResume(room);
   $("room-title").textContent = "상담 " + id.slice(0, 8);
   $("summary-result").textContent = "";
   stream();
@@ -117,6 +185,7 @@ async function load() {
 async function login(code) {
   const response = await api("/api/session", { invite: code });
   const result = await response.json();
+  resetAttachments();
   proof = result.csrf;
   sessionStorage.setItem("consultation-proof", proof);
   $("invite").value = "";
@@ -137,6 +206,7 @@ $("logout").onclick = async () => {
   if (socket) socket.close();
   proof = "";
   sessionStorage.removeItem("consultation-proof");
+  resetAttachments();
   messages.clear();
   outbox.clear();
   $("workspace").hidden = true;
@@ -240,16 +310,24 @@ async function uploadAttachment(job) {
   job.retry?.remove();
   const current = () => job.target === room && job.sessionProof === proof;
   const ownJob = () => pendingAttachments.get(job.target) === job;
+  const finishJob = () => {
+    if (!ownJob()) return;
+    pendingAttachments.delete(job.target);
+    if (attachmentResumes.get(job.target)?.id === job.id) {
+      attachmentResumes.delete(job.target);
+      persistAttachmentResumes();
+    }
+  };
   let unconfirmed = false;
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
       if (job.sessionProof !== proof) {
-        if (ownJob()) pendingAttachments.delete(job.target);
+        finishJob();
         return;
       }
       try {
         await api(job.path, undefined, job.request);
-        if (ownJob()) pendingAttachments.delete(job.target);
+        finishJob();
         job.retry?.remove();
         if (current()) {
           showDownload(job);
@@ -258,7 +336,7 @@ async function uploadAttachment(job) {
         return;
       } catch (error) {
         if (error.status && error.status < 500 && error.status !== 408) {
-          if (ownJob()) pendingAttachments.delete(job.target);
+          finishJob();
           throw error;
         }
         if ((error.status && ![408, 503].includes(error.status)) ||
@@ -290,14 +368,25 @@ $("file").onchange = async () => {
   }
   for (const [id, job] of pendingAttachments)
     if (job.sessionProof !== sessionProof) pendingAttachments.delete(id);
-  if (pendingAttachments.has(target) || pendingAttachments.size >= 8) {
+  const tracked = new Set([...pendingAttachments.keys(), ...attachmentResumes.keys()]);
+  if (pendingAttachments.has(target) || (!tracked.has(target) && tracked.size >= 8)) {
     status("저장이 미확정인 첨부를 먼저 확인하세요.");
     return;
   }
-  const id = crypto.randomUUID();
-  const job = { file, target, sessionProof, path: `/api/rooms/${target}/attachments/${id}` };
+  const job = { file, target, sessionProof };
   pendingAttachments.set(target, job);
   try {
+    const body = await file.arrayBuffer();
+    const fingerprint = await attachmentFingerprint(file.name, body, sessionProof);
+    if (proof !== sessionProof || pendingAttachments.get(target) !== job) return;
+    const previous = attachmentResumes.get(target);
+    if (previous && previous.fingerprint !== fingerprint) {
+      pendingAttachments.delete(target);
+      if (room === target) status("이전 첨부와 파일명 또는 내용이 다릅니다. 같은 파일을 선택하세요.");
+      return;
+    }
+    job.id = previous?.id || crypto.randomUUID();
+    job.path = `/api/rooms/${target}/attachments/${job.id}`;
     job.request = {
       method: "PUT",
       headers: {
@@ -305,8 +394,11 @@ $("file").onchange = async () => {
         "Content-Type": "application/octet-stream",
         "X-Filename-Encoded": encodeURIComponent(file.name),
       },
-      body: await file.arrayBuffer(),
+      body,
     };
+    attachmentResumes.set(target, { id: job.id, fingerprint });
+    persistAttachmentResumes();
+    if (previous && room === target) $("attachment").replaceChildren();
   } catch (error) {
     if (pendingAttachments.get(target) === job) pendingAttachments.delete(target);
     if (room === target && proof === sessionProof) status("첨부 파일을 읽을 수 없습니다.");
@@ -329,9 +421,17 @@ $("summary").onclick = async () => {
 const initial = location.hash.slice(1);
 history.replaceState(null, "", "/");
 if (initial) void login(initial).catch((e) => status(e.message));
-else if (proof)
-  void load().catch(() => {
-    sessionStorage.removeItem("consultation-proof");
-    proof = "";
-    status("세션을 확인할 수 없습니다. 새 초대코드가 필요합니다.");
+else if (proof) {
+  const startingProof = proof;
+  void load().catch((error) => {
+    if (proof !== startingProof) return;
+    if ([401, 403].includes(error.status)) {
+      sessionStorage.removeItem("consultation-proof");
+      proof = "";
+      resetAttachments();
+      status("세션이 만료되었습니다. 새 초대코드가 필요합니다.");
+    } else {
+      status("세션을 확인하는 중 연결이 끊겼습니다. 연결이 돌아오면 새로고침하세요.");
+    }
   });
+}
