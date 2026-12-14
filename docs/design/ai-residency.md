@@ -218,3 +218,7 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 같은 소스에서 외부 통신을 차단한 Mac Metal의 Qwen2.5 7B를 시험했다. 한국어·일본어·영어 54문항 중 47개를 정확히 분류해 전체 합격선 45개와 언어별 기준을 충족했다. 예약·검증 결과는 각각 54건이었고 출력 토큰 한도를 넘는 요청은 422로 거부됐다. 이 결과는 지정한 합성 입력과 체크포인트에 적용한다.
 
 작은 모델의 실행 보고서 SHA-256은 `6c074a489a8d9ea8b13ce5c55d7ae00c46a9f34c3534d30a8e8ea90eb177ec93`, Qwen 실행 보고서는 `847c5e8cbdc88a0aa49133b5ff91837af02cac2175c21198c0b47ef8c50ccf61`다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{vllm-api/stock-english-redacted,llama-native-quality}/qualification`에 있다.
+
+### 사설 주소와 TLS 서버 신원의 검증
+
+`01c2357`을 고정한 전용 TLS PostgreSQL 환경에서 모델 전송 통합 시험 29개를 통과했다. 실제 TLS 서버는 등록한 IP로만 연결했고 요청의 TLS 서버 이름과 HTTP Host는 등록한 모델 호스트를 사용했다. 호스트명 또는 CA가 다르면 요청 본문이 서버에 도달하지 않았다. 프로세스 환경의 프록시 설정을 읽지 않는 것도 확인했다. Azure 운영 엔드포인트는 이번 시험에 포함하지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/ai-transport-latest.j7Itul/results`이며 보고서 SHA-256은 `16fb3271242eeca2ebb333caa07cd95045004fee0b73a2ebcf2fb572df75586a`다. [httpcore 서버 이름 확장](https://github.com/encode/httpcore/blob/master/docs/extensions.md#sni_hostname)
