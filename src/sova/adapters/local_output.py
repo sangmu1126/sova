@@ -8,6 +8,19 @@ from secrets import token_hex
 from sova.domain.contracts import ContractError
 
 
+def _file_identity(status):
+    return status.st_dev, status.st_ino, status.st_uid
+
+
+def _check_directory(path, expected, mask, error):
+    try:
+        current = os.stat(path, follow_symlinks=False)
+    except OSError as exc:
+        raise ContractError(error) from exc
+    if _file_identity(current) != _file_identity(expected) or current.st_mode & mask:
+        raise ContractError(error)
+
+
 @contextmanager
 def new_owned_output(destination, *, label, directory_mode_mask=0o077):
     destination = Path(destination)
@@ -32,18 +45,24 @@ def new_owned_output(destination, *, label, directory_mode_mask=0o077):
         staged_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         try:
             with os.fdopen(staged_fd, "wb") as staged:
+                owned_file = _file_identity(os.fstat(staged.fileno()))
                 yield staged
                 staged.flush()
                 os.fsync(staged.fileno())
-            try:
-                current = os.stat(parent, follow_symlinks=False)
-            except OSError as exc:
-                raise ContractError(changed) from exc
-            if ((current.st_dev, current.st_ino, current.st_uid) != (opened.st_dev, opened.st_ino, opened.st_uid)
-                    or current.st_mode & directory_mode_mask):
-                raise ContractError(changed)
+            _check_directory(parent, opened, directory_mode_mask, changed)
             os.link(temporary, destination.name, src_dir_fd=directory, dst_dir_fd=directory,
                     follow_symlinks=False)
+            try:
+                _check_directory(parent, opened, directory_mode_mask, changed)
+            except ContractError:
+                try:
+                    published = os.stat(destination.name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if _file_identity(published) == owned_file:
+                        os.unlink(destination.name, dir_fd=directory)
+                raise
         finally:
             os.unlink(temporary, dir_fd=directory)
             os.fsync(directory)
