@@ -181,14 +181,16 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                        OR EXISTS (
                            SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                            WHERE n.nspname='public' AND c.relname=ANY(%(tables)s)
-                             AND (NOT pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'SELECT')
-                                 OR pg_catalog.has_table_privilege(%(reader)s::oid, c.oid,
-                                     'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER'))
+                             AND CASE WHEN c.relkind IN ('r','p') THEN
+                                 NOT pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'SELECT')
+                                 OR pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                                 ELSE true END
                        )
                        OR EXISTS (
                            SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-                           WHERE n.nspname='public' AND c.relkind='S'
-                             AND pg_catalog.has_sequence_privilege(%(reader)s::oid, c.oid, 'USAGE,UPDATE')
+                           WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN
+                               pg_catalog.has_sequence_privilege(%(reader)s::oid, c.oid, 'USAGE,UPDATE')
+                               ELSE false END
                        )
                    )""",
                 {"reader": reader_oid, "writers": list(self.writer_roles),
