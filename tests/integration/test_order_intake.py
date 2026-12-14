@@ -778,6 +778,9 @@ def independent_business(control_dsn, *, cloud_source=None):
                             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}",
                             "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {}"):
                 conn.execute(sql.SQL(command).format(sql.Identifier(reader)))
+            conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(names["src"]), sql.Identifier(reader),
+            ))
 
     def replication(database):
         assert not cloud_source and database == names["src"]
