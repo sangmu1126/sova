@@ -14,9 +14,9 @@ it:
 * apply_final_changes - after the fence, waits until the subscription has
   confirmed the source's WAL position taken after the fence (same publisher,
   same slot: §16.2's "final checkpoint applied", not a lag figure), copies the
-  sequence positions (logical replication does not carry them), and removes
-  the subscription, the slot and the publication. If the position is not
-  confirmed in time nothing is removed, so the operator can repair and retry.
+  sequence positions (logical replication does not carry them), and checks
+  the business rows and sequences before removing the subscription, slot and
+  publication. An unconfirmed position or a mismatch keeps them for repair.
 * every other step is the offline-copy adapter's.
 
 The readback of ``apply_final_changes`` holds only when the content of every
@@ -44,6 +44,7 @@ from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
 from sova.domain.contracts import ContractError
 
 _READY = "r"
+_USABLE_WAL_STATES = ("reserved", "extended")
 
 
 def replication_name(source_db, target_db):
@@ -123,13 +124,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def _slot(self):
         with self.connect(self.source_db) as conn:
             row = conn.execute(
-                "SELECT active, slot_type, plugin, database, temporary FROM pg_catalog.pg_replication_slots "
+                "SELECT active, slot_type, plugin, database, temporary, wal_status, safe_wal_size "
+                "FROM pg_catalog.pg_replication_slots "
                 "WHERE slot_name=%s", (self.name,)).fetchone()
         if row is None:
             return None
-        if row[1:] != ("logical", "pgoutput", self.source_db, False):
+        if row[1:5] != ("logical", "pgoutput", self.source_db, False):
             raise ContractError("Existing logical replication slot differs from the registered PostgreSQL source")
-        return {"active": row[0]}
+        return {"active": row[0], "wal_status": row[5], "safe_wal_bytes": row[6]}
 
     def _subscription(self):
         with self.connect(self.target_db) as conn:
@@ -223,6 +225,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 if self._unsupported_table_topology(target):
                     raise ContractError("PostgreSQL subscription requires registered ordinary, non-inherited tables")
         slot = self._slot()
+        if slot is not None and slot["wal_status"] not in _USABLE_WAL_STATES:
+            return  # keep a degraded slot for explicit reconciliation
         tables = sql.SQL(", ").join(sql.Identifier("public", t) for t, _ in self.tables)
         with self._autocommit("source") as source:
             if self._unsupported_table_topology(source):
@@ -262,21 +266,24 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         publication, slot, subscription = self._publication(), self._slot(), self._subscription()
         tables = sorted(t for t, _ in self.tables)
         holds = (wal_level == "logical" and not missing and publication == tables
-                 and slot is not None and subscription is not None
+                 and slot is not None and slot["wal_status"] in _USABLE_WAL_STATES and subscription is not None
                  and subscription["enabled"] and subscription["slot"] == self.name
                  and subscription["publications"] == [self.name]
                  and all(s == _READY for s in subscription["tables"].values()))
         return holds, {
             "wal_level": wal_level, "tables_without_replica_identity": missing,
             "published_tables": publication, "slot": slot is not None,
+            "slot_wal_status": None if slot is None else slot["wal_status"],
+            "slot_safe_wal_bytes": None if slot is None else slot["safe_wal_bytes"],
             "subscription_tables": None if subscription is None else subscription["tables"]}
 
     # -- apply_final_changes -----------------------------------------------------
     def _confirmed_position(self, conn, position):
         row = conn.execute(
-            "SELECT confirmed_flush_lsn >= %s::pg_lsn FROM pg_replication_slots "
-            "WHERE slot_name=%s AND database=current_database() AND plugin='pgoutput'",
-            (position, self.name)).fetchone()
+            "SELECT confirmed_flush_lsn >= %s::pg_lsn FROM pg_catalog.pg_replication_slots "
+            "WHERE slot_name=%s AND database=current_database() AND plugin='pgoutput' "
+            "AND slot_type='logical' AND NOT temporary AND wal_status=ANY(%s)",
+            (position, self.name, list(_USABLE_WAL_STATES))).fetchone()
         return bool(row and row[0])
 
     def _caught_up(self, position):
@@ -296,7 +303,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 if equal:
                     self.release_replication()
             return
-        if publication is None or slot is None:
+        if publication is None or slot is None or slot["wal_status"] not in _USABLE_WAL_STATES:
             return
         # Each poll sees a current slot position without repeated TLS setup.
         with self._autocommit("source") as conn:
