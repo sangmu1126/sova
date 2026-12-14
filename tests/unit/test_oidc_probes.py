@@ -143,7 +143,7 @@ def test_only_an_explicit_oauth_grant_refusal_proves_identity_denial(status, bod
     assert probe.refresh_not_portable(source, ISSUER, "member", "fixture-password")[0] is expected
 
 
-def grant_probe(status, body, *, source_refresh_status=200, source_subject='s-1'):
+def grant_probe(status, body, *, source_refresh_status=200, source_subject='s-1', discovery_status=200):
     source = ISSUER + "-source"
     numbers = KEY.public_key().public_numbers()
 
@@ -153,6 +153,8 @@ def grant_probe(status, body, *, source_refresh_status=200, source_subject='s-1'
                 return httpx.Response(200, json={"keys": [
                     {"kty": "RSA", "kid": "k1", "n": _uint(numbers.n), "e": _uint(numbers.e)}]})
             discovered = str(request.url).removesuffix("/.well-known/openid-configuration")
+            if discovered == ISSUER and discovery_status != 200:
+                return httpx.Response(discovery_status)
             return httpx.Response(200, json={"issuer": discovered, "token_endpoint": discovered + "/token",
                                              "jwks_uri": discovered + "/certs"})
         if str(request.url) == source + "/token":
@@ -175,6 +177,25 @@ def test_refresh_denial_requires_the_same_token_and_subject_to_work_at_its_issue
                                 source_subject=subject)
     passed, evidence = probe.refresh_not_portable(source, ISSUER, 'member', 'fixture-password')
     assert not passed and evidence['source_control_confirmed'] is False
+
+
+@pytest.mark.parametrize('status,reason,expected', [
+    (403, 'access_denied', True),
+    (400, 'invalid_grant', False),
+    (401, 'invalid_client', False),
+    (403, 'invalid_grant', False),
+    (503, 'access_denied', False),
+])
+def test_source_offline_qualification_does_not_infer_a_block_from_an_unrelated_oauth_failure(status, reason, expected):
+    probe, other = grant_probe(status, {'error': reason})
+    passed, result = probe.source_blocked_login(ISSUER, other, 'member', 'source-fixture', 'target-fixture')
+    assert passed is expected and result['target'] == 'verified'
+
+
+def test_source_discovery_error_is_not_evidence_of_an_outage_or_intentional_block():
+    probe, other = grant_probe(403, {'error': 'access_denied'}, discovery_status=503)
+    passed, result = probe.source_blocked_login(ISSUER, other, 'member', 'source-fixture', 'target-fixture')
+    assert not passed and result['source'] == 'discovery_http_503' and result['target'] == 'verified'
 
 
 def test_discovery_failure_is_not_a_tenant_policy_denial():

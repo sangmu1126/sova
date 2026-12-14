@@ -184,7 +184,7 @@ def test_sign_in_continues_with_the_source_provider_blocked(world):
     world.s["source"].call("PUT", f"/{world.realm}", {"realm": world.realm, "enabled": False})
     passed, observation = world.probes.source_blocked_login(
         world.source_issuer, world.target_issuer, "bob", PASSWORDS["bob"], "bob-target-pw-2")
-    assert passed, observation
+    assert passed and observation['source'] == 'access_denied', observation
 
 
 def test_forged_or_foreign_tokens_never_verify(world):

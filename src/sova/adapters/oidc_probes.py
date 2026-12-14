@@ -92,7 +92,9 @@ class OidcProbes:
                         or not endpoint.raw_path.startswith(registered.raw_path.rstrip(b"/") + b"/")):
                     return None, "token_endpoint_outside_issuer"
                 response = http.post(endpoint, data={"client_id": self.client_id, **data})
-        except (httpx.TransportError, httpx.HTTPStatusError):
+        except httpx.HTTPStatusError as error:
+            return None, f"discovery_http_{error.response.status_code}"
+        except httpx.TransportError:
             return None, "unreachable"
         except ContractError:
             return None, "discovery_names_another_issuer"
@@ -106,6 +108,8 @@ class OidcProbes:
         if response.status_code == 400 and isinstance(error, str) and error in _CLIENT_ERROR_CODES:
             return None, error
         if response.status_code == 401 and error == "invalid_client":
+            return None, error
+        if response.status_code == 403 and error == "access_denied":
             return None, error
         return None, f"token_endpoint_http_{response.status_code}"
 
@@ -249,7 +253,8 @@ class OidcProbes:
         target still signs the user in."""
         blocked, source_error = self.login(source, username, source_password)
         result, target_error = self._signed_in(target, username, target_password)
-        return blocked is None and result is not None, {
+        source_blocked = blocked is None and source_error in {"unreachable", "access_denied"}
+        return source_blocked and result is not None, {
             "probe": "source_blocked_login",
             "source": "signed_in" if blocked is not None else source_error,
             "target": "verified" if result is not None else target_error}
