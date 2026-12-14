@@ -579,7 +579,11 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
     if not root:
         pytest.skip("Explicit offline scanner and run-owned kind qualification required")
     assert os.environ.get("SOVA_TEST_CONTROL_POOL_PINNED") == "1"
-    from qualification_kind_scanner import LiveScannedDeployment
+    orders = os.environ.get("SOVA_TEST_SCANNER_ORDERS") == "1"
+    if orders:
+        from qualification_kind_orders import LiveScannedOrderDeployment as ScannedDeployment
+    else:
+        from qualification_kind_scanner import LiveScannedDeployment as ScannedDeployment
     from qualification_pool import ControlPool
 
     stack = ExitStack()
@@ -588,7 +592,7 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
     location = Path(root)
     repository, base_plan, _, _, _ = postgres_bundle
     lifecycle = PostgresLifecycleRepository(pool.connect, tenant_id=repository.tenant_id, clock=repository.clock)
-    deployment = LiveScannedDeployment(
+    deployment = ScannedDeployment(
         assets=location, state_dir=location / "kind", scanner=os.environ["SOVA_TEST_LOCAL_TRIVY"],
         tenant=repository.tenant_id, application=base_plan.application_id,
         clock=lambda: datetime.now(UTC) - timedelta(seconds=1),
@@ -624,6 +628,14 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
     assert deployment.kube("-n", deployment.namespace, "get", "deployment", "api",
                            "-o", "jsonpath={.spec.template.spec.containers[0].image}").endswith(deployment.old_digest)
     assert deployment.health() == deployment.base_body
+    first_order = None
+    if orders:
+        with deployment.business_client() as customer:
+            initial = customer.post("/orders", headers={"Idempotency-Key": "before-patch"},
+                                    json={"customer": "canary-customer", "amount": "12.43"})
+            assert initial.status_code == 200
+            first_order = initial.json()
+            assert first_order["result"] == "confirmed"
     execution = run()
     assert execution.effect.status == EffectStatus.APPLIED
     assert journal.get(execution.effect.command) == execution.effect
@@ -634,6 +646,20 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         deployment.restore_previous(execution.effect.command)
     assert deployment.observe(execution.effect.command).observed_image_digests == (deployment.new_digest,)
     assert deployment.health() == deployment.base_body
+    if orders:
+        with deployment.business_client() as customer:
+            earlier = customer.get("/orders", params={"customer": "canary-customer", "idempotency_key": "before-patch"})
+            assert earlier.status_code == 200 and earlier.json() == first_order
+            requests = [
+                customer.post("/orders", headers={"Idempotency-Key": "after-patch"},
+                              json={"customer": "canary-customer", "amount": "24.86"})
+                for _ in range(2)
+            ]
+            assert all(response.status_code == 200 for response in requests)
+            after, repeated = (response.json() for response in requests)
+            assert after == repeated and after["order_id"] != first_order["order_id"]
+            assert after["amount"] == "24.86" and after["result"] == "confirmed"
+        deployment.verify_business_counts()
     PostgresExecutionOwnership(lifecycle).release(lease)
     result = {
         "scope": "run-owned kind and TLS PostgreSQL",
@@ -648,6 +674,9 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         "ancillary_rehearsal_inputs": "controlled fixture",
         "production_qualification_issued": False,
     }
+    if orders:
+        result["business_receipts_verified"] = True
+        result["database_integrity"] = {"orders": 2, "work_items": 2, "receipts": 2}
     path.write_text(json.dumps(result, indent=2) + "\n")
 
 

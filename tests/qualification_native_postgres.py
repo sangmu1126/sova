@@ -265,6 +265,7 @@ def main(argv=None):
     parser.add_argument("--journey-haproxy-sha256")
     parser.add_argument("--scanner-runtime", type=Path)
     parser.add_argument("--scanner-tool", type=Path)
+    parser.add_argument("--scanner-order-workload", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
     parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
@@ -272,6 +273,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.local_model_quality and args.suite != "ai-model":
         parser.error("Model quality assessment is supported only in the ai-model suite")
+    if args.scanner_order_workload and args.suite != "scanned-runtime":
+        parser.error("The scanned order workload requires the owned local scanned-runtime suite")
     if args.prewarm_intake_writers and args.suite != "intake":
         parser.error("Writer prewarming applies only to the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -433,6 +436,8 @@ def main(argv=None):
         suite_env = {"DOCKER_CONTEXT": "desktop-linux", "SOVA_TEST_CONTROL_POOL_PINNED": "1",
                      "SOVA_TEST_LOCAL_SCANNED_RUNTIME": str(args.scanner_runtime.resolve()),
                      "SOVA_TEST_LOCAL_TRIVY": str(args.scanner_tool.resolve())}
+        if args.scanner_order_workload:
+            suite_env["SOVA_TEST_SCANNER_ORDERS"] = "1"
     elif args.suite == "authority":
         tests, selector = ("tests/integration/test_s3_authority_witness.py",), None
         suite_env, storage_ca = owned_object_storage(parser)
@@ -607,6 +612,10 @@ def main(argv=None):
             "qualification_kind_scanner.py", "qualification_kind_harbor.py", "qualification_pool.py",
             "postgres_fixtures.py", "security_patch_support.py",
         ))
+        if args.scanner_order_workload:
+            sources.extend((repo / "tests/qualification_kind_orders.py",
+                            repo / "examples/order-canary/Dockerfile",
+                            repo / "examples/order-canary/Postgres.Dockerfile"))
     sources.extend(sorted(path for path in (repo / "src/sova").rglob("*") if path.suffix in {".py", ".sql"}))
     if identity_owner:
         sources.extend([repo / "tests" / path for path in (
@@ -970,6 +979,8 @@ def main(argv=None):
                         "effective_approval_required", "vulnerable_rollback_refused",
                     ))
                 report["passed"] = report["passed"] and valid and recorded.get("actual_http_bytes_verified") is True
+                if args.scanner_order_workload:
+                    report["passed"] = report["passed"] and recorded.get("business_receipts_verified") is True
                 report["scanner_runtime_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         result = output / "durable-order-independent-arrivals.json"
         if args.suite == "intake" and result.is_file():
