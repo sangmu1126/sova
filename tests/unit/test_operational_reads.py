@@ -257,6 +257,7 @@ def test_focus_projection_streams_large_exports_but_keeps_scope_and_source_pin(f
 
 
 def test_focus_projection_publishes_only_a_complete_new_private_file(tmp_path, monkeypatch):
+    from sova.adapters import local_output
     from sova.service import focus_billing as billing
 
     target = tmp_path / "projection.json"
@@ -264,7 +265,7 @@ def test_focus_projection_publishes_only_a_complete_new_private_file(tmp_path, m
         def fail_before_publish(fd):
             raise OSError("fixture storage interrupted")
 
-        failing.setattr(billing.os, "fsync", fail_before_publish)
+        failing.setattr(local_output.os, "fsync", fail_before_publish)
         with pytest.raises(OSError, match="fixture storage interrupted"):
             billing.publish_projection(target, b"{}\n")
     assert list(tmp_path.iterdir()) == []
@@ -281,6 +282,33 @@ def test_focus_projection_publishes_only_a_complete_new_private_file(tmp_path, m
     with pytest.raises(FileExistsError):
         billing.publish_projection(link, b"other")
     assert link.is_symlink() and target.read_bytes() == b"{}\n"
+
+
+def test_focus_projection_rejects_a_changed_output_directory(tmp_path, monkeypatch):
+    from sova.adapters import local_output
+    from sova.service import focus_billing as billing
+
+    parent, original = tmp_path / "registered", tmp_path / "previous"
+    parent.mkdir(mode=0o700)
+    target = parent / "projection.json"
+    fsync = local_output.os.fsync
+    renamed = False
+
+    def change_directory(fd):
+        nonlocal renamed
+        fsync(fd)
+        if not renamed:
+            renamed = True
+            parent.rename(original)
+            parent.mkdir(mode=0o700)
+            (parent / "unrelated").write_text("preserve")
+
+    monkeypatch.setattr(local_output.os, "fsync", change_directory)
+    with pytest.raises(ContractError, match="FOCUS directory changed"):
+        billing.publish_projection(target, b"{}\n")
+    assert list(original.iterdir()) == []
+    assert [entry.name for entry in parent.iterdir()] == ["unrelated"]
+    assert (parent / "unrelated").read_text() == "preserve"
 
 
 @pytest.mark.parametrize("provider,name", [("aws", "Amazon"), ("gcp", "Google Cloud"), ("azure", "Microsoft")])

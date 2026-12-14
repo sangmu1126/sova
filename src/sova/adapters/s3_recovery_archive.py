@@ -5,11 +5,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha256
 import os
-from pathlib import Path
 import re
-from secrets import token_hex
 
 from sova.adapters.kubernetes.https import private_file
+from sova.adapters.local_output import new_owned_output
 from sova.domain.contracts import ContractError, digest, identifier, utc
 
 _MAX_BYTES = 5 * 1024**3
@@ -118,39 +117,5 @@ class S3RecoveryArchive:
             raise ContractError("The backup receipt belongs to another scope or recovery ID")
         if receipt.retained_until <= utc(self.clock()):
             raise ContractError("The registered backup retention has expired")
-        destination = Path(destination)
-        parent = destination.parent
-        if not destination.is_absolute() or not destination.name:
-            raise ContractError("Recovery output belongs in a private absolute directory")
-        directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            opened = os.fstat(directory)
-            if opened.st_uid != os.geteuid() or opened.st_mode & 0o077:
-                raise ContractError("Recovery output belongs in a private absolute directory")
-            try:
-                os.stat(destination.name, dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise FileExistsError(destination)
-            temporary = ".recovery-" + token_hex(16)
-            stage_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
-            try:
-                with os.fdopen(stage_fd, "wb") as staged:
-                    self._copy_version(receipt, staged)
-                    staged.flush()
-                    os.fsync(staged.fileno())
-                try:
-                    current = os.stat(parent, follow_symlinks=False)
-                except OSError as exc:
-                    raise ContractError("Recovery directory changed while the backup was being verified") from exc
-                if ((current.st_dev, current.st_ino, current.st_uid) != (opened.st_dev, opened.st_ino, opened.st_uid)
-                        or current.st_mode & 0o077):
-                    raise ContractError("Recovery directory changed while the backup was being verified")
-                os.link(temporary, destination.name, src_dir_fd=directory, dst_dir_fd=directory,
-                        follow_symlinks=False)
-            finally:
-                os.unlink(temporary, dir_fd=directory)
-                os.fsync(directory)
-        finally:
-            os.close(directory)
+        with new_owned_output(destination, label="Recovery") as staged:
+            self._copy_version(receipt, staged)

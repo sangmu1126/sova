@@ -9,13 +9,12 @@ from decimal import Decimal, localcontext
 from gzip import GzipFile
 from hashlib import sha256
 from io import StringIO
-import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 from zlib import error as CompressionError
 
 from sova.adapters.kubernetes.https import private_file, private_text
+from sova.adapters.local_output import new_owned_output
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 from sova.domain.json_documents import json_document
 
@@ -339,18 +338,8 @@ def read_focus_billing(specs, scope, now):
 
 
 def publish_projection(output, raw):
-    # Link a fully written file in the same directory. The link either creates
-    # the final name atomically or leaves an existing registration untouched.
-    with NamedTemporaryFile(dir=output.parent, prefix=".sova-focus-") as staged:
+    with new_owned_output(output.absolute(), label="FOCUS", directory_mode_mask=0o022) as staged:
         staged.write(raw)
-        staged.flush()
-        os.fsync(staged.fileno())
-        os.link(staged.name, output, follow_symlinks=False)
-    directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
 
 
 def main():
