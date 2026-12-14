@@ -208,3 +208,11 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 - 시험에 소유권을 붙인 AWS 인스턴스·디스크·접속 엔드포인트·네트워크와 임시 서비스 연결 역할을 정리했다. 목적지 DB와 시험 로그인 서버도 제거했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-browser-failback.fmRUJB`에 있다. 실행 보고서 SHA-256은 `5752ede98cbb5117b24c9b3f35a164d0c6367a48af09a28838510f61e01f9205`, 브라우저 업무 대조 보고서는 `847eff029caedc2876f495bb0ce269feda7311e348a5d3c5b893a64f859d48a9`, AWS 준비·정리 기록은 `b43c7ed0ea799fc9f2be5b51495922ae21b2c10390087e1b2ed0a3b8308d2905`다. 계획 등록과 승인 신뢰는 전용 시험 환경의 설정을 사용했다.
+
+### Linux VM에 앱과 DB를 함께 실행
+
+`6d93414`는 목적지 DB와 주문 앱을 한 Linux VM의 전용 브리지에 실행했다. 앱의 읽기 전용 볼륨에는 등록한 DB의 CA, 클라이언트 인증서와 비밀키, 일반 앱 역할의 SCRAM 정보를 제공했다. 앱은 이미지에 고정된 비루트 사용자로 실행했다. Sova의 HTTPS 진입점은 목적지의 TLS 신원과 실제 OCI manifest를 확인했다. 목적지에 전환한 경우 실제 주문 응답과 DB 행을 함께 대조했다.
+
+정상 이전·장애 보류·원복 세 사례 모두 통과했다. 장애 보류 중에는 목적지 앱 준비만 확인하고 요청 경로는 원본에 유지했다. 원복 뒤에는 쓰기 차단 중 접수한 주문이 원본에 한 건만 남았다. 시험 중 모든 DB와 전용 네트워크, 앱 컨테이너·자격 볼륨을 회수했다. 사례마다 같은 구성의 Mac 원본 DB를 새로 실행했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{linux-app-identity.h8mlju,linux-app-final.zANn88}`이다. 정상·보류·원복 실행 보고서 SHA-256은 각각 `72c69895b93a8e7e6d16607b2b0d4f42ebda949a06b34a0b496aada448bb57bf`, `8e1d30cb2f30fbf49280c988c1d286921fc2212fe5b0dbd01be3278ef7b66807`, `e72f19469512cc2a2c64cc494d58a6e80cd8726fa0c01728fff85d4b1254e5f9`다. 대상 앱을 호스트 사용자로 실행한 첫 시도는 파일 권한에서 중단됐고, 이후 시도에서 앱의 등록 항목을 계약에 맞춘 뒤 재검증했다.
