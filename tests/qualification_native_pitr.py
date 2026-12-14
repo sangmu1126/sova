@@ -172,9 +172,9 @@ def require_refusal(dsn, **transport):
         pass
 
 
-def run_owned(root, out, pg, env):
-    def run(name, *args, env=env):
-        with (out / (name + ".log")).open("x") as log:
+def run_owned(root, out, pg, env, archive_tools=None):
+    def run(name, *args, env=env, log_name=None):
+        with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
 
@@ -233,6 +233,15 @@ def run_owned(root, out, pg, env):
                 pass
             else:
                 raise RuntimeError("A changed or missing WAL segment was accepted")
+        retained = {}
+        if archive_tools:
+            from qualification_retained_pitr import exchange
+
+            retained = exchange(root, *archive_tools, env, out)
+            run("pg_verifybackup", "--exit-on-error", base, log_name="pg_verifybackup-restored")
+            retained["retrieved_base_verified"] = True
+            if json.loads(catalog_path.read_bytes()) != catalog:
+                raise RuntimeError("The recovered WAL catalogue differs from the source registration")
         restored = root / "restored"
         shutil.copytree(base, restored)
         if (restored / "standby.signal").exists():
@@ -272,6 +281,7 @@ def run_owned(root, out, pg, env):
             "pg_verifybackup_passed": True, "source_offline": True, "paused_read_only": True,
             "bad_wal_refused": True, "plaintext_and_missing_certificate_refused": True,
             "restore_to_paused_seconds": ready_seconds, "production_qualification_issued": False,
+            **({"retained_backup": retained} if retained else {}),
         }
 
 
@@ -287,6 +297,9 @@ def main():
     parser.add_argument("--artifacts", type=Path, required=True)
     for name in _TOOLS:
         parser.add_argument("--" + name.replace("_", "-") + "-sha256", required=True)
+    parser.add_argument("--age-bin", type=Path)
+    parser.add_argument("--age-sha256")
+    parser.add_argument("--age-keygen-sha256")
     args = parser.parse_args()
     os.umask(0o077)
     pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
@@ -298,6 +311,17 @@ def main():
     out.mkdir(mode=0o700, exist_ok=False)
     paths = [_REPO / name for name in ("tests/qualification_native_pitr.py", "tests/qualification_postgres.py",
                                        "tests/qualification_source_integrity.py", "src/sova/qualification/order_schema.py")]
+    archive_tools = None
+    if any((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
+        if not all((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
+            parser.error("Supply the exact age and age-keygen binaries for the retained store trial")
+        archive_tools = tuple(args.age_bin.resolve(strict=True) / name for name in ("age", "age-keygen"))
+        for binary, pinned in zip(archive_tools, (args.age_sha256, args.age_keygen_sha256), strict=True):
+            if digest(binary) != pinned:
+                parser.error("The age toolchain does not match its pinned binaries")
+            tool_pins[binary.name] = pinned
+        paths.extend(_REPO / name for name in ("tests/qualification_retained_pitr.py",
+                                               "src/sova/adapters/s3_recovery_archive.py"))
     source = record_sources(_REPO, paths)
     if source["source_checkout_mismatches"]:
         raise ValueError("Use an immutable committed checkout for recovery verification")
@@ -307,7 +331,7 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
-        result = run_owned(Path(temp), out, pg, env)
+        result = run_owned(Path(temp), out, pg, env, archive_tools)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),

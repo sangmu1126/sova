@@ -1,0 +1,153 @@
+"""Exchange the owned native PITR fixture through a separate HTTPS object store."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import tarfile
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from sova.adapters.s3_recovery_archive import S3RecoveryArchive
+from sova.domain.contracts import ContractError
+
+_PREFIX = "recovery/sova-drill/orders/source-local"
+_MEMBERS = ("base", "wal-archive", "wal-catalog.json")
+_MAX_UNPACKED = 256 * 1024**2
+
+
+def _pin(path):
+    with path.open("rb") as content:
+        return file_digest(content, "sha256").hexdigest()
+
+
+def _clients():
+    endpoint = os.environ["SOVA_TEST_S3_ENDPOINTS"]
+    url = urlsplit(endpoint)
+    ca = Path(os.environ["SOVA_TEST_S3_CA_FILE"])
+    if (url.scheme != "https" or url.hostname not in {"127.0.0.1", "localhost"} or not url.port
+            or url.username is not None or url.password is not None or url.path or url.query or url.fragment
+            or not ca.is_absolute() or not ca.is_file()):
+        raise ValueError("The recovery qualification uses one owned HTTPS loopback store and a trusted CA")
+    peers = [os.environ["SOVA_TEST_S3_ROOT"], *os.environ["SOVA_TEST_S3_WRITERS"].split(",")]
+    keys = [peer.split(":", 1) for peer in peers]
+    if len(keys) != 3 or any(len(key) != 2 or not all(key) for key in keys):
+        raise ValueError("Separate fixture administrator, backup writer and recovery reader required")
+    if len({key[0] for key in keys}) != 3 or len({key[1] for key in keys}) != 3:
+        raise ValueError("Backup and recovery credentials must come from separate fixture identities")
+    options = Config(s3={"addressing_style": "path"}, ignore_configured_endpoint_urls=True, proxies={},
+                     retries={"total_max_attempts": 1}, connect_timeout=4, read_timeout=15)
+    return [(access, boto3.client("s3", region_name="us-east-1", endpoint_url=endpoint,
+                                 verify=str(ca), aws_access_key_id=access, aws_secret_access_key=secret,
+                                 config=options)) for access, secret in keys]
+
+
+def _denied(call, expected="AccessDenied"):
+    try:
+        call()
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == expected:
+            return
+        raise
+    raise RuntimeError("An action outside the registered backup policy succeeded")
+
+
+def _extract(bundle, root):
+    with tarfile.open(bundle, "r:gz") as archive:
+        members, names, total = [], set(), 0
+        for row in archive:
+            name = PurePosixPath(row.name)
+            if (not name.parts or name.as_posix() != row.name or name.parts[0] not in _MEMBERS or ".." in name.parts
+                    or not (row.isdir() or row.isreg()) or row.name in names or len(names) >= 4096):
+                raise ValueError("Unexpected legacy, linked or unbounded PITR archive entry")
+            total += row.size
+            if total > _MAX_UNPACKED:
+                raise ValueError("The restored backup exceeds the fixture data bound")
+            members.append(row)
+            names.add(row.name)
+        if not set(_MEMBERS).issubset(names):
+            raise ValueError("The backup does not contain the base, WAL and catalogue")
+        archive.extractall(root, members=members, filter="data")
+
+
+def exchange(root, age, keygen, env, out):
+    """Remove every local backup input, then recover only the locked S3 version."""
+    (owner, admin), (publisher, writer), (recovery, reader) = _clients()
+    bucket = "sova-pitr-" + uuid4().hex[:20]
+    admin.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
+    resource = f"arn:aws:s3:::{bucket}/{_PREFIX}/*"
+    permission = ((publisher, ["s3:PutObject", "s3:PutObjectRetention"]),
+                  (recovery, ["s3:GetObjectVersion", "s3:GetObjectRetention"]))
+    admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps({
+        "Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Principal": {"AWS": access}, "Action": actions, "Resource": resource}
+            for access, actions in permission]}))
+    archive = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
+                                environment="source-local", writer=writer)
+    identifier = uuid4().hex
+    bundle, sealed, recovered_sealed = (root / name for name in ("base.tar.gz", "base.age", "restore.age"))
+    recipient, identity, wrong = (root / name for name in ("recipient", "offline-identity", "wrong-identity"))
+    with (out / "age.log").open("x") as log:
+        def run(*arguments, check=True):
+            return subprocess.run([str(value) for value in arguments], stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=log, check=check, env=env, timeout=60)
+
+        run(keygen, "-o", identity)
+        run(keygen, "-y", "-o", recipient, identity)
+        run(keygen, "-o", wrong)
+        with tarfile.open(bundle, "x:gz") as pack:
+            for name in _MEMBERS:
+                pack.add(root / name, arcname=name)
+        run(age, "-R", recipient, "-o", sealed, bundle)
+        expected_bundle = _pin(bundle)
+        receipt = archive.publish(identifier, sealed, sha256_pin=_pin(sealed),
+                                  retain_until=datetime.now(UTC) + timedelta(hours=2))
+        version = {"Bucket": bucket, "Key": receipt.key, "VersionId": receipt.version}
+        _denied(lambda: writer.get_object(**version))
+        _denied(lambda: reader.delete_object(**version))
+        _denied(lambda: admin.delete_object(**version))
+        _denied(lambda: admin.put_object_retention(**version, Retention={"Mode": "COMPLIANCE",
+                "RetainUntilDate": datetime.now(UTC) + timedelta(minutes=45)}))
+        shutil.rmtree(root / "data")
+        for name in _MEMBERS:
+            path = root / name
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        sealed.unlink()
+        bundle.unlink()
+
+        readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
+                                     environment="source-local")
+        for backup_id, invalid in ((uuid4().hex, receipt), (identifier, replace(receipt, sealed_sha256="0" * 64)),
+                                   (identifier, replace(receipt, retained_until=datetime.now(UTC) - timedelta(seconds=1)))):
+            try:
+                readback.restore(backup_id, invalid, recovered_sealed)
+            except ContractError:
+                if recovered_sealed.exists() or any(root.glob(".recovery-*")):
+                    raise RuntimeError("Unverified backup content was left available")
+            else:
+                raise RuntimeError("Wrong scope, checksum or retention admitted recovery")
+        readback.restore(identifier, receipt, recovered_sealed)
+        if run(age, "-d", "-i", wrong, "-o", root / "unexpected.tar.gz", recovered_sealed, check=False).returncode == 0:
+            raise RuntimeError("An unrelated recovery identity decrypted the backup")
+        run(age, "-d", "-i", identity, "-o", bundle, recovered_sealed)
+        if _pin(bundle) != expected_bundle:
+            raise RuntimeError("The decrypted backup differs from the packed base and WAL")
+        _extract(bundle, root)
+    return {
+        "sealed_sha256": receipt.sealed_sha256, "sealed_bytes": receipt.sealed_bytes,
+        "store_tls": True, "retention": "COMPLIANCE", "separate_store_identities": owner != publisher != recovery,
+        "delete_retained_version_denied": True, "shorten_retention_denied": True,
+        "scope_digest_and_expiry_refused": True, "unrelated_key_denied": True,
+        "original_data_and_backup_removed_before_readback": True,
+    }
