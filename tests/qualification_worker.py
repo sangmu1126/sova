@@ -62,7 +62,7 @@ class FixtureRoute:
 
 
 def trace(path, **event):
-    data = (json.dumps(event, sort_keys=True) + "\n").encode()
+    data = (json.dumps({"monotonic_ns": time.monotonic_ns(), **event}, sort_keys=True) + "\n").encode()
     fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     try:
         os.write(fd, data)

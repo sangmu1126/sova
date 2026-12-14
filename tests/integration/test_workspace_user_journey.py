@@ -66,6 +66,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     visible = artifacts / ("workspace-browser-" + outcome)
     visible.mkdir(mode=0o700)
     worker = successor = returned_worker = browser = None
+    forward_released_at = None
     browser_result = None
     browser_collected = False
     report = {"fixture_inventory_and_trust": True, "fixture_route": True,
@@ -156,15 +157,18 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 report["durable_order"] = {"accepted_http_status": 202, "deferred_during_fence": True}
                 assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
                 if outcome in ("complete", "failback"):
+                    forward_released_at = time.monotonic()
                     worker.release.touch(mode=0o600)
                     if outcome == "complete":
                         worker.wait(lambda: any(e["event"] == "drive_returned" and
-                            e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()))
+                            e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()),
+                            timeout=45 if cloud else 20)
                     else:
                         worker.wait(lambda: any(e["event"] == "fixture_stop_before_stabilization"
-                            for e in worker.events()))
+                            for e in worker.events()), timeout=45 if cloud else 20)
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
+                    report["forward_worker_wait_seconds"] = round(time.monotonic() - forward_released_at, 3)
                     assert h.route.get() == business["names"]["tgt"]
                     if edge:
                         edge.restart(business["names"]["tgt"])
@@ -282,12 +286,19 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 private_file(visible / "browser-error.log", stderr[-8000:])
         if worker:
             report["worker_cleanup"] = worker.stop()
+            if "worker_trace" not in report:
+                report["partial_worker_trace"] = [
+                    {key: event[key] for key in ("event", "state", "action", "monotonic_ns") if key in event}
+                    for event in worker.events() if event["owner"] == worker.owner
+                ]
+                if forward_released_at is not None:
+                    report["forward_worker_wait_until_cleanup_seconds"] = round(time.monotonic() - forward_released_at, 3)
         if successor:
             report["successor_cleanup"] = successor.stop()
         if returned_worker:
             report["returned_worker_cleanup"] = returned_worker.stop()
             report["returned_worker_trace"] = [
-                {key: event[key] for key in ("event", "state", "action") if key in event}
+                {key: event[key] for key in ("event", "state", "action", "monotonic_ns") if key in event}
                 for event in returned_worker.events() if event["owner"] == returned_worker.owner
             ]
         edge = getattr(h, "workspace_edge", None)
