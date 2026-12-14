@@ -8,6 +8,7 @@
 
 ## 먼저 볼 문서
 
+- [2026-12-15 여섯 테마 검증과 운영 인수](docs/development/six-theme-acceptance-2026-12-15.md)에서 개인 클라우드 이전·복귀와 최신 검증 범위를 확인할 수 있다.
 - [2026-12-12 여섯 테마 실측과 운영 인수](docs/development/six-theme-acceptance-2026-12-12.md)에 최근 실측의 통과 범위, 실패 기록과 남은 운영 인수 조건을 정리했다.
 - [2026-12-07 여섯 테마 실측과 인수 기준](docs/development/six-theme-qualification-2026-12-07.md)에서 이전 실측 기록을 확인할 수 있다.
 - [AWS 삭제·암호화 백업·재생성](docs/personal-cold-recovery.md): 개인 Sova AWS만 정리하는 별도 도구. 실제 복원 인수와 원본 삭제의 완료 여부는 연결된 증거를 확인한다.
