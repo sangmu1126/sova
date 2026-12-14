@@ -99,6 +99,10 @@ TLS PostgreSQL 등록·승인·효과 원장을 통해 전용 kind의 Deployment
 
 `sova security-project-debian-python-scan --registration <경로> --output <새 파일>`은 독립 CycloneDX SBOM과 Trivy 결과를 같은 단일 플랫폼 OCI 이미지에 결속한다. 등록에는 OCI 경로, 아키텍처, manifest digest, Debian 버전, `sbom`·`report`의 `{file, sha256}`, `database`의 파일·SHA-256·메타데이터 핀을 넣는다. `profile`에는 스캐너 버전·DB 지문·패키지 범위·예외 설정·심각도 목록을, `inventory`에는 적용 범위·revision·소스와 설정 지문·수집 주체·관측과 만료·범위를 넣는다. 입력과 출력은 소유자 전용 파일을 사용한다.
 
+Alpine에서 실행하는 Python 앱은 `sova security-project-alpine-python-scan`을 사용한다. 등록에는 `alpine_version`과 해당 이미지의 APK·Python 전체 설치 목록을 넣는다. 다른 운영체제, 누락된 패키지, 다른 이미지나 검사 DB, 발견과 패키지 목록의 불일치는 거부한다. 출력은 스캐너 관측 근거로 저장하며 실제 승인과 실행은 기존 게이트에서 처리한다.
+
+12월 15일 이전 시험에 사용한 주문 앱을 갱신한 Trivy DB에서 재검사했다. 패치 전 HIGH 10건, MEDIUM 10건, LOW 7건이 나왔다. Alpine의 BusyBox·OpenSSL·SQLite 패키지 버전을 공급자 수정본으로 고정하고 새 이미지에서 검사한 결과는 전체 심각도 0건이었다. 네트워크가 없는 읽기 전용 컨테이너에서 독립적으로 읽은 APK 38개·Python 16개와 스캔 목록을 대조하고 Sova CLI로 관측을 게시했다. 이미지 manifest는 `sha256:6f726f4606e5f6c7b2300e5b27b9f9df85a21a867259d6ce41dc20317abc65b9`, 관측 지문은 `2d694aec9404740b04a6a7c39881cb8c30e7b1e8a9d544500c0185b9cdd6cc68`이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{order-image-scan.KKPzNy,patched-order-image-scan.gttiWL}`에 있다. [Alpine 공식 arm64 패키지 색인](https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz)
+
 Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조한다. 등록에서 빠진 패키지, 다른 이미지 레이어, 분류되지 않은 대상 또는 예외로 수정한 결과는 거부한다. 결과에는 알려지지 않은 심각도의 발견을 유지하고, 등록한 인벤토리의 검증 범위를 그대로 반영한다. 이 명령은 로컬 관측 파일을 쓰며 별도 검토·서명과 승인·배포는 기존 절차를 따른다. [Trivy 이미지 검사 옵션](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/) · [Trivy 오프라인 실행](https://trivy.dev/docs/v0.56/advanced/air-gap/)
 
 로컬 ARM64 Python 이미지의 레이어에서 Debian 87개·Python 1개 패키지를 독립 추출했다. 외부 통신을 차단한 Trivy 0.76.2의 결과와 88개가 모두 일치했다. 결과에는 HIGH 55건, MEDIUM 114건, LOW 92건, UNKNOWN 12건이 포함됐다. 실제 CLI가 소유자 전용 관측 파일을 생성했고, 보고서 지문이 다른 등록은 출력 없이 거부했다. CLI 결과 지문은 `868e9afd19c576456a1d7554f3a0f97335919e2f9177756bffd65245f9c8fdf6`이다. 원문은 `local-dev-records/sova-layered-image-scan-20261208-OcT88g`에 있다.
