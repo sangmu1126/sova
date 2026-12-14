@@ -71,8 +71,9 @@ def trace(path, **event):
 
 
 class PauseAfterApply:
-    def __init__(self, inner, spec):
+    def __init__(self, inner, spec, connect):
         self.inner, self.spec, self.adapter_id = inner, spec, inner.adapter_id
+        self.connect = connect
 
     def validate(self, command):
         self.inner.validate(command)
@@ -89,8 +90,7 @@ class PauseAfterApply:
             if s.get('remote_after_apply'):
                 # A real outstanding DB request after the real copy committed.
                 # The test relay can retain it after this process is killed.
-                with psycopg.connect(Path(s['business_dsn_file']).read_text(), dbname=s['names']['tgt'],
-                                     application_name=s['owner'], connect_timeout=10) as conn:
+                with self.connect(s["names"]["tgt"], application_name=s["owner"], connect_timeout=10) as conn:
                     conn.execute('SELECT pg_sleep(30)')
                 return
             deadline = time.monotonic() + 30
@@ -107,15 +107,20 @@ def child(path):
     spec = json.loads(Path(path).read_text())
     config = ServiceConfig.from_env()
     names = spec["names"]
-    dsn = Path(spec["business_dsn_file"]).read_text()
+    connections = json.loads(Path(spec["business_dsns_file"]).read_text())
+    if type(connections) is not dict or set(connections) != set(names.values()):
+        raise ValueError("Exact run-owned database registrations are required")
+
+    def connect(database, **options):
+        if spec["tag_requests"]:
+            options.setdefault("application_name", spec["owner"])
+        return psycopg.connect(connections[database], dbname=database, **options)
     route = FixtureRoute(spec["route_file"], scope=spec["scope"], databases=(names["src"], names["tgt"]))
 
     def resolve(tenant, app):
         if (tenant, app) != (spec["tenant"], spec["application"]):
             raise ValueError("Wrong worker application")
-        tagged = {'application_name': spec['owner']} if spec.get('tag_requests') else {}
-        return {"connect": lambda db: psycopg.connect(dsn, dbname=db, **tagged),
-                "connect_as": lambda db, role: psycopg.connect(dsn, dbname=db, user=role, **tagged),
+        return {"connect": connect, "connect_as": lambda database, role: connect(database, user=role),
                 "source_db": names["src"], "target_db": names["tgt"],
                 "scratch_db": names["scratch"], "other_db": names["other"],
                 "app_role": spec["app_role"], "writer_roles": (spec["app_role"], spec["batch_role"]),
@@ -130,7 +135,7 @@ def child(path):
                 w.stopping.set()
                 raise RuntimeError("Explicit local fixture fault before stabilization")
             return execution.measure(obligation, times)
-        return Execution(PauseAfterApply(execution.adapter, spec), measure)
+        return Execution(PauseAfterApply(execution.adapter, spec, connect), measure)
     signer = Ed25519EvidenceSigner(
         Ed25519PrivateKey.from_private_bytes(bytes.fromhex(Path(spec["key_file"]).read_text())),
         issuer_id=config.evidence_issuer, key_id=spec["key_id"])
@@ -169,13 +174,17 @@ class WorkerProcess:
         self.release = h.directory / (label + ".release")
         self.trace_file = h.directory / "worker-trace.jsonl"
         key = private_file(h.directory / (label + ".key"), h.signer._key.private_bytes_raw().hex())
-        dsn = private_file(h.directory / (label + ".dsn"), business_dsn or h.business["dsn"])
         names = dict(h.business["names"])
+        database_dsns = h.business.get("admin_dsns")
+        if database_dsns is None or business_dsn is not None:
+            shared_dsn = business_dsn or h.business["dsn"]
+            database_dsns = dict.fromkeys(names.values(), shared_dsn)
+        connections = private_file(h.directory / (label + ".dsns"), json.dumps(database_dsns))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
         private_file(self.path, json.dumps({
             "owner": self.owner, "tenant": h.tenant, "application": h.app,
-            "names": names, "business_dsn_file": str(dsn),
+            "names": names, "business_dsns_file": str(connections),
             "app_role": h.business["app"], "batch_role": h.business["batch"],
             "adapter_id": h.world["manifest"].adapter_id,
             "route_file": str(h.route.path), "scope": h.route.scope,

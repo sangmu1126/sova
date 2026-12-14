@@ -759,7 +759,7 @@ def independent_business(control_dsn):
         return make_conninfo(os.environ["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"], dbname=database, user=reader)
 
     return {"names": names, "app": app, "batch": batch, "connect": connect, "connect_as": connect_as,
-            "replication_conninfo": replication, "replication_role": reader}
+            "admin_dsns": hosts, "replication_conninfo": replication, "replication_role": reader}
 
 
 def test_independent_intake_survives_a_tls_logical_handoff_and_source_shutdown(

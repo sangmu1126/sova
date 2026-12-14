@@ -413,7 +413,7 @@ def main(argv=None):
     report = {
         "suite": args.suite,
         "case": args.journey_case,
-        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in ("intake", "program", "authority")
+        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in ("intake", "program", "authority", "journey")
         else "one PostgreSQL server with isolated fixture databases on the host",
         "architecture": platform.machine(),
         "host_os": platform.system(),
@@ -551,6 +551,7 @@ def main(argv=None):
             sides = {
                 "intake": ("control", "source", "target"),
                 "program": ("control", "source", "target"),
+                "journey": ("control", "source", "target"),
                 "consultation-transition": ("control", "consultation-target"),
                 "authority": ("control", "authority-source", "authority-target"),
             }.get(args.suite, ("control",))
@@ -582,8 +583,9 @@ def main(argv=None):
                 "SOVA_TEST_POSTGRES_DSN": servers["control"],
                 "SOVA_TEST_QUALIFICATION_ARTIFACTS": str(output),
             } | suite_env
-            if args.suite == "program":
-                local.update(SOVA_TEST_PROGRAM_INDEPENDENT="1",
+            if args.suite in ("journey", "program"):
+                local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
+                             SOVA_TEST_PROGRAM_INDEPENDENT="1",
                              SOVA_TEST_ORDER_INDEPENDENT_SOURCE_DSN=servers["source"],
                              SOVA_TEST_ORDER_INDEPENDENT_TARGET_DSN=servers["target"],
                              SOVA_TEST_POSTGRES_REPLICATION_CONNINFO=servers["source"])
@@ -662,7 +664,8 @@ def main(argv=None):
                     expected.update(state="confirmed", served_by="target", matching_rows=1)
                 if args.journey_case == "failback":
                     expected["visible_after_failback"] = True
-                browser_verified = journey["browser"].get("plan_workload_map_visible") is True and durable == expected
+                browser_verified = (journey["browser"].get("plan_workload_map_visible") is True
+                                    and journey["independent_database_servers"] is True and durable == expected)
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
             else:
                 case = "workspace-change-history"

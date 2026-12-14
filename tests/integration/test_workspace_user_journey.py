@@ -22,7 +22,7 @@ from qualification_worker import WorkerProcess
 from qualification_workspace_oidc import identity_provider
 from qualification_workspace_orders import fenced_order_probe
 from test_order_http_handoff import http_business as http_business  # noqa: F401
-from test_order_intake import intake_roles as intake_roles
+from test_order_intake import independent_business, intake_roles as intake_roles
 from test_service_control_plane import request_of
 from test_worker_process_journey import applied_copy_once, orders
 
@@ -49,9 +49,12 @@ def checkpoint(path, process, timeout=60):
 
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
 def test_browser_registers_compiles_independently_approves_and_observes_real_effects(
-        postgres_database, http_business, tmp_path, outcome, intake_roles):
+        postgres_database, tmp_path, outcome, intake_roles, request):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
-    h = RuntimeJourney(postgres_database, http_business, tmp_path)
+    separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
+    business = (independent_business(postgres_database[0]) if separate_databases
+                else request.getfixturevalue("http_business"))
+    h = RuntimeJourney(postgres_database, business, tmp_path)
     h.case_name = "workspace-user-journey-" + outcome
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     visible = artifacts / ("workspace-browser-" + outcome)
@@ -60,7 +63,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     browser_result = None
     browser_collected = False
     report = {"fixture_inventory_and_trust": True, "fixture_route": True,
-              "operational_qualification": False, "aws_vm_migration": False}
+              "operational_qualification": False, "aws_vm_migration": False,
+              "independent_database_servers": separate_databases}
     try:
         imported = os.environ.get("SOVA_TEST_JOURNEY_IDENTITY_SETUP") == "realm-import"
         # Local identity startup is measured separately from user traffic and
@@ -131,7 +135,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                             for e in worker.events()))
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
-                    assert h.route.get() == http_business["names"]["tgt"]
+                    assert h.route.get() == business["names"]["tgt"]
                     durable.confirm_on_target()
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
@@ -152,7 +156,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         e["owner"] == successor.owner and e.get("state") is None
                         for e in successor.events()))
                     report["successor"] = successor.stop()
-                    assert h.route.get() == http_business["names"]["src"]
+                    assert h.route.get() == business["names"]["src"]
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
                     assert durable.status()["state"] == "accepted"
                     assert durable.rows("src") == durable.rows("tgt") == []
@@ -176,7 +180,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         e["owner"] == returned_worker.owner and e.get("state") == "HANDOFF_COMPLETE"
                         for e in returned_worker.events()), timeout=45)
                     report["return_worker_wait_seconds"] = round(time.monotonic() - started, 3)
-                    assert h.route.get() == http_business["names"]["src"]
+                    assert h.route.get() == business["names"]["src"]
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()
@@ -185,8 +189,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         returned_worker=returned_worker.stop(), forward_completed=False)
                     expected_requests = 4
                     private_file(visible / "execution-final.ready", "{}")
-                observed = observe(http_business,
-                    http_business["names"]["src" if outcome == "failback" else "tgt"], journal)
+                observed = observe(business,
+                    business["names"]["src" if outcome == "failback" else "tgt"], journal)
                 measurement = reconcile(journal.snapshot(), observed)
                 # A known 503 rejection is not data loss. This assertion does
                 # not resolve the killed worker's ambiguous command result.
