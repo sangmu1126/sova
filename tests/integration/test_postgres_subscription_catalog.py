@@ -59,6 +59,34 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
     adapter = execution.adapter
     try:
         apply(adapter, "stage_target")
+        publication = sql.Identifier(adapter.name)
+        for definition in (
+            "FOR TABLE orders, work_items, idempotency_results, other_scope.other_orders",
+            "FOR TABLE orders, work_items, idempotency_results WITH (publish = 'insert')",
+            "FOR TABLE orders WHERE (id > 100), work_items, idempotency_results",
+            "FOR TABLE orders (id), work_items, idempotency_results",
+        ):
+            with world["connect"](source) as conn:
+                conn.execute("CREATE SCHEMA IF NOT EXISTS other_scope")
+                conn.execute("CREATE TABLE IF NOT EXISTS other_scope.other_orders (id int PRIMARY KEY)")
+                conn.execute(sql.SQL("CREATE PUBLICATION {} ").format(publication) + sql.SQL(definition))
+            try:
+                with pytest.raises(ContractError, match="publication differs from the registered PostgreSQL tables"):
+                    apply(adapter, "start_sync")
+                with pytest.raises(ContractError, match="publication differs from the registered PostgreSQL tables"):
+                    adapter.release_replication()
+                with world["connect"](source) as conn:
+                    assert conn.execute("SELECT 1 FROM pg_publication WHERE pubname=%s", (adapter.name,)).fetchone() == (1,)
+                    assert conn.execute(
+                        "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s", (adapter.name,),
+                    ).fetchone() is None
+                with world["connect"](target) as conn:
+                    assert conn.execute(
+                        "SELECT 1 FROM pg_subscription WHERE subname=%s", (adapter.name,),
+                    ).fetchone() is None
+            finally:
+                with world["connect"](source) as conn:
+                    conn.execute(sql.SQL("DROP PUBLICATION {}").format(publication))
         apply(adapter, "start_sync")
         with world["connect"](source) as conn:
             (tls, protocol), = conn.execute(
@@ -119,5 +147,6 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "source_role_writes_denied": True, "subscription_has_inline_password": False,
             "post_snapshot_order_preserved": True, "replication_released": True,
             "different_subscription_left_untouched": True,
+            "different_publications_left_untouched": 4,
             "operational_qualification": False,
         }))

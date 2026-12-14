@@ -1031,7 +1031,9 @@ def main(argv=None):
                 report["passed"] = report["passed"] and all(recorded.get(key) is True for key in (
                     "publisher_tls_verified", "incorrect_server_name_denied", "source_role_writes_denied",
                     "post_snapshot_order_preserved", "replication_released", "different_subscription_left_untouched",
-                )) and recorded.get("subscription_has_inline_password") is False and recorded.get("operational_qualification") is False
+                )) and recorded.get("different_publications_left_untouched") == 4
+                report["passed"] = (report["passed"] and recorded.get("subscription_has_inline_password") is False
+                                    and recorded.get("operational_qualification") is False)
                 report["subscription_tls_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         if args.suite == "ai-model":
             evidence = output / "local-model-dispatch.json"

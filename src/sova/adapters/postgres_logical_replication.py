@@ -91,14 +91,30 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                  for name, ident, pk, index in rows}
         return sorted(n for n in names if not found.get(n, False))
 
+    def _read_publication(self, conn):
+        row = conn.execute(
+            """SELECT NOT p.puballtables AND NOT p.pubviaroot
+                      AND p.pubinsert AND p.pubupdate AND p.pubdelete AND p.pubtruncate
+                      AND NOT EXISTS (SELECT FROM pg_catalog.pg_publication_namespace n WHERE n.pnpubid=p.oid)
+                      AND NOT EXISTS (
+                          SELECT FROM pg_catalog.pg_publication_rel r
+                          WHERE r.prpubid=p.oid AND (r.prqual IS NOT NULL OR r.prattrs IS NOT NULL)
+                      ),
+                      ARRAY(SELECT t.schemaname::text || '.' || t.tablename::text
+                            FROM pg_catalog.pg_publication_tables t WHERE t.pubname=p.pubname)
+               FROM pg_catalog.pg_publication p WHERE p.pubname=%s""",
+            (self.name,),
+        ).fetchone()
+        if row is None:
+            return None
+        tables = sorted(table for table, _ in self.tables)
+        if not row[0] or sorted(row[1]) != [f"public.{table}" for table in tables]:
+            raise ContractError("Existing logical replication publication differs from the registered PostgreSQL tables")
+        return tables
+
     def _publication(self):
         with self.connect(self.source_db) as conn:
-            if not conn.execute("SELECT 1 FROM pg_publication WHERE pubname=%s",
-                                (self.name,)).fetchone():
-                return None
-            return sorted(r[0] for r in conn.execute(
-                "SELECT tablename FROM pg_publication_tables WHERE pubname=%s "
-                "AND schemaname='public'", (self.name,)))
+            return self._read_publication(conn)
 
     def _slot(self):
         with self.connect(self.source_db) as conn:
@@ -144,9 +160,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         slot = self._slot()
         if slot is not None and slot["plugin"] != "pgoutput":
             raise ContractError("The logical replication slot is not registered with pgoutput")
-        tables = sql.SQL(", ").join(sql.Identifier(t) for t, _ in self.tables)
+        tables = sql.SQL(", ").join(sql.Identifier("public", t) for t, _ in self.tables)
         with self._autocommit("source") as source:
-            if self._publication() is None:
+            if self._read_publication(source) is None:
                 source.execute(sql.SQL("CREATE PUBLICATION {} FOR TABLE {}").format(
                     sql.Identifier(self.name), tables))
             if slot is None:
@@ -158,7 +174,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         if self._subscription() is None:
             with self.connect(self.target_db) as target:
                 for table, _ in self.tables:  # a staged target holds no business data
-                    target.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier(table)))
+                    target.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("public", table)))
             with self._autocommit("target") as target:
                 # The slot exists already: a subscription to the same cluster may
                 # not create it, and the slot must predate the initial copy.
@@ -202,6 +218,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._confirmed_position(conn, position)
 
     def _apply_final_changes(self):
+        self._publication()
         if self._subscription() is not None:
             # Each poll sees a current slot position without repeated TLS setup.
             with self._autocommit("source") as conn:
@@ -217,6 +234,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
 
     def release_replication(self):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
+        self._publication()
         slot = self._slot()
         if slot is not None and slot["plugin"] != "pgoutput":
             raise ContractError("Cannot release a different logical replication slot")
@@ -244,8 +262,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 continue
             time.sleep(0.05)
         with self.connect(self.source_db) as source:
-            source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(
-                sql.Identifier(self.name)))
+            if self._read_publication(source) is not None:
+                source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(
+                    sql.Identifier(self.name)))
 
     def _check_apply_final_changes(self):
         source, source_sequences = self._content_and_sequences("source")
