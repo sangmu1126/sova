@@ -77,11 +77,25 @@ try {
   await login(neighbor, config.neighborInvite);
   assert.equal(await neighbor.evaluate(async (path) => (await fetch(path)).status, initialUrl), 403);
   assert.deepEqual(writes, [initialUrl, initialUrl]);
+  const throttledResponse = page.waitForResponse((response) => upload(response) && response.status() === 503);
+  await select(Buffer.from("second synthetic attachment"));
+  const throttled = await throttledResponse;
+  const throttledPath = new URL(throttled.url()).pathname;
+  assert.notEqual(throttledPath, initialUrl);
+  assert.equal(await throttled.headerValue("retry-after"), "3");
+  const retried = await page.waitForResponse((response) =>
+    upload(response) && response.status() === 200 && new URL(response.url()).pathname === throttledPath,
+  );
+  const retryWait = retried.request().timing().startTime - throttled.request().timing().startTime;
+  assert.ok(retryWait >= 3000, "the browser retried before the registered backpressure interval");
+  assert.deepEqual(writes, [initialUrl, initialUrl, throttledPath, throttledPath]);
   assert.deepEqual(pageErrors, []);
   process.stdout.write(JSON.stringify({
     initial_status: 503,
     replay_status: 200,
     attachment_id: initialUrl.split("/").at(-1),
+    throttled_attachment_id: throttledPath.split("/").at(-1),
+    retry_after_observed: true,
     different_file_denied_without_request: true,
     downloaded_bytes_match: true,
     other_room_download_denied: true,

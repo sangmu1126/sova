@@ -1387,15 +1387,20 @@ def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
         await app(scope, receive, send)
 
     content = b"synthetic document for encrypted browser qualification"
+    throttled_content = b"second synthetic attachment"
     driver = Path(__file__).resolve().parents[1] / "qualification_consultation_attachment_browser.mjs"
     with serve(dispatch, certificate=cert, key=key) as origin:
         app = create_app(store, origin=origin, objects=objects, telemetry=consultation["telemetry"])
 
         @app.middleware("http")
         async def lose_first_upload_response(request, call_next):
-            response = await call_next(request)
             if request.method != "PUT" or "/attachments/" not in request.url.path:
-                return response
+                return await call_next(request)
+            if handled_puts == [200, 200]:
+                handled_puts.append(503)
+                return JSONResponse({"error": "attachment_capacity"}, status_code=503,
+                                    headers={"Retry-After": "3"})
+            response = await call_next(request)
             handled_puts.append(response.status_code)
             if handled_puts == [200]:
                 return JSONResponse({"error": "object_store_unavailable"}, status_code=503)
@@ -1410,27 +1415,34 @@ def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
         )
         assert result.returncode == 0, result.stderr
         receipt = json.loads(result.stdout)
-    assert handled_puts == [200, 200]
+    assert handled_puts == [200, 200, 503, 200]
     attachment_id = receipt.pop("attachment_id")
-    assert re.fullmatch(r"[a-f0-9-]{36}", attachment_id)
+    throttled_id = receipt.pop("throttled_attachment_id")
+    assert all(re.fullmatch(r"[a-f0-9-]{36}", object_id) for object_id in (attachment_id, throttled_id))
     entries = gateway.list_objects_v2(Bucket=bucket).get("Contents", [])
-    assert [entry["Key"] for entry in entries] == [f"{PREFIX}/{attachment_id}"]
-    with gateway.get_object(Bucket=bucket, Key=entries[0]["Key"])["Body"] as stored:
-        ciphertext = stored.read()
-        assert ciphertext.startswith(b"vault:v1:") and content not in ciphertext
+    assert sorted(entry["Key"] for entry in entries) == sorted(
+        f"{PREFIX}/{object_id}" for object_id in (attachment_id, throttled_id)
+    )
+    for entry in entries:
+        with gateway.get_object(Bucket=bucket, Key=entry["Key"])["Body"] as stored:
+            ciphertext = stored.read()
+            assert ciphertext.startswith(b"vault:v1:") and content not in ciphertext and throttled_content not in ciphertext
+    assert objects.get(attachment_id) == content and objects.get(throttled_id) == throttled_content
     with psycopg.connect(consultation["dsn"]) as owner:
-        assert owner.execute(
+        rows = owner.execute(
             sql.SQL("SELECT attachment_id::text FROM {}.attachments WHERE state='ready'").format(sql.Identifier(schema))
-        ).fetchall() == [(attachment_id,)]
+        ).fetchall()
+        assert sorted(rows) == sorted([(attachment_id,), (throttled_id,)])
         assert owner.execute(
             sql.SQL("SELECT count(*) FROM {}.audit WHERE event='attachment_ready'").format(sql.Identifier(schema))
-        ).fetchone() == (1,)
+        ).fetchone() == (2,)
     assert receipt == {
         "initial_status": 503, "replay_status": 200, "different_file_denied_without_request": True,
         "downloaded_bytes_match": True, "other_room_download_denied": True, "browser_page_errors": 0,
+        "retry_after_observed": True,
     }
     Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"], "encrypted-browser-attachment.json").write_text(
-        json.dumps(receipt | {"encrypted_objects": 1, "ready_rows": 1, "ready_audit_events": 1},
+        json.dumps(receipt | {"encrypted_objects": 2, "ready_rows": 2, "ready_audit_events": 2},
                    sort_keys=True) + "\n",
     )
 
