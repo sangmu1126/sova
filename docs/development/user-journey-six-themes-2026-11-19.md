@@ -226,3 +226,7 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 `162b45a`의 새 주문 앱을 Linux VM에서 실행해 정상 이전·장애 보류·원복 세 사례를 통과했다. 목적지에 전환한 뒤 등록한 `/healthz`의 HTTPS 응답, 환경과 이미지 표지를 대조했다. 시험 관측자는 확인된 응답을 전용 PostgreSQL 쓰기 역할로 적재했고, 콘솔이 같은 계획·앱·배포의 노드를 정상으로 표시했다. 장애 보류에서는 원본 경로를 유지했고 목적지 노드는 미확인으로 표시됐다. 그래프의 다른 노드와 인가·신뢰 설정에는 기존 시험용 등록을 사용했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/patched-linux-map.apG4vN`이다. 정상·보류·원복 실행 SHA-256은 각각 `482c78ef815ee7b391728c07a38828a4aee1219be916d384f4b0199b4a55090b`, `5bc782f81a100706950f18b95c060fdceee35ce6050182dd66af5a6b3cee9b23`, `4c1cc73394dbe31d9a88723c8a60017a9ad5f2170b8c227bd06c82e276dec907`이다. [패치 이미지 검사](../design/sandbox.md)
+
+같은 `162b45a`를 사용한 별도 실행에서 개인 AWS EC2의 실제 TLS 앱·PostgreSQL에서 Linux VM의 패치 앱 `sha256:6f726f4606e5f6c7b2300e5b27b9f9df85a21a867259d6ce41dc20317abc65b9`과 PostgreSQL로 전환했다. 브라우저에서 실제 목적지 응답과 같은 계획의 워크로드 지도 표시를 확인했다. 논리 주문 3건이 모두 확인됐고 의도한 쓰기 차단 응답 HTTP 503은 한 건이었다. 별도 주문 접수는 차단 중 HTTP 202를 반환하고 대상 DB에 한 행만 남겼다. 이 실행의 데이터 무결성은 충족했고 계약 부하에서의 지속 가용성은 미자격이다. 시험 EC2·네트워크·접속 자원과 임시 역할을 회수했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-patched-linux-map.fop8kS`이다. 실행·사용자·AWS 정리 원문의 SHA-256은 각각 `4a8b20f8f94d437466b6fc44ce2f628b5bd4a036cf9457d05a8f491f41428524`, `91dc710bd641bf1fecf31aa0bf1edf8c7401d9b59397be52f9323c66f9745d03`, `ef5a10c5394a971e8f6bff151f08f52a97abf8def82959546c188bbc843e3fc2`다.
