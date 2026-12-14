@@ -393,16 +393,37 @@ class PostgresOfflineCopyAdapter:
             "source": source, "target": target,
             "sequences": {"source": source_sequences, "target": target_sequences}}
 
+    def _unregistered_target_access(self, conn):
+        return conn.execute(
+            """SELECT EXISTS (
+                   SELECT FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                   CROSS JOIN pg_catalog.pg_roles app CROSS JOIN pg_catalog.pg_roles reachable
+                   WHERE app.rolname=%s AND n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
+                     AND c.relname<>ALL(%s)
+                     AND (app.oid=reachable.oid OR pg_catalog.pg_has_role(
+                          app.oid,reachable.oid,CASE WHEN current_setting('server_version_num')::int>=160000
+                                                    THEN 'SET' ELSE 'MEMBER' END))
+                     AND (pg_catalog.has_table_privilege(reachable.oid,c.oid,
+                          'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                          OR pg_catalog.has_any_column_privilege(reachable.oid,c.oid,
+                          'SELECT,INSERT,UPDATE,REFERENCES'))
+               )""",
+            (self.app_role, [table for table, _ in self.tables]),
+        ).fetchone()[0]
+
     def _activate_target(self):
         self._require_source_fenced()
         with self.connect(self.target_db) as conn:
             if self._unregistered_writer(conn, (self.app_role,)):
                 raise ContractError("Unexpected PostgreSQL target writer remains")
+            if self._unregistered_target_access(conn):
+                raise ContractError("PostgreSQL target application has access outside its registered tables")
+            tables = sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in self.tables)
             for statement in (
                 sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                     sql.Identifier(self.target_db), self._role()),
-                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public "
-                        "TO {}").format(self._role()),
+                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {} TO {}").format(tables, self._role()),
                 sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public "
                         "TO {}").format(self._role()),
             ):
@@ -419,12 +440,14 @@ class PostgresOfflineCopyAdapter:
                 "FROM pg_roles WHERE rolname=%s", (self.app_role,),
             ).fetchone()
             unexpected_writer = self._unregistered_writer(conn, (self.app_role,))
+            outside_access = self._unregistered_target_access(conn)
         login = role is not None and role[0] is True
         connect = role is not None and role[1] is True
         fenced, source = self._check_fence_source_writes()
-        return connect and login and all(target.values()) and fenced and not unexpected_writer, {
+        return connect and login and all(target.values()) and fenced and not (unexpected_writer or outside_access), {
             **source, "target_writable": target,
-            "target_connectable": connect, "target_role_login": login, "target_unexpected_writer": unexpected_writer}
+            "target_connectable": connect, "target_role_login": login,
+            "target_unexpected_writer": unexpected_writer, "target_unregistered_application_access": outside_access}
 
     def _commit_route(self):
         ready, _ = self._check_activate_target()

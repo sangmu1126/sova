@@ -169,3 +169,29 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             with pytest.raises(ContractError, match="Single writer"):
                 apply(world.adapter(), "commit_route")
             assert world.route() == world.route_of("source")
+
+    def test_activation_limits_application_grants_to_registered_tables(self, world):
+        target = world.names["tgt"]
+        with world.b["connect"](target) as conn:
+            conn.execute("CREATE TABLE independent_records (id bigint PRIMARY KEY)")
+            conn.execute("INSERT INTO independent_records VALUES (42)")
+        self._run(world, "activate_target")
+        assert readback(world.adapter(), "activate_target") == EffectStatus.APPLIED
+        with world.b["connect_as"](target, world.b["app"]) as conn:
+            assert conn.execute("SELECT count(*) FROM public.orders").fetchone()[0] > 0
+            for name in ("independent_records", "sova_handoff_sync_marks"):
+                with pytest.raises(errors.InsufficientPrivilege), conn.transaction():
+                    conn.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier("public", name)))
+
+    def test_out_of_scope_application_privilege_blocks_route_change(self, world):
+        self._run(world, "activate_target")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("CREATE TABLE independent_records (id bigint PRIMARY KEY)")
+            conn.execute(sql.SQL("GRANT SELECT (id) ON public.independent_records TO {}").format(
+                sql.Identifier(world.b["app"])))
+        with world.b["connect_as"](world.names["tgt"], world.b["app"]) as conn:
+            assert conn.execute("SELECT id FROM public.independent_records").fetchall() == []
+        assert readback(world.adapter(), "activate_target") == EffectStatus.UNKNOWN
+        with pytest.raises(ContractError, match="Single writer"):
+            apply(world.adapter(), "commit_route")
+        assert world.route() == world.route_of("source")
