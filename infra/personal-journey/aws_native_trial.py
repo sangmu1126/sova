@@ -12,17 +12,12 @@ import stat
 import tempfile
 from uuid import uuid4
 
-import psycopg
-from psycopg import sql
-
 from aws_direct_trial import ACCOUNT, REGION, AWSPeer
 from gcp_rke2_canary import TENANT, TrialConfig, reserve
 from gcp_trial_source import save
-
-from sova.qualification.order_schema import SCHEMA
+from workspace_source_orders import DATABASE, ROLE as TRIAL_ROLE, prepare_workspace_orders
 
 SCOPE = "aws-native-linux-vm"
-TRIAL_ROLE = "orders_user"
 
 
 @contextmanager
@@ -87,7 +82,7 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
     config.name, config.application, config.token = run, "orders", token
     config.app = TRIAL_ROLE
     config.roles = {TRIAL_ROLE: config.roles[next(iter(config.roles))]}
-    config.names["src"] = "source_orders"
+    config.names["src"] = DATABASE
     local_port, = reserve(1)
     previous = {sig: signal.signal(sig, _interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -101,21 +96,7 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
         record["instance"] = instance
         save(record_file, record)
         with peer.workload(config, "source", instance, endpoint, local_port):
-            with psycopg.connect(config.cli_dsn("source", "postgres"), autocommit=True) as admin:
-                admin.execute(
-                    sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                            "NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}").format(
-                        sql.Identifier(TRIAL_ROLE), sql.Literal(config.roles[TRIAL_ROLE])
-                    )
-                )
-                admin.execute("SET statement_timeout TO '45s'")
-                admin.execute("CREATE DATABASE source_orders TEMPLATE template0")
-                admin.execute("REVOKE CONNECT ON DATABASE source_orders FROM PUBLIC")
-                admin.execute("GRANT CONNECT ON DATABASE source_orders TO orders_user")
-            with psycopg.connect(config.cli_dsn("source", "source_orders")) as admin:
-                admin.execute(SCHEMA)
-                admin.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO orders_user")
-                admin.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO orders_user")
+            prepare_workspace_orders(config)
             record["aws_source_ready"] = True
             save(record_file, record)
             print("AWS: private TLS app and database available", flush=True)
