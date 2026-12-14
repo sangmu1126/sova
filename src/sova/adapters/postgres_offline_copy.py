@@ -504,14 +504,19 @@ class PostgresOfflineCopyAdapter:
                 sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
                     sql.Identifier(self.target_db), self._role()),
                 sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {} TO {}").format(tables, self._role()),
-                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public "
+                sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
                         "TO {}").format(self._role()),
             ):
                 conn.execute(statement)
 
     def _complete_target_application_grants(self, conn):
         return conn.execute(
-            """SELECT NOT EXISTS (
+            """WITH app_roles AS MATERIALIZED (
+                   SELECT reachable.oid FROM pg_catalog.pg_roles app CROSS JOIN pg_catalog.pg_roles reachable
+                   WHERE app.rolname=%(role)s AND (app.oid=reachable.oid OR pg_catalog.pg_has_role(
+                       app.oid,reachable.oid,CASE WHEN current_setting('server_version_num')::int>=160000
+                                                 THEN 'SET' ELSE 'MEMBER' END))
+               ) SELECT NOT EXISTS (
                    SELECT FROM pg_catalog.unnest(%(tables)s::text[]) AS registered(name)
                    LEFT JOIN pg_catalog.pg_class t
                      ON t.oid=pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(registered.name))
@@ -526,7 +531,10 @@ class PostgresOfflineCopyAdapter:
                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                    WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN
                            NOT (pg_catalog.has_sequence_privilege(%(role)s::name,c.oid,'USAGE')
-                                AND pg_catalog.has_sequence_privilege(%(role)s::name,c.oid,'SELECT')) ELSE false END
+                                AND pg_catalog.has_sequence_privilege(%(role)s::name,c.oid,'SELECT'))
+                           OR EXISTS (SELECT FROM app_roles
+                                      WHERE pg_catalog.has_sequence_privilege(app_roles.oid,c.oid,'UPDATE'))
+                       ELSE false END
                )""",
             {"role": self.app_role, "tables": [table for table, _ in self.tables]},
         ).fetchone()[0]

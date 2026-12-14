@@ -324,6 +324,7 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         "REVOKE SELECT ON TABLE public.orders FROM {}",
         "REVOKE USAGE, UPDATE ON SEQUENCE public.order_number_seq FROM {}",
         "GRANT TRUNCATE ON TABLE public.orders TO {}",
+        "GRANT UPDATE ON SEQUENCE public.order_number_seq TO {}",
     ])
     def test_route_change_requires_the_complete_target_application_grant(self, world, change):
         self._run(world, "activate_target")
@@ -335,6 +336,37 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         with pytest.raises(ContractError, match="Single writer"):
             apply(adapter, "commit_route")
         assert world.route() == world.route_of("source")
+
+    def test_target_app_can_issue_order_numbers_but_cannot_reset_the_sequence(self, world):
+        self._run(world, "activate_target")
+        with world.b["connect"](world.names["src"]) as conn:
+            last, called = conn.execute("SELECT last_value,is_called FROM public.order_number_seq").fetchone()
+        with world.b["connect_as"](world.names["tgt"], world.b["app"]) as conn:
+            assert conn.execute("SELECT nextval('public.order_number_seq')").fetchone() == (last + int(called),)
+            with pytest.raises(errors.InsufficientPrivilege):
+                conn.execute("SELECT setval('public.order_number_seq', 1, false)")
+        assert world.route() == world.route_of("source")
+
+    def test_route_rejects_a_sequence_reset_grant_reachable_only_through_set_role(self, world):
+        self._run(world, "activate_target")
+        app, delegated = sql.Identifier(world.b["app"]), sql.Identifier("sequence_maintenance_" + uuid4().hex[:12])
+        target = world.names["tgt"]
+        with world.b["connect"](target) as conn:
+            conn.execute(sql.SQL("ALTER ROLE {} NOINHERIT").format(app))
+            conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(delegated))
+            conn.execute(sql.SQL("GRANT {} TO {}").format(delegated, app))
+            conn.execute(sql.SQL("GRANT UPDATE ON SEQUENCE public.order_number_seq TO {}").format(delegated))
+            assert conn.execute("SELECT has_sequence_privilege(%s, 'public.order_number_seq', 'UPDATE')",
+                                (world.b["app"],)).fetchone() == (False,)
+        try:
+            assert readback(world.adapter(), "activate_target") == EffectStatus.UNKNOWN
+            with pytest.raises(ContractError, match="Single writer"):
+                apply(world.adapter(), "commit_route")
+            assert world.route() == world.route_of("source")
+        finally:
+            with world.b["connect"](target) as conn:
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(delegated))
+                conn.execute(sql.SQL("DROP ROLE {}").format(delegated))
 
     def test_unregistered_role_switch_blocks_pause_before_affecting_the_app(self, world):
         with undeclared_login(world, "src", delegated=True):
