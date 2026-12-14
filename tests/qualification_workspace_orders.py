@@ -14,6 +14,7 @@ from test_order_intake import tls_material
 
 from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake_worker import OrderIntakeDispatcher
+from sova.qualification.postgres_orders import observe_order_snapshot
 
 
 class FencedOrder:
@@ -24,6 +25,8 @@ class FencedOrder:
         self.dispatcher, self.service_token = dispatcher, service_token
         self.payload = {"customer": headers["x-order-customer"], "amount": amount}
         self.acceptance = None
+        self.submitted_at = None
+        self.acceptance_ms = None
 
     def next_order(self, key, amount):
         return FencedOrder(
@@ -45,15 +48,94 @@ class FencedOrder:
         assert response.status_code == 200
         return response.json()
 
-    def accept_while_fenced(self):
+    def accept(self):
+        self.submitted_at = time.monotonic()
         accepted = self.submit()
-        assert accepted.status_code == 202 and accepted.json()["state"] == "accepted"
-        assert "receipt" not in accepted.json()
-        self.acceptance = "/order-intake/" + accepted.json()["acceptance_id"]
+        assert accepted.status_code == 202
+        self.acceptance_ms = round((time.monotonic() - self.submitted_at) * 1000, 3)
+        receipt = accepted.json()
+        assert receipt["state"] == "accepted" and "receipt" not in receipt
+        self.acceptance = "/order-intake/" + receipt["acceptance_id"]
         assert accepted.headers["location"] == self.acceptance
+        return receipt
+
+    def accept_while_fenced(self):
+        accepted = self.accept()
         assert asyncio.run(self.tick()) == "deferred"
-        assert self.status() == accepted.json()
+        assert self.status() == accepted
         assert self.rows("src") == self.rows("tgt") == []
+
+    def accept_batch_while_fenced(self):
+        self.accept_while_fenced()
+        additional = tuple(self.next_order(f"fenced-batch-{number}", f"27.{number:02d}") for number in range(1, 8))
+        for order in additional:
+            order.accept()
+        orders = (self, *additional)
+        snapshot = {
+            "scope": {"tenant_id": self.headers["x-qualification-tenant"], "run_id": self.headers["x-qualification-run"]},
+            "requests": [
+                {"customer": order.payload["customer"], "idempotency_key": order.headers["idempotency-key"]}
+                for order in orders
+            ],
+        }
+        assert self.batch_rows(snapshot, "src") == self.batch_rows(snapshot, "tgt") == []
+        return orders, snapshot
+
+    def batch_rows(self, snapshot, side):
+        return observe_order_snapshot(snapshot, lambda: self.business["connect"](self.business["names"][side]))["orders"]
+
+    def confirm_batch_on_target(self, orders, snapshot):
+        by_id = {order.acceptance.rsplit("/", 1)[-1]: order for order in orders}
+        assert len(by_id) == len(orders)
+        settled_at, receipts = {}, {}
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            outcome = asyncio.run(self.tick())
+            assert outcome in (None, "confirmed")
+            response = self.client.post(
+                f"{self.entry}/order-intake/status", headers=self.headers, json={"acceptance_ids": list(by_id)},
+            )
+            assert response.status_code == 200
+            observed = time.monotonic()
+            rows = response.json()["orders"]
+            assert {row["acceptance_id"] for row in rows} == set(by_id) and len(rows) == len(by_id)
+            for row in rows:
+                acceptance = row["acceptance_id"]
+                assert row["state"] in ("accepted", "confirmed")
+                if row["state"] == "confirmed":
+                    assert row["served_by"] == "target"
+                    assert row["receipt"]["amount"] == by_id[acceptance].payload["amount"]
+                    settled_at.setdefault(acceptance, observed)
+                    receipts[acceptance] = row
+            if len(receipts) == len(by_id):
+                break
+            if outcome is None:
+                time.sleep(0.1)
+        assert len(receipts) == len(by_id), "Accepted writes did not all settle before the bounded observer stopped"
+        original = self.acceptance.rsplit("/", 1)[-1]
+        replay = self.submit()
+        assert replay.status_code == 200 and replay.json() == receipts[original]
+        assert self.batch_rows(snapshot, "src") == []
+        expected = {
+            order.headers["idempotency-key"]: (receipts[key]["receipt"]["order_id"], order.payload["amount"])
+            for key, order in by_id.items()
+        }
+        actual = self.batch_rows(snapshot, "tgt")
+        assert len(actual) == len(orders)
+        assert all(row["customer"] == self.payload["customer"] and row["result"] == "confirmed"
+                   and row["work_items"] == row["done_items"] == 1 for row in actual)
+        assert {row["idempotency_key"]: (row["order_id"], row["amount"]) for row in actual} == expected
+        return {
+            "accepted_http_status": 202,
+            "first_attempt_accepted": len(by_id),
+            "confirmed": len(receipts),
+            "matching_target_receipts_and_effects": len(actual),
+            "maximum_admission_ms": max(order.acceptance_ms for order in orders),
+            "maximum_offer_to_confirmation_ms": round(max(
+                (settled_at[key] - order.submitted_at) * 1000 for key, order in by_id.items()
+            ), 3),
+            "operational_qualification": False,
+        }
 
     def rows(self, side):
         with self.business["connect"](self.business["names"][side]) as conn:

@@ -158,7 +158,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     worker.wait(worker.ready.exists, timeout=observer_budget)
                 finally:
                     report["copy_checkpoint_wait_seconds"] = round(time.monotonic() - copy_wait_started, 3)
-                durable.accept_while_fenced()
+                batch = durable.accept_batch_while_fenced() if outcome == "complete" else None
+                if batch:
+                    report["durable_batch"] = {"accepted_http_status": 202, "first_attempt_accepted": len(batch[0])}
+                else:
+                    durable.accept_while_fenced()
                 report["durable_order"] = {"accepted_http_status": 202, "deferred_during_fence": True}
                 assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 503
                 if outcome in ("complete", "failback"):
@@ -186,7 +190,10 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         if observation:
                             observation.record(probe, start_ns=began, end_ns=time.time_ns())
                         report["linux_target_app_verified"] = True
-                    durable.confirm_on("target")
+                    if batch:
+                        report["durable_batch"] = durable.confirm_batch_on_target(*batch)
+                    else:
+                        durable.confirm_on("target")
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
                     assert client.submit(OrderIntent("after", "ui-customer", "after", "30")) == 200
