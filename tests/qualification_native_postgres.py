@@ -256,6 +256,7 @@ def main(argv=None):
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
     parser.add_argument("--journey-linux-postgres")
+    parser.add_argument("--journey-linux-app-build", type=Path)
     parser.add_argument("--journey-aws-artifacts", type=Path)
     parser.add_argument("--journey-allow-temporary-aws-role", action="store_true")
     parser.add_argument("--journey-haproxy", type=Path)
@@ -290,6 +291,17 @@ def main(argv=None):
             pinned_postgres_image(args.journey_linux_postgres)
         except ValueError as error:
             parser.error(str(error))
+    linux_app = None
+    if args.journey_linux_app_build:
+        if not args.journey_linux_postgres:
+            parser.error("A Linux app requires the dedicated Linux target database")
+        from qualification_workspace_linux_app import approved_build
+
+        try:
+            manifest, receipt = approved_build(args.journey_linux_app_build, repo)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        linux_app = {"manifest_digest": manifest, "build_receipt_sha256": receipt}
     if args.journey_haproxy or args.journey_haproxy_sha256:
         if (args.suite != "journey" or not args.journey_haproxy or not args.journey_haproxy.is_absolute()
                 or not args.journey_haproxy.is_file()
@@ -531,6 +543,10 @@ def main(argv=None):
             sources.extend(repo / "infra/personal-journey" / name for name in (
                 "aws_native_trial.py", "aws_direct_trial.py", "gcp_rke2_canary.py", "gcp_trial_source.py",
             ))
+        if linux_app:
+            report["linux_target_oci"] = linux_app
+            sources.extend((repo / "tests/qualification_workspace_linux_app.py",
+                            repo / "examples/order-canary/Dockerfile", repo / "examples/order-canary/requirements.lock"))
         sources.extend(repo / "tests" / name for name in (
             "qualification_workspace_orders.py", "qualification_workspace_edge.py", "qualification_workspace_linux.py",
             "qualification_workspace_aws.py", "qualification_orders.py", "postgres_fixtures.py",
@@ -622,11 +638,14 @@ def main(argv=None):
                 for side in sides if not ((side == "target" and args.journey_linux_postgres)
                                            or (side == "source" and args.journey_aws_artifacts))
             }
+            linux_network = None
             if args.journey_linux_postgres:
                 from qualification_workspace_linux import start_linux_target
 
-                servers["target"] = start_linux_target(root, stack, image=args.journey_linux_postgres, output=output,
-                                                       stopped=stopped, transport_denials=transport_denials)
+                servers["target"], linux_network = start_linux_target(
+                    root, stack, image=args.journey_linux_postgres, output=output,
+                    stopped=stopped, transport_denials=transport_denials,
+                )
             cloud_config = None
             if args.journey_aws_artifacts:
                 from qualification_workspace_aws import start_workspace_aws_source
@@ -673,6 +692,8 @@ def main(argv=None):
                              SOVA_TEST_AUTHORITY_TARGET_DSN=servers["authority-target"])
             if cloud_config:
                 local["SOVA_TEST_WORKSPACE_AWS_CONFIG"] = str(cloud_config)
+            if linux_app:
+                local["SOVA_TEST_WORKSPACE_LINUX_APP"] = json.dumps(linux_app | {"network": linux_network})
             target_monitor = None
             if args.suite == "consultation-transition":
                 target = servers["consultation-target"]
@@ -754,6 +775,12 @@ def main(argv=None):
                     if args.journey_aws_artifacts:
                         report["run_owned_aws_app_verified"] = journey.get("run_owned_aws_app_verified") is True
                         browser_verified = browser_verified and report["run_owned_aws_app_verified"]
+                    if linux_app:
+                        report["linux_target_app_verified"] = journey.get("linux_target_app_verified") is True
+                        browser_verified = browser_verified and (
+                            report["linux_target_app_verified"] == (args.journey_case != "unknown")
+                            and journey.get("linux_target_app_ready") is True
+                        )
                     with args.journey_haproxy.open("rb") as executable:
                         browser_verified = browser_verified and (
                             file_digest(executable, "sha256").hexdigest() == args.journey_haproxy_sha256

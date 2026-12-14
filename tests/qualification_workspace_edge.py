@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import json
+import os
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
@@ -101,11 +102,17 @@ def workspace_edge(handoff, scope, token, binary):
         names = handoff.business["names"]
         endpoints = {}
         cloud = handoff.business.get("workspace_aws_source")
+        linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
         for side, database in (("source", names["src"]), ("target", names["tgt"])):
             if cloud and side == "source":
                 endpoints[side] = (f"127.0.0.1:{cloud['app_port']}", cloud["app_ca"], cloud["app_name"])
                 continue
             tls = root / side
+            if linux and side == "target":
+                from qualification_workspace_linux_app import start_linux_app
+
+                endpoints[side] = start_linux_app(handoff, scope, token, tls, stack, identity=json.loads(linux))
+                continue
             tls.mkdir(mode=0o700)
             certificates(tls)
             origin = stack.enter_context(serve(

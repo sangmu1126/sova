@@ -14,6 +14,7 @@ from qualification_postgres import certificates
 _IMAGE = re.compile(r"(?:docker\.io/library/)?postgres@sha256:[a-f0-9]{64}")
 _LABEL = "sova.workspace.linux-target"
 _CLUSTER = "sova-workspace-linux-target"
+LINUX_TARGET_ALIAS = "target-db"
 
 
 def pinned_postgres_image(reference):
@@ -60,7 +61,7 @@ def start_linux_target(root, stack, *, image, output, stopped, transport_denials
     network = name + "-network"
     tls = root / "linux-target"
     tls.mkdir(mode=0o700)
-    certificates(tls)
+    certificates(tls, peer_hostname=LINUX_TARGET_ALIAS)
     (tls / "server/pg_hba.conf").write_text(
         "local all all trust\n"
         "hostnossl all all all reject\n"
@@ -86,7 +87,8 @@ def start_linux_target(root, stack, *, image, output, stopped, transport_denials
             "--opt", "com.docker.network.bridge.enable_ip_masquerade=false",
             "--label", f"{_LABEL}={network}", network)
     _docker("run", "--detach", "--pull", "never", "--name", name, "--label", f"{_LABEL}={name}",
-            "--network", network, "--publish", "127.0.0.1::5432", "--memory", "512m",
+            "--network", network, "--network-alias", LINUX_TARGET_ALIAS,
+            "--publish", "127.0.0.1::5432", "--memory", "512m",
             "--cpus", "1", "--pids-limit", "96", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,size=180m",
             "--tmpfs", "/var/run/postgresql:rw,noexec,nosuid,size=2m",
@@ -124,4 +126,4 @@ def start_linux_target(root, stack, *, image, output, stopped, transport_denials
             raise RuntimeError("Unregistered client reached the owned Linux target")
     except psycopg.OperationalError:
         transport_denials["target"] = True
-    return dsn
+    return dsn, network

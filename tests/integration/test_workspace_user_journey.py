@@ -55,6 +55,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
     cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_AWS_CONFIG")
     cloud = read_workspace_source(cloud_path) if cloud_path else None
+    linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
     if cloud:
         assert separate_databases and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
     business = (independent_business(postgres_database[0], aws_source=cloud) if separate_databases
@@ -112,6 +113,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 edge = getattr(h, "workspace_edge", None)
                 if edge:
                     report["stable_haproxy_edge"] = {"tls": True, "verified_restarts": []}
+                if linux:
+                    assert edge is not None
+                    report["linux_target_app_ready"] = True
                 if cloud:
                     probe = client.client.get(edge.origin + "/healthz")
                     assert probe.status_code == 200 and probe.headers["x-sova-side"] == "source"
@@ -154,6 +158,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     if edge:
                         edge.restart(business["names"]["tgt"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("target")
+                    if linux:
+                        probe = client.client.get(edge.origin + "/healthz")
+                        assert probe.status_code == 200 and probe.headers["x-sova-side"] == "target"
+                        assert probe.headers["x-sova-deployment"] == json.loads(linux)["manifest_digest"]
+                        report["linux_target_app_verified"] = True
                     durable.confirm_on("target")
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
@@ -219,7 +228,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         "state": "confirmed", "served_by": "source", "matching_rows": 1,
                     })
                     report.update(return_plan_id=return_plan.plan_id, return_admission=reverse_admission,
-                        returned_worker=returned_worker.stop(), forward_completed=False)
+                        returned_worker=returned_worker.stop(), forward_route_confirmed=True,
+                        forward_profile_stabilization_completed=False)
                     expected_requests = 4
                     private_file(visible / "execution-final.ready", "{}")
                 observed = observe(business,
