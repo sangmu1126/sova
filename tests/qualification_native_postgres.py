@@ -377,7 +377,8 @@ def main(argv=None):
         else:
             tests, selector, suite_timeout = ("tests/integration/test_consultation_data_transition.py",), None, 420
     elif args.suite == "ai-transport":
-        tests = ("tests/integration/test_hosted_ai_text.py", "tests/unit/test_ai_local_route.py")
+        tests = ("tests/integration/test_hosted_ai_text.py", "tests/integration/test_private_model_transport.py",
+                 "tests/unit/test_ai_local_route.py")
         selector = ("not local_dispatch_reaches_the_registered_model_once "
                     "and not local_model_quality_for_synthetic_ticket_classification")
     elif args.suite in ("alert-delivery", "collector"):
