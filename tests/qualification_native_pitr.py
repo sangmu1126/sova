@@ -1,0 +1,319 @@
+"""Qualify an owned PostgreSQL archive and a read-only recovery point."""
+
+from argparse import ArgumentParser
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+import re
+from secrets import token_urlsafe
+from shlex import join
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic, sleep
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from qualification_postgres import certificates
+from qualification_source_integrity import changed_sources, record_sources
+from sova.qualification.order_schema import SCHEMA
+
+
+_WAL = re.compile(r"(?:[0-9A-F]{24}(?:\.[0-9A-F]{8}\.backup)?|[0-9A-F]{8}\.history)")
+_TOOLS = ("postgres", "initdb", "pg_basebackup", "pg_verifybackup", "pg_waldump")
+_REPO = Path(__file__).resolve().parents[1]
+
+
+def digest(path):
+    with path.open("rb") as data:
+        return file_digest(data, "sha256").hexdigest()
+
+
+def publish_wal(source, vault, name):
+    """Install one archive file without replacing an already archived segment."""
+    if not _WAL.fullmatch(name):
+        raise ValueError("PostgreSQL WAL archive filename required")
+    directory = vault.stat()
+    if not stat.S_ISDIR(directory.st_mode) or vault.is_symlink() or directory.st_mode & 0o077:
+        raise ValueError("The recovery archive must be the private run directory")
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as data:
+        info = os.fstat(data.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16 * 1024**2:
+            raise ValueError("Bounded PostgreSQL archive file required")
+        with NamedTemporaryFile(dir=vault, prefix=".pending-", delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                shutil.copyfileobj(data, output, length=1024**2)
+                output.flush()
+                os.fsync(output.fileno())
+                expected = vault / name
+                try:
+                    os.link(temporary, expected, follow_symlinks=False)
+                except FileExistsError:
+                    if expected.is_symlink() or not expected.is_file() or digest(expected) != digest(temporary):
+                        raise ValueError("Archived PostgreSQL segment differs from a repeated write")
+                os.chmod(expected, 0o400)
+                directory_fd = os.open(vault, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
+def load_wal(vault, catalog_path, name, destination):
+    if not _WAL.fullmatch(name):
+        raise ValueError("PostgreSQL WAL archive filename required")
+    registered = json.loads(catalog_path.read_bytes())
+    expected = registered.get(name)
+    source = vault / name
+    if type(expected) is not str or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        # PostgreSQL probes for optional timeline history before finding its WAL.
+        return False
+    if not source.is_file() or source.is_symlink():
+        raise ValueError("Registered WAL segment is missing")
+    with source.open("rb") as raw:
+        content = raw.read(16 * 1024**2 + 1)
+    if len(content) > 16 * 1024**2 or sha256(content).hexdigest() != expected:
+        raise ValueError("Registered WAL archive bytes differ")
+    with destination.open("xb") as restored:
+        restored.write(content)
+        restored.flush()
+        os.fsync(restored.fileno())
+    return True
+
+
+def config_value(value):
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def runtime(stack, *, pg, root, data, name, log, env, options, replication=False):
+    root.mkdir(mode=0o700)
+    certificates(root)
+    auth = root / "server/pg_hba.conf"
+    auth.write_text(
+        "local all all reject\n"
+        "hostnossl all all 127.0.0.1/32 reject\n"
+        "hostssl all postgres 127.0.0.1/32 trust clientcert=verify-ca\n"
+        + ("hostssl replication snapshot_reader 127.0.0.1/32 scram-sha-256 clientcert=verify-ca\n" if replication else "")
+    )
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    settings = {
+        "listen_addresses": "127.0.0.1", "port": port, "unix_socket_directories": root,
+        "cluster_name": name, "ssl": "on", "ssl_min_protocol_version": "TLSv1.2",
+        "ssl_cert_file": root / "server/server.pem", "ssl_key_file": root / "server/server-key.pem",
+        "ssl_ca_file": root / "ca.pem", "hba_file": auth, "shared_buffers": "32MB", "max_connections": 12,
+        "fsync": "on", "hot_standby": "on", "archive_mode": "off",
+        **options,
+    }
+    config = root / "postgresql.conf"
+    config.write_text("".join(f"{key} = {config_value(value)}\n" for key, value in settings.items()))
+    log.parent.mkdir(mode=0o700, exist_ok=True)
+    output = stack.enter_context(log.open("x"))
+    process = subprocess.Popen([str(pg / "postgres"), "-D", str(data), "-c", f"config_file={config}"],
+                               stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env)
+
+    def stop():
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(5)
+        return process.returncode
+
+    stack.callback(stop)
+    dsn = make_conninfo(host="localhost", hostaddr="127.0.0.1", port=port, user="postgres", dbname="postgres",
+                        sslmode="verify-full", sslrootcert=str(root / "ca.pem"), sslcert=str(root / "client.pem"),
+                        sslkey=str(root / "client-key.pem"), connect_timeout=2)
+    return process, dsn, stop
+
+
+def await_read(dsn, process, sql, expected, seconds=30):
+    deadline = monotonic() + seconds
+    while monotonic() < deadline and process.poll() is None:
+        try:
+            with psycopg.connect(dsn) as conn:
+                if conn.execute(sql).fetchone() == expected:
+                    return
+        except psycopg.OperationalError:
+            pass
+        sleep(.15)
+    raise RuntimeError("Owned database did not exhibit the registered recovery state")
+
+
+def append_order(conn, key, amount):
+    with conn.transaction():
+        reference, = conn.execute("SELECT nextval('order_number_seq')").fetchone()
+        conn.execute("INSERT INTO orders VALUES (%s,'restore-customer',%s,%s)", (reference, key, amount))
+        conn.execute("INSERT INTO work_items VALUES (%s,%s,'done')", (reference, reference))
+        conn.execute("INSERT INTO idempotency_results VALUES ('restore-customer',%s,'confirmed')", (key,))
+
+
+def require_refusal(dsn, **transport):
+    try:
+        with psycopg.connect(dsn, **transport):
+            raise RuntimeError("An unregistered path reached the recovery database")
+    except psycopg.OperationalError:
+        pass
+
+
+def run_owned(root, out, pg, env):
+    def run(name, *args, env=env):
+        with (out / (name + ".log")).open("x") as log:
+            subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
+                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
+
+    vault, base, data = (root / name for name in ("wal-archive", "base", "data"))
+    vault.mkdir(mode=0o700)
+    run("initdb", "--pgdata", data, "--no-locale", "--encoding=UTF8", "--data-checksums",
+        "--username", "postgres", "--auth-local=reject", "--auth-host=reject")
+    command = [sys.executable, str(Path(__file__).resolve())]
+    fingerprint, password = "sova-" + uuid4().hex, token_urlsafe(36)
+    with ExitStack() as stack:
+        source, dsn, stop_source = runtime(stack, pg=pg, root=root / "source", data=data, name="sova-pitr-source",
+            log=out / "source.log", env=env, replication=True, options={
+                "wal_level": "replica", "archive_mode": "on", "max_wal_senders": 4,
+                "archive_command": join([*command, "archive", str(vault), "%p", "%f"]),
+            })
+        await_read(dsn, source, "SELECT pg_is_in_recovery()", (False,))
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute(SCHEMA)
+            conn.execute(sql.SQL("CREATE ROLE snapshot_reader REPLICATION LOGIN PASSWORD {}").format(sql.Literal(password)))
+            append_order(conn, "snapshot", "12.34")
+        replication = make_conninfo(dsn, user="snapshot_reader", dbname="replication")
+        # The disposable password reaches only the private child process.
+        run("pg_basebackup", "--pgdata", base, "--dbname", replication, "--no-password",
+            "--checkpoint=fast", "--wal-method=stream", "--manifest-checksums=SHA256",
+            env=env | {"PGPASSWORD": password})
+        run("pg_verifybackup", "--exit-on-error", base)
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute("SELECT pg_switch_wal()")
+            append_order(conn, "after-snapshot", "23.45")
+            location, = conn.execute("SELECT pg_create_restore_point(%s)::text", (fingerprint,)).fetchone()
+            segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
+            append_order(conn, "after-recovery-point", "34.56")
+            assert conn.execute("SELECT count(*) FROM orders").fetchone() == (3,)
+            conn.execute("SELECT pg_switch_wal()")
+            original_identity, = conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()
+        deadline = monotonic() + 15
+        while not (vault / segment).is_file() and monotonic() < deadline:
+            sleep(.1)
+        if not (vault / segment).is_file() or (base / "pg_wal" / segment).exists():
+            raise RuntimeError("The requested recovery point must be in an independently archived segment")
+        if stop_source() != 0:
+            raise RuntimeError("Owned source PostgreSQL did not stop cleanly")
+        require_refusal(dsn)
+        catalog = {path.name: digest(path) for path in sorted(vault.iterdir())
+                   if _WAL.fullmatch(path.name) and path.is_file() and not path.is_symlink()}
+        catalog_path = root / "wal-catalog.json"
+        catalog_path.write_text(json.dumps(catalog, sort_keys=True))
+        # A separate altered copy cannot satisfy the exact archive entry.
+        altered = root / "altered-wal"
+        altered.mkdir(mode=0o700)
+        (altered / segment).write_bytes(b"corrupt fixture")
+        for directory in (altered, root):
+            try:
+                load_wal(directory, catalog_path, segment, root / "unexpected-restored-wal")
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("A changed or missing WAL segment was accepted")
+        restored = root / "restored"
+        shutil.copytree(base, restored)
+        if (restored / "standby.signal").exists():
+            raise ValueError("Standalone recovery must not contain a streaming standby registration")
+        (restored / "recovery.signal").touch(mode=0o600, exist_ok=False)
+        began = monotonic()
+        target, peer, stop_target = runtime(stack, pg=pg, root=root / "target", data=restored, name="sova-pitr-restore",
+            log=out / "target.log", env=env, options={
+                "primary_conninfo": "", "restore_command": join([*command, "restore", str(vault), str(catalog_path), "%f", "%p"]),
+                "recovery_target_name": fingerprint, "recovery_target_action": "pause",
+            })
+        await_read(peer, target, "SELECT pg_is_in_recovery(),pg_get_wal_replay_pause_state()", (True, "paused"))
+        ready_seconds = round(monotonic() - began, 3)
+        with psycopg.connect(peer) as conn:
+            assert conn.execute("SELECT current_setting('cluster_name'), (SELECT system_identifier FROM pg_control_system()), ssl "
+                                "FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == ("sova-pitr-restore", original_identity, True)
+            data_rows = conn.execute("SELECT o.idempotency_key,o.amount::text,w.state,r.result FROM orders o "
+                "JOIN work_items w ON o.id=w.order_id JOIN idempotency_results r USING (customer,idempotency_key) "
+                "ORDER BY o.idempotency_key").fetchall()
+            assert data_rows == [("after-snapshot", "23.45", "done", "confirmed"), ("snapshot", "12.34", "done", "confirmed")]
+            with conn.transaction():
+                try:
+                    conn.execute("INSERT INTO orders VALUES (-1,'restore-customer','unexpected',1)")
+                except psycopg.errors.ReadOnlySqlTransaction:
+                    pass
+                else:
+                    raise RuntimeError("Writes became possible before a separate recovery authorization")
+        require_refusal(peer, sslcert="", sslkey="")
+        require_refusal(peer, sslmode="disable")
+        if stop_target() != 0:
+            raise RuntimeError("Owned restore PostgreSQL did not stop cleanly")
+        return {
+            "point_proof_sha256": sha256(json.dumps({"record": fingerprint, "lsn": location, "wal": catalog[segment]},
+                                                  sort_keys=True).encode()).hexdigest(),
+            "archive_catalog_sha256": digest(catalog_path), "base_manifest_sha256": digest(base / "backup_manifest"),
+            "archived_files": len(catalog), "recovered_rows": len(data_rows), "source_rows": 3,
+            "pg_verifybackup_passed": True, "source_offline": True, "paused_read_only": True,
+            "bad_wal_refused": True, "plaintext_and_missing_certificate_refused": True,
+            "restore_to_paused_seconds": ready_seconds, "production_qualification_issued": False,
+        }
+
+
+def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "archive":
+        vault, source = map(Path, sys.argv[2:4])
+        publish_wal(source, vault, sys.argv[4])
+        return 0
+    if len(sys.argv) == 6 and sys.argv[1] == "restore":
+        return 0 if load_wal(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])) else 1
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--postgres-bin", type=Path, required=True)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    for name in _TOOLS:
+        parser.add_argument("--" + name.replace("_", "-") + "-sha256", required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
+    tool_pins = {name: getattr(args, name + "_sha256") for name in _TOOLS}
+    if any(digest(pg / name) != expected for name, expected in tool_pins.items()):
+        parser.error("The native PostgreSQL toolchain does not match its pinned binaries")
+    env = {"PATH": str(pg) + os.pathsep + "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC",
+           "HOME": os.environ["HOME"], "PYTHONPATH": str(_REPO / "src") + os.pathsep + str(_REPO / "tests")}
+    out.mkdir(mode=0o700, exist_ok=False)
+    paths = [_REPO / name for name in ("tests/qualification_native_pitr.py", "tests/qualification_postgres.py",
+                                       "tests/qualification_source_integrity.py", "src/sova/qualification/order_schema.py")]
+    source = record_sources(_REPO, paths)
+    if source["source_checkout_mismatches"]:
+        raise ValueError("Use an immutable committed checkout for recovery verification")
+    with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
+        result = run_owned(Path(temp), out, pg, env)
+    if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
+        raise ValueError("Recovery verification sources changed during the run")
+    report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),
+                                "observed_at": datetime.now(UTC).isoformat()}
+    with (out / "run.json").open("x") as output:
+        json.dump(report, output, indent=2)
+        output.write("\n")
+    print(json.dumps({"passed": report["passed"], "recovered_rows": result["recovered_rows"],
+                      "restore_to_paused_seconds": result["restore_to_paused_seconds"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
