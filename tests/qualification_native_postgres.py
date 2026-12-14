@@ -492,7 +492,9 @@ def main(argv=None):
     report = {
         "suite": args.suite,
         "case": args.journey_case,
-        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in ("intake", "program", "authority", "journey")
+        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in (
+            "intake", "program", "authority", "journey", "subscription"
+        )
         else "one PostgreSQL server with isolated fixture databases on the host",
         "architecture": platform.machine(),
         "host_os": platform.system(),
@@ -590,6 +592,10 @@ def main(argv=None):
             "src/sova/service/program_observation.py", "src/sova/service/worker.py",
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
             "tests/integration/test_order_intake.py", "tests/postgres_business.py",
+        ))
+    if args.suite == "subscription":
+        sources.extend(repo / "tests" / path for path in (
+            "adapter_conformance.py", "postgres_fixtures.py", "integration/test_order_intake.py",
         ))
     if args.suite == "attachment-rotation":
         report["openbao_sha256"] = args.openbao_sha256
