@@ -1,0 +1,98 @@
+"""Verify the mounted PostgreSQL subscription connection on three owned servers."""
+
+import json
+import os
+from pathlib import Path
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import pytest
+
+from adapter_conformance import apply
+from postgres_business import Route
+from qualification_runtime import private_file
+from test_order_intake import independent_business
+
+from sova.qualification.order_schema import PROBE_INSERT, SCHEMA, TABLES
+from sova.service.catalog import catalog_from
+
+
+pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
+
+
+def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_database, tmp_path):
+    world = independent_business(postgres_database[0])
+    names, app, batch = world["names"], world["app"], world["batch"]
+    source = names["src"]
+    target = names["tgt"]
+    reader = world["replication_role"]
+    expected_tls = conninfo_to_dict(world["replication_conninfo"](source))
+    assert expected_tls["user"] == reader
+    assert "password" not in expected_tls
+    credentials = {}
+    for db, dsn in world["admin_dsns"].items():
+        credentials[db] = {"dsn_file": str(private_file(tmp_path / f"{db}.dsn", dsn))}
+    password_paths = {
+        role: str(private_file(tmp_path / role, password)) for role, password in world["role_passwords"].items()
+    }
+    configured = {
+        "tenant_id": "subscription-fixture", "application_id": "orders",
+        "adapter_id": "postgres-logical-replication", "mode": "logical_replication",
+        "databases": credentials, "source_db": source, "target_db": target,
+        "scratch_db": names["scratch"], "other_db": names["other"], "app_role": app,
+        "writer_roles": [app, batch], "role_password_files": password_paths,
+        "tables": [list(table) for table in TABLES], "probe_insert": PROBE_INSERT,
+        "schema_sql_file": str(private_file(tmp_path / "schema.sql", SCHEMA)),
+        "source_conninfo_file": str(private_file(tmp_path / "subscription.dsn", make_conninfo(**expected_tls))),
+        "route": {"kind": "kubernetes_service"},
+    }
+    with pytest.raises(psycopg.OperationalError):
+        with psycopg.connect(make_conninfo(**(expected_tls | {"host": "incorrect-source.invalid"}))):
+            pytest.fail("The wrong TLS hostname reached the publisher")
+
+    catalog, close = catalog_from(
+        {"version": 1, "applications": [configured]}, route_for=lambda _: Route(source),
+    )
+    execution = catalog.build("subscription-fixture", "orders", configured["adapter_id"], None)
+    adapter = execution.adapter
+    try:
+        apply(adapter, "stage_target")
+        apply(adapter, "start_sync")
+        with world["connect"](source) as conn:
+            (tls, protocol), = conn.execute(
+                "SELECT ssl, version FROM pg_stat_replication JOIN pg_stat_ssl USING(pid) WHERE usename=%s",
+                (reader,),
+            ).fetchall()
+            assert tls is True and protocol in ("TLSv1.2", "TLSv1.3")
+            assert conn.execute(
+                "SELECT rolsuper, rolreplication, has_table_privilege(rolname, 'orders', 'INSERT') "
+                "FROM pg_roles WHERE rolname=%s", (reader,),
+            ).fetchone() == (False, True, False)
+        with world["connect"](target) as conn:
+            (stored,) = conn.execute(
+                "SELECT subconninfo FROM pg_subscription WHERE subname=%s", (adapter.name,),
+            ).fetchone()
+            assert conninfo_to_dict(stored) == conninfo_to_dict(adapter.source_conninfo)
+            assert "password" not in conninfo_to_dict(stored)
+        with world["connect_as"](source, app) as conn:
+            conn.execute("INSERT INTO orders VALUES (771,'late','after-copy',19.70)")
+            conn.execute("INSERT INTO work_items VALUES (771,771,'done')")
+            conn.execute("INSERT INTO idempotency_results VALUES ('late','after-copy','confirmed')")
+
+        for action in ("pause_admission", "fence_source_writes", "apply_final_changes"):
+            apply(adapter, action)
+        with world["connect"](target) as conn:
+            assert conn.execute("SELECT count(*) FROM orders WHERE id=771").fetchone() == (1,)
+        assert adapter.replication_released()[0]
+    finally:
+        try:
+            adapter.release_replication()
+        finally:
+            close()
+    if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        private_file(Path(directory) / "subscription-tls.json", json.dumps({
+            "publisher_tls_verified": True, "incorrect_server_name_denied": True,
+            "source_role_writes_denied": True, "subscription_has_inline_password": False,
+            "post_snapshot_order_preserved": True, "replication_released": True,
+            "operational_qualification": False,
+        }))

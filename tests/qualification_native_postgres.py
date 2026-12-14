@@ -238,7 +238,7 @@ def main(argv=None):
                         choices=("intake", "intake-status", "authority", "journey", "history", "ai-upgrade", "ai-model",
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "ai-transport",
-                                 "consultation", "consultation-transition", "program", "collector"),
+                                 "consultation", "consultation-transition", "program", "collector", "subscription"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -436,6 +436,8 @@ def main(argv=None):
         tests = ("tests/integration/test_native_program_observation.py", "tests/integration/test_service_worker.py")
         selector = "test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence"
         suite_timeout = 420
+    elif args.suite == "subscription":
+        tests, selector = ("tests/integration/test_postgres_subscription_catalog.py",), None
     elif args.suite == "scanned-runtime":
         if (not args.scanner_runtime or not args.scanner_runtime.is_dir() or not args.scanner_tool
                 or not args.scanner_tool.is_file() or os.environ.get("DOCKER_CONTEXT") != "desktop-linux"):
@@ -657,6 +659,7 @@ def main(argv=None):
             sides = {
                 "intake": ("control", "source", "target"),
                 "program": ("control", "source", "target"),
+                "subscription": ("control", "source", "target"),
                 "journey": ("control", "source", "target"),
                 "consultation-transition": ("control", "consultation-target"),
                 "authority": ("control", "authority-source", "authority-target"),
@@ -708,7 +711,7 @@ def main(argv=None):
                 "SOVA_TEST_POSTGRES_DSN": servers["control"],
                 "SOVA_TEST_QUALIFICATION_ARTIFACTS": str(output),
             } | suite_env
-            if args.suite in ("journey", "program"):
+            if args.suite in ("journey", "program", "subscription"):
                 local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
                              SOVA_TEST_PROGRAM_INDEPENDENT="1",
                              SOVA_TEST_ORDER_INDEPENDENT_SOURCE_DSN=servers["source"],
@@ -980,6 +983,16 @@ def main(argv=None):
             report["passed"] = (counts["tests"] == 2 and counts["skipped"] == 0
                                 and len(report["collector_receipts_sha256"]) == len(receipts)
                                 and sha256(args.alert_runtime.read_bytes()).hexdigest() == report["alert_runtime_sha256"])
+        if args.suite == "subscription":
+            evidence = output / "subscription-tls.json"
+            report["passed"] = report["passed"] and counts["tests"] == 1 and counts["skipped"] == 0 and evidence.is_file()
+            if evidence.is_file():
+                recorded = json.loads(evidence.read_bytes())
+                report["passed"] = report["passed"] and all(recorded.get(key) is True for key in (
+                    "publisher_tls_verified", "incorrect_server_name_denied", "source_role_writes_denied",
+                    "post_snapshot_order_preserved", "replication_released",
+                )) and recorded.get("subscription_has_inline_password") is False and recorded.get("operational_qualification") is False
+                report["subscription_tls_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         if args.suite == "ai-model":
             evidence = output / "local-model-dispatch.json"
             report["passed"] = report["passed"] and evidence.is_file()
