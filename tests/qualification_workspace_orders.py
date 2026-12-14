@@ -17,6 +17,18 @@ from sova.qualification.order_intake_worker import OrderIntakeDispatcher
 from sova.qualification.postgres_orders import observe_order_snapshot
 
 
+def wait_for_route_confirmation(route, database, *, timeout=6):
+    """Observe the committed route even if its runtime read is briefly busy."""
+    deadline = time.monotonic_ns() + timeout * 1_000_000_000
+    while time.monotonic_ns() < deadline:
+        observed = route.get()
+        finished = time.monotonic_ns()
+        if observed == database and finished < deadline:
+            return finished
+        time.sleep(0.02)
+    raise AssertionError("The independent route readback did not confirm the expected database")
+
+
 def write_gate_timing(events, owner, budget_ms, *, route_confirmed_ns):
     """Bound the direct write pause through an independent route readback on this host."""
     boundaries = (

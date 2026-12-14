@@ -21,7 +21,7 @@ from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
 from qualification_workspace_cloud import read_workspace_source
 from qualification_workspace_oidc import identity_provider
-from qualification_workspace_orders import fenced_order_probe, write_gate_timing
+from qualification_workspace_orders import fenced_order_probe, wait_for_route_confirmation, write_gate_timing
 from test_order_http_handoff import http_business as http_business  # noqa: F401
 from test_order_intake import independent_business, intake_roles as intake_roles
 from test_service_control_plane import request_of
@@ -171,8 +171,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     worker.wait(lambda: any(e["event"] == "apply_committed" and e.get("action") == "commit_route"
                                             and e["owner"] == worker.owner for e in worker.events()),
                                 timeout=45 if cloud else 20)
-                    assert h.route.get() == business["names"]["tgt"]
-                    forward_route_confirmed = time.monotonic_ns()
+                    forward_route_confirmed = wait_for_route_confirmation(h.route, business["names"]["tgt"])
                     if outcome == "complete":
                         worker.wait(lambda: any(e["event"] == "drive_returned" and
                             e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()),
@@ -250,8 +249,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     # is below the browser's parent gate and is not an SLO.
                     returned_worker.wait(lambda: any(e["event"] == "apply_committed" and e.get("action") == "commit_route"
                         and e["owner"] == returned_worker.owner for e in returned_worker.events()), timeout=45)
-                    assert h.route.get() == business["names"]["src"]
-                    returned_route_confirmed = time.monotonic_ns()
+                    returned_route_confirmed = wait_for_route_confirmation(h.route, business["names"]["src"])
                     returned_worker.wait(lambda: any(e["event"] == "drive_returned" and
                         e["owner"] == returned_worker.owner and e.get("state") == "HANDOFF_COMPLETE"
                         for e in returned_worker.events()), timeout=45)
