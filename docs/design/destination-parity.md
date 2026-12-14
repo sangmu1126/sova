@@ -38,6 +38,8 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `8dd6693`에서 객체 지문을 계산하는 동안 파일이 새 버전으로 교체되는 경우를 시험했다. 기존 구현은 이전 내용과 새 태그를 같은 객체 지문으로 묶었다. 수정 뒤에는 파일을 읽어 얻은 버전의 태그만 사용하며, 스트림 길이도 응답과 비교한다. 고정 리비전의 실제 HTTPS Versity 두 곳에서 23개 회귀가 통과했고 전용 컨테이너와 볼륨을 회수했다. GCS 스트림의 중도 종료는 별도 REST 응답 단위 시험 10개에 포함했다. Versity JUnit SHA-256은 `5b9233cc9f935c15c02f4af565681bb059395e71449c17d9117586c30bfd3348`다. AWS에서 버전 지정 태그를 읽는 역할에는 해당 범위의 `s3:GetObjectVersionTagging` 권한이 필요하다. [Amazon S3 버전별 태그 조회](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTagging.html)
 
+`529d7cc`에서 전송에도 같은 객체 버전과 ETag를 사용한다. 버전이 없는 객체는 ETag가 바뀌면 복사를 중단한다. 응답의 길이·메타데이터가 이전에 확인한 표현과 일치해야 목적지에 올린다. 두 실제 HTTPS Versity에서 복사 직전에 파일을 덮어썼다. 버전이 있는 객체는 이전 버전의 내용과 태그로 복사됐고, 버전이 없는 객체는 변경 감지 뒤 해당 파일을 목적지에 올리지 않았다. 전체 25개 시험을 통과했고 모든 전용 컨테이너와 볼륨을 회수했다. GCS는 지정 generation으로 데이터를 읽도록 연결했으며 REST 응답 단위 시험 11개를 통과했다. 실제 Versity 결과 XML SHA-256은 `fb97cc68a22cd631f7b98452b5c4b3fbde4d6dad8186a1a2b0bc27e05ffc028c`다. [Amazon S3 조건부 조회](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) · [Google Cloud Storage 객체 generation 조회](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get)
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
