@@ -915,7 +915,8 @@ def main(argv=None):
                 report["encrypted_attachment_browser_sha256"] = sha256(raw).hexdigest()
                 report["passed"] = report["passed"] and json.loads(raw) == {
                     "initial_status": 503, "replay_status": 200, "different_file_denied_without_request": True,
-                    "downloaded_bytes_match": True, "browser_page_errors": 0, "encrypted_objects": 1,
+                    "downloaded_bytes_match": True, "other_room_download_denied": True,
+                    "browser_page_errors": 0, "encrypted_objects": 1,
                     "ready_rows": 1, "ready_audit_events": 1,
                 }
         if args.suite == "authority":

@@ -1374,9 +1374,11 @@ def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
     browser_tls.mkdir(mode=0o700)
     cert, key = certificate(browser_tls)
     store, schema = consultation["store"], consultation["schema"]
+    expires = datetime.now(UTC) + timedelta(minutes=2)
     with psycopg.connect(consultation["dsn"], autocommit=True) as owner:
-        code = invite(owner, schema, consultation["users"][0]["user_id"],
-                      datetime.now(UTC) + timedelta(minutes=2))
+        code, neighbor_code = [
+            invite(owner, schema, user["user_id"], expires) for user in consultation["users"][:2]
+        ]
 
     app = None
     handled_puts = []
@@ -1402,7 +1404,8 @@ def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
         result = subprocess.run(
             [node, str(driver)], input=json.dumps({
                 "tools": tools, "executable": executable, "certificate": str(cert),
-                "origin": origin, "invite": code, "content": base64.b64encode(content).decode("ascii"),
+                "origin": origin, "invite": code, "neighborInvite": neighbor_code,
+                "content": base64.b64encode(content).decode("ascii"),
             }), text=True, capture_output=True, timeout=45, check=False,
         )
         assert result.returncode == 0, result.stderr
@@ -1424,7 +1427,7 @@ def test_consultation_browser_confirms_encrypted_upload_after_response_loss(
         ).fetchone() == (1,)
     assert receipt == {
         "initial_status": 503, "replay_status": 200, "different_file_denied_without_request": True,
-        "downloaded_bytes_match": True, "browser_page_errors": 0,
+        "downloaded_bytes_match": True, "other_room_download_denied": True, "browser_page_errors": 0,
     }
     Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"], "encrypted-browser-attachment.json").write_text(
         json.dumps(receipt | {"encrypted_objects": 1, "ready_rows": 1, "ready_audit_events": 1},

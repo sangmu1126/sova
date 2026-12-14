@@ -21,12 +21,26 @@ const browser = await chromium.launch({
   args: ["--disable-background-networking", "--ignore-certificate-errors-spki-list=" + pin],
 });
 try {
-  const context = await browser.newContext();
-  await context.route("**/*", (route) =>
-    new URL(route.request().url()).origin === config.origin ? route.continue() : route.abort(),
-  );
-  const page = await context.newPage();
-  page.setDefaultTimeout(10_000);
+  async function openPage() {
+    const context = await browser.newContext();
+    await context.route("**/*", (route) =>
+      new URL(route.request().url()).origin === config.origin ? route.continue() : route.abort(),
+    );
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    return page;
+  }
+  async function login(page, invite) {
+    await page.goto(config.origin);
+    await page.locator("#invite").fill(invite);
+    await page.getByRole("button", { name: "접속", exact: true }).click();
+    await activeRoom(page);
+  }
+  async function activeRoom(page) {
+    await page.locator("#file").waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "상담방을 선택하세요" }).waitFor({ state: "hidden" });
+  }
+  const page = await openPage();
   const writes = [];
   const pageErrors = [];
   const upload = (event) =>
@@ -36,11 +50,7 @@ try {
   });
   page.on("pageerror", (error) => pageErrors.push(error.name));
 
-  await page.goto(config.origin);
-  await page.locator("#invite").fill(config.invite);
-  await page.getByRole("button", { name: "접속", exact: true }).click();
-  await page.locator("#file").waitFor({ state: "visible" });
-  await page.getByRole("heading", { name: "상담방을 선택하세요" }).waitFor({ state: "hidden" });
+  await login(page, config.invite);
   const filename = "합성 상담 서류.txt";
   const original = Buffer.from(config.content, "base64");
   const select = (buffer) =>
@@ -50,8 +60,7 @@ try {
   await select(original);
   const initialUrl = new URL((await initialResponse).url()).pathname;
   await page.reload();
-  await page.locator("#file").waitFor({ state: "visible" });
-  await page.getByRole("heading", { name: "상담방을 선택하세요" }).waitFor({ state: "hidden" });
+  await activeRoom(page);
   await select(Buffer.from("different synthetic bytes"));
   await page.getByText("이전 첨부와 파일명 또는 내용이 다릅니다. 같은 파일을 선택하세요.").waitFor();
   assert.deepEqual(writes, [initialUrl]);
@@ -64,6 +73,9 @@ try {
   const file = await downloaded;
   assert.equal(file.suggestedFilename(), filename);
   assert.deepEqual(await readFile(await file.path()), original);
+  const neighbor = await openPage();
+  await login(neighbor, config.neighborInvite);
+  assert.equal(await neighbor.evaluate(async (path) => (await fetch(path)).status, initialUrl), 403);
   assert.deepEqual(writes, [initialUrl, initialUrl]);
   assert.deepEqual(pageErrors, []);
   process.stdout.write(JSON.stringify({
@@ -72,6 +84,7 @@ try {
     attachment_id: initialUrl.split("/").at(-1),
     different_file_denied_without_request: true,
     downloaded_bytes_match: true,
+    other_room_download_denied: true,
     browser_page_errors: 0,
   }));
 } finally {
