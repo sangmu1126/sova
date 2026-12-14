@@ -107,6 +107,14 @@ Alpine에서 실행하는 Python 앱은 `sova security-project-alpine-python-sca
 
 새 PostgreSQL의 스캔 원문 SHA-256은 `01819c2ee5ed17503a870b9d9bdb1f26273141df7c26101f2e9c2e527d373fdd`, 실행 기록은 `c6e73702c282d94d2ac8280795ce397a687df6648ed71696a0572bb45a616c48`다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{related-image-scan.nj5vmv,patched-postgres-image.G2UOb4,patched-postgres-runtime.qmCARY}`에 있다. 정해진 이미지 준비 경로는 필수 패키지 목록, 결과 오류, 알 수 없는 심각도 형식, 패키지와 결속되지 않은 발견을 확인한다. 유지보수 적용 전에는 원본 스캔의 수집 시각과 DB 유효성도 확인한다.
 
+#### 주문 앱의 실제 승인, 패치, 업무 확인
+
+전용 kind와 TLS PostgreSQL에서 패치 전 주문을 저장했다. 승인 ID가 일치하지 않는 실행은 원래 이미지를 유지했다. 별도 유효 승인 뒤 Sova 실행기가 Deployment를 갱신했고, 쓰기 권한이 없는 검증 계정이 실행 중인 이미지 digest를 읽었다. 교체 후 이전 주문을 조회하고 새 주문을 같은 키로 두 번 보냈다. PostgreSQL에는 각 키의 주문, 작업 항목, 영수증이 한 건씩 남았다. 교체 후 다시 검사해 발견 0건을 확인했고 취약점이 남은 기존 이미지로의 복귀를 거부했다. 전용 kind와 시험 DB를 정리했다.
+
+처음 시도에서는 설치 목록과 Trivy가 Python 배포 이름의 구분자를 다르게 사용해 패치 승인을 거부했다. `2671d1d`부터 Python 배포 이름의 비교만 PyPA 규칙에 맞춘다. 재고와 스캔의 동일 이름·동일 버전 중복은 계속 거부하며, 설치 버전과 원래 구성 요소 ID를 기록한다. [PyPA 배포 이름 표준](https://packaging.python.org/en/latest/specifications/name-normalization/)
+
+성공 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/scanned-order-normalized.6ZQBBX`이다. 실행 보고서와 업무·패치 증거 SHA-256은 각각 `62b49c9a18c78444207153c5333ec4c6adce8f5e984d11926a2771a81b5d1fe3`, `073729e27793e44111539f81099e8b7fbb156744ab613dc7f2ed60e850c05e6c`다. 스캔·실행·SQL은 실제였고, 리허설의 부가 증거는 통제된 시험 자료를 사용했다. Harbor의 AI 패치 생성부터 동일 주문 앱 적용까지의 인수는 남아 있다.
+
 Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조한다. 등록에서 빠진 패키지, 다른 이미지 레이어, 분류되지 않은 대상 또는 예외로 수정한 결과는 거부한다. 결과에는 알려지지 않은 심각도의 발견을 유지하고, 등록한 인벤토리의 검증 범위를 그대로 반영한다. 이 명령은 로컬 관측 파일을 쓰며 별도 검토·서명과 승인·배포는 기존 절차를 따른다. [Trivy 이미지 검사 옵션](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/) · [Trivy 오프라인 실행](https://trivy.dev/docs/v0.56/advanced/air-gap/)
 
 로컬 ARM64 Python 이미지의 레이어에서 Debian 87개·Python 1개 패키지를 독립 추출했다. 외부 통신을 차단한 Trivy 0.76.2의 결과와 88개가 모두 일치했다. 결과에는 HIGH 55건, MEDIUM 114건, LOW 92건, UNKNOWN 12건이 포함됐다. 실제 CLI가 소유자 전용 관측 파일을 생성했고, 보고서 지문이 다른 등록은 출력 없이 거부했다. CLI 결과 지문은 `868e9afd19c576456a1d7554f3a0f97335919e2f9177756bffd65245f9c8fdf6`이다. 원문은 `local-dev-records/sova-layered-image-scan-20261208-OcT88g`에 있다.
