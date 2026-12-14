@@ -271,3 +271,11 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 `3044d11`에서는 인증된 실행 상태 조회도 서버 시각과 요청에 걸린 단조 시간으로 유효기간을 판단한다. 같은 관측의 반복 수신이나 더 오래된 응답으로 유효기간을 늘리지 않는다. 인증 자체의 세션 만료는 기존 규칙을 적용한다. 전체 콘솔 시험 133개와 타입·빌드·서식 검사가 통과했다.
 
 `017c6dd`의 고정 콘솔로 실제 Chromium·Keycloak·독립 Linux 앱·TLS PostgreSQL 사용자 흐름을 다시 시험했다. 요청자와 승인자의 별도 PKCE 로그인, 자기 승인 403, 새 감사자 로그인 뒤 기기 시계가 60초 앞선 상태의 목적지 워크로드 지도와 `HANDOFF_COMPLETE` 표시를 확인했다. 주문 세 건을 대조했고 쓰기 차단 구간에는 예정된 HTTP 503 한 건이 있었다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/map-status-clock.Aj5wue`의 실행 SHA-256은 `540d084222e076ec4679c58cae47190f6c08c4821b763e7096e097eb7d387b19`, 업무 보고서 SHA-256은 `076a15de08cd5ac693a64aeb889b723914f11104cc357c3a85cfae4eac60a089`다.
+
+### 실제 Compute Engine에서의 이전과 별도 승인 복귀
+
+`aeb79a2`에서 개인 서울 Compute Engine의 앱과 PostgreSQL을 출발지로 두고, 별도 ARM64 Linux 앱·PostgreSQL을 목적지로 사용했다. 실제 브라우저의 두 사용자가 승인했고, 온프렘에서 확정된 주문을 GCP 복귀 뒤 같은 TLS 진입점에서 조회했다. 두 방향의 쓰기 차단 중 각각 접수한 주문은 경로 전환 뒤 해당 DB에 한 건씩 확정됐다. 직접 주문 경로의 논리 요청 네 건이 모두 확정됐고 쓰기 차단 구간의 HTTP 503 한 건이 있었다. HAProxy의 목적지·출발지 재시작 뒤에도 경로를 확인했다.
+
+앞선 복귀 시험은 시험기가 원본 쓰기 차단 이후의 복사 확인을 20초까지만 기다려 멈췄다. 재실행에서는 물리 경로의 관측 기한을 따로 두고 복사 확인과 원복 검증을 마쳤다. 제품 전환 기한과 운영 자격 규칙은 그대로 적용했다. 소유 VM·디스크·네트워크 회수를 확인했다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/gcp-browser-return.2ZCKLN`의 실행 SHA-256은 `f167cef7a38741a2dba59f5b00d64aa3c0abbddad5aa28f785c1704e89148833`, 업무 보고서 SHA-256은 `62aca8d3dfd20e8e7d18224bfd9cd487c54101bffe5d649d524714157d1ca019`다.
+
+`095a885`에서는 별도 로컬 Linux와 독립 TLS PostgreSQL에서 쓰기 차단 도중 주문 접수 경로에 여덟 건을 처음 제출해 모두 HTTP 202를 받았다. 차단 중에는 어느 쪽 업무 DB에도 해당 주문이 없었고 전환 후 목적지에 주문·처리 기록·영수증이 각각 한 건씩 생겼다. 최초 접수 최대 24.492ms, 최초 제출부터 확정 조회까지 최대 3.919초였다. 직접 주문 경로의 HTTP 503 시험은 별도로 수행했다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/map-durable-batch.qjJQFg`의 실행 SHA-256은 `37dbd3e6287c5c2a67fc39f3e3960eae60fd48ebaa7b91ccb2d00cd6f7ce74ad`, 업무 보고서 SHA-256은 `0976905a40482d5032e5d29f7ff587c7493475d7459cfce5ac100413ddf568d6`다.
