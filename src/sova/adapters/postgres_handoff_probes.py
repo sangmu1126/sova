@@ -23,7 +23,7 @@ import hashlib
 import psycopg
 from psycopg import sql
 
-from sova.adapters.postgres_digest import table_digest
+from sova.adapters.postgres_digest import set_portable_row_format, table_digest
 from sova.domain.contracts import ContractError, canonical_json
 
 
@@ -215,19 +215,25 @@ class PostgresHandoffProbes:
                 "current_setting('transaction_read_only'),current_database()").fetchone()
             if isolation != "repeatable read" or read_only != "on":
                 raise ContractError("Restore source snapshot configuration invalid")
+            if actual_source != self.target_db:
+                raise ContractError("Restore source does not match its registered PostgreSQL database")
             actual_scratch = scratch.execute("SELECT current_database()").fetchone()[0]
-            if actual_scratch in (actual_source, self.source_db, self.target_db):
-                raise ContractError("Restore scratch must resolve to a separate database")
+            if actual_scratch != scratch_db:
+                raise ContractError("Restore scratch does not match its registered PostgreSQL database")
+            tables = sql.SQL(", ").join(sql.SQL("ONLY {}").format(sql.Identifier("public", table))
+                                       for table, _ in self.tables)
             with scratch.transaction():
+                set_portable_row_format(source)
+                set_portable_row_format(scratch)
+                scratch.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
                 expected = {}
                 for table, key in self.tables:
+                    relation = sql.Identifier("public", table)
                     expected[table] = table_digest(source, table)
-                    scratch.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier(table)))
                     with source.cursor().copy(sql.SQL(
-                        "COPY (SELECT * FROM {} ORDER BY {}) TO STDOUT").format(
-                            sql.Identifier(table), sql.Identifier(key))) as out, \
-                            scratch.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(
-                                sql.Identifier(table))) as into:
+                        "COPY (SELECT * FROM ONLY {} ORDER BY {}) TO STDOUT (ENCODING 'UTF8')").format(
+                            relation, sql.Identifier(key))) as out, \
+                            scratch.cursor().copy(sql.SQL("COPY {} FROM STDIN (ENCODING 'UTF8')").format(relation)) as into:
                         for chunk in out:
                             into.write(chunk)
                 restored = {table: expected[table] == table_digest(scratch, table) for table, _ in self.tables}

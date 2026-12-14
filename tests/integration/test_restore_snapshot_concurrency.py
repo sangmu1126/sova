@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 from handoff_drive import pieces
-from postgres_business import TABLES, Route
+from postgres_business import SCHEMA, TABLES, Route
+import psycopg
 from psycopg import sql
 import pytest
 
@@ -101,3 +102,41 @@ def test_scratch_alias_that_resolves_to_live_target_is_rejected_before_truncate(
     with pytest.raises(ContractError, match='scratch'):
         probes.restore_drill(b['names']['scratch'])
     assert counts(b, b['names']['tgt']) == before
+
+
+@pytest.mark.parametrize('miswired', ['scratch', 'tgt'])
+def test_restore_rejects_connections_to_unregistered_database_before_copy(business, miswired):
+    b, probes = business, prepared(business)
+    expected = b['names'][miswired]
+    replacement = b['names']['other'] if miswired == 'scratch' else b['names']['src']
+    with b['connect'](replacement) as conn:
+        conn.execute(SCHEMA)
+        conn.execute("INSERT INTO public.orders VALUES (900, 'reserved', 'sentinel', 21)")
+    connection = b['connect']
+    probes.admin_connect = lambda name: connection(replacement if name == expected else name)
+    with pytest.raises(ContractError, match='registered PostgreSQL database'):
+        probes.restore_drill(b['names']['scratch'])
+    with b['connect'](replacement) as conn:
+        assert conn.execute('SELECT amount FROM public.orders WHERE id=900').fetchone() == (21,)
+    assert set(counts(b, b['names']['scratch']).values()) == {0}
+
+
+@pytest.mark.parametrize('with_foreign_key', [False, True])
+def test_restore_copies_only_registered_public_relations_and_keeps_existing_foreign_keys(business, with_foreign_key):
+    b, probes = business, prepared(business)
+    source, scratch = b['names']['tgt'], b['names']['scratch']
+    for name, marker in ((source, 701), (scratch, 702)):
+        with b['connect'](name) as conn:
+            conn.execute('CREATE SCHEMA shadow')
+            conn.execute('CREATE TABLE shadow.orders (LIKE public.orders INCLUDING ALL)')
+            conn.execute("INSERT INTO shadow.orders VALUES (%s, 'shadow', 'reserved', 123)", (marker,))
+    if with_foreign_key:
+        with b['connect'](scratch) as conn:
+            conn.execute('ALTER TABLE public.work_items ADD FOREIGN KEY (order_id) REFERENCES public.orders(id)')
+
+    probes.admin_connect = lambda name: psycopg.connect(b['dsn'], dbname=name, options='-c search_path=shadow,public')
+    passed, observation = probes.restore_drill(scratch)
+    assert passed and all(observation['tables'].values())
+    assert set(counts(b, scratch).values()) == {50}
+    with b['connect'](scratch) as conn:
+        assert conn.execute('SELECT id FROM shadow.orders').fetchall() == [(702,)]

@@ -73,6 +73,22 @@ def test_session_settings_cannot_change_the_digest(database):
         assert table_digest(conn, "times") == seoul
 
 
+@pytest.mark.parametrize('server_limit_bytes', [0, 256 * 1024 * 1024])
+def test_digest_uses_registered_public_table_without_shadowing_or_inheritance(database, server_limit_bytes):
+    with database() as conn:
+        conn.execute('CREATE TABLE public.records (id bigint)')
+        conn.execute('INSERT INTO public.records VALUES (7)')
+        expected = table_digest(conn, 'records', server_limit_bytes=server_limit_bytes)
+        conn.execute('CREATE TABLE public.other_records () INHERITS (public.records)')
+        conn.execute('INSERT INTO public.other_records VALUES (77)')
+        assert table_digest(conn, 'records', server_limit_bytes=server_limit_bytes) == expected
+        conn.execute('CREATE SCHEMA shadow')
+        conn.execute('CREATE TABLE shadow.records (id bigint)')
+        conn.execute('INSERT INTO shadow.records VALUES (777)')
+        conn.execute('SET LOCAL search_path=shadow,public')
+        assert table_digest(conn, 'records', server_limit_bytes=server_limit_bytes) == expected
+
+
 def test_compressed_table_streams_when_the_framed_rows_exceed_the_server_budget(database):
     limit = 131072
     copy_cursors = []

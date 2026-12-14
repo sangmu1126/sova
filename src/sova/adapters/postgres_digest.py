@@ -1,4 +1,4 @@
-"""Content digest of one PostgreSQL table, computed where the rows are (ADR-0004).
+"""Content digest of a registered public PostgreSQL table (ADR-0004).
 
 The digest is the one the reference adapter and probes have always used: the
 row count, and SHA-256 over every row's text form (UTF-8), sorted bytewise
@@ -36,26 +36,30 @@ def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
     """``{"rows", "sha256"}`` of ``table``; on the server when it is small enough."""
     if type(table) is not str or not table:
         raise ContractError("Table name required")
-    name = sql.Identifier(table)
+    name = sql.Identifier("public", table)
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     with conn.transaction():
         set_portable_row_format(conn)
-        size = conn.execute("SELECT pg_total_relation_size(%s::regclass)",
+        size = conn.execute("SELECT pg_catalog.pg_total_relation_size(%s::pg_catalog.regclass)",
                             (name.as_string(conn),)).fetchone()[0]
         if size <= server_limit_bytes:
             count, digest = conn.execute(sql.SQL(
-                """WITH encoded AS MATERIALIZED (SELECT convert_to(t::text, 'UTF8') AS b FROM {} t),
-                        footprint AS (SELECT count(*) AS rows, coalesce(sum(octet_length(b)::bigint + 8), 0) AS bytes
+                """WITH encoded AS MATERIALIZED (
+                       SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t),
+                        footprint AS (SELECT count(*) AS rows,
+                                             coalesce(sum(pg_catalog.octet_length(b)::bigint + 8), 0) AS bytes
                                       FROM encoded)
                    SELECT rows, CASE WHEN bytes <= %s THEN (
-                       SELECT encode(sha256(coalesce(string_agg(int8send(octet_length(b)) || b,
+                       SELECT pg_catalog.encode(pg_catalog.sha256(coalesce(pg_catalog.string_agg(
+                           pg_catalog.int8send(pg_catalog.octet_length(b)) || b,
                            ''::bytea ORDER BY b), ''::bytea)), 'hex') FROM encoded
                    ) END FROM footprint"""
             ).format(name), (server_limit_bytes,)).fetchone()
             if digest is not None:
                 return {"rows": count, "sha256": digest}
         with conn.cursor() as cursor, cursor.copy(sql.SQL(
-            "COPY (SELECT convert_to(t::text, 'UTF8') AS b FROM {} t ORDER BY b) TO STDOUT (FORMAT BINARY)"
+            "COPY (SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t ORDER BY b) "
+            "TO STDOUT (FORMAT BINARY)"
         ).format(name)) as stream:
             stream.set_types(["bytea"])
             return ordered_digest(row for (row,) in stream.rows())
