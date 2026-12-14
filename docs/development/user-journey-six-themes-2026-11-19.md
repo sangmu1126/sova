@@ -173,3 +173,13 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 첫 원복 시험에서 브라우저가 JSON 체크포인트를 저장하는 순간 시험 감독기가 빈 파일을 읽어 실패했다. 브라우저 시험기는 파일을 완성한 뒤 원자적으로 게시하도록 수정했다. 수정 뒤 동일한 원복을 반복했고 세 사용자 흐름과 DB·인증 서버·네트워크 정리가 통과했다. 기존 동일 DB 경로의 작업자·실행 복구 회귀 5개도 통과했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{main-journeys,roundtrip-journey,worker-regression}`에 있다. 정상·보류·원복 보고서 SHA-256은 각각 `8333ff44cf31928e882e3f957603407c982dfee81aea8c9d4e78c6bc9abc4c23`, `ebe51c85cef2d00c001f8a71ccbb37e23ceda44d405181e82d340111988a3f17`, `df4fd14faeaf5fa32b2ab890b8d421e31b81a27f3714e4f8845d728909f10ccf`다. HTTPS 주문 접수와 DB 서버 분리를 검증한 로컬 시험이며 운영 Edge와 외부 AWS 계정은 사용하지 않았다.
+
+### 고정 HTTPS 진입점과 재시작 뒤 경로
+
+`b7124f2`에서 HAProxy 3.2.28을 공식 소스로 빌드하고, 두 독립 앱의 TLS 인증서를 각 upstream에서 검증하도록 등록했다. 브라우저가 승인한 계획을 소비한 별도 작업자는 실제 HAProxy Unix 소켓과 디스크 map을 사용했다. 동일 HTTPS 주소에서 요청을 보내고 실제 응답의 환경 표지를 대조했다.
+
+- 정상 이전 뒤 HAProxy를 재시작해 목적지가 계속 응답하는 것을 확인했다.
+- 실행기 종료로 보류한 뒤 HAProxy를 재시작해 원본 경로 유지와 쓰기 차단을 확인했다.
+- 원복 시험에서는 목적지와 원본에서 각각 재시작했고, 같은 URL의 실제 응답과 양방향 쓰기 차단 중 접수한 주문의 영수증을 확인했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/edge-journeys`에 있다. 정상·보류·원복 실행 보고서 SHA-256은 각각 `ea643ee19a2b700719495f703033cb6cee41901c9e97a01a8d37420532fbfafe`, `747ec3686beee325b222e0c34414a413a596a2fa5e16406a5addf18d44f8beb3`, `252d2875fccee220f49fc1352eda31c56dde9d9d24ae34dc554189ceb74d2360`다. 이 시험은 Mac 위의 전용 HAProxy, 시험용 IdP, 독립 TLS PostgreSQL에서 실행했다. 고객 공개 진입점의 네트워크 장애와 부하 한도는 별도 인수 범위다. [HAProxy 소스와 체크섬](https://www.haproxy.org/download/3.2/src/)
