@@ -97,7 +97,7 @@ def main():
         return result
 
     participants = pods()
-    edges = (("probe", "api"), ("probe", "worker"), ("api", "neighbor"),
+    edges = (("probe", "api"), ("probe", "worker"), ("api", "worker"), ("api", "neighbor"),
              ("worker", "neighbor"), ("probe", "neighbor"))
 
     def observe():
@@ -130,6 +130,43 @@ def main():
 
     healthy = {actor + "→" + peer: "served" for actor, peer in edges}
     assert observe() == healthy
+    source = json.loads(kube("-n", ns["blue"], "get", "deployment", "api", "-o", "json"))["metadata"]
+
+    def create_egress_policy(peer):
+        policy = scoped_isolation(ns["blue"], run_id, app, "api", source["uid"])
+        name = "egress-api-to-" + peer
+        policy["metadata"]["name"] = name
+        policy["spec"] = {
+            "podSelector": policy["spec"]["podSelector"],
+            "policyTypes": ["Egress"],
+            "egress": [{
+                "to": [{"podSelector": {"matchLabels": {
+                    "app.kubernetes.io/part-of": app, "app.kubernetes.io/name": peer,
+                }}}],
+                "ports": [{"port": 8080, "protocol": "TCP"}],
+            }],
+        }
+        applied = json.loads(kube("create", "-f", "-", "-o", "json", document=policy))
+        stored = json.loads(kube("-n", ns["blue"], "get", "networkpolicy", name, "-o", "json"))
+        if (not stored["metadata"]["uid"] or stored["metadata"]["uid"] != applied["metadata"]["uid"]
+                or stored["metadata"]["annotations"] != policy["metadata"]["annotations"]
+                or stored["spec"] != policy["spec"]):
+            raise RuntimeError("Observed selective egress policy differs from its owned declaration")
+        return name
+
+    approved_egress = dict(healthy)
+    approved_egress["api→neighbor"] = "new_connection_timed_out"
+    worker_policy = create_egress_policy("worker")
+    selective = verify(approved_egress)
+    # Kubernetes adds each applicable allow rule. Observe this directly so a
+    # readback of the approved policy alone cannot serve as deny evidence.
+    neighbor_policy = create_egress_policy("neighbor")
+    competing_allow = verify(healthy)
+    kube("-n", ns["blue"], "delete", "networkpolicy", neighbor_policy)
+    competing_allow_removed = verify(approved_egress)
+    kube("-n", ns["blue"], "delete", "networkpolicy", worker_policy)
+    verify(healthy)
+
     isolated = dict(healthy)
     results = {}
     for component in ("api", "worker"):
@@ -144,12 +181,15 @@ def main():
                 or live["spec"].get("ingress") or live["spec"].get("egress")):
             raise RuntimeError("Applied policy identity or workload scope differs")
         isolated["probe→" + component] = isolated[component + "→neighbor"] = "new_connection_timed_out"
+        isolated["api→worker"] = "new_connection_timed_out"
         results["isolated_" + component] = verify(isolated)
     for component in ("worker", "api"):
         kube("-n", ns["blue"], "delete", "networkpolicy", "isolate-" + component)
     measured = verify(healthy)
     with args.output.open("x") as result:
         json.dump({"baseline": healthy, "measured": results, "returned": measured, "participant_uids_unchanged": True,
+                   "selective_egress": selective, "competing_allow": competing_allow,
+                   "competing_allow_removed": competing_allow_removed,
                    "scope": "fresh TCP and HTTP requests in a run-owned kind cluster",
                    "production_qualification_issued": False}, result, indent=2)
         result.write("\n")
