@@ -39,7 +39,7 @@ def execution(h):
 @contextmanager
 def orders(h, *, edge_binary=None):
     profile = Path(__file__).resolve().parents[2] / "examples/qualification/orders-http-postgres-v1.json"
-    cloud = h.business.get("workspace_aws_source")
+    cloud = h.business.get("workspace_cloud_source")
     run_id = cloud["run"] if cloud else "worker-" + uuid4().hex
     journal = RequestJournal.create(h.directory / "client.sqlite", run_id=run_id,
                                     tenant_id=h.tenant, profile_digest=hashlib.sha256(profile.read_bytes()).hexdigest())

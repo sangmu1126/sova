@@ -712,7 +712,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert tls_handshakes or prewarm_writers
 
 
-def independent_business(control_dsn, *, aws_source=None):
+def independent_business(control_dsn, *, cloud_source=None):
     databases = {side: os.environ.get(f"SOVA_TEST_ORDER_INDEPENDENT_{side.upper()}_DSN")
                  for side in ("source", "target")}
     if not all(databases.values()):
@@ -735,25 +735,25 @@ def independent_business(control_dsn, *, aws_source=None):
     assert len(set(identities)) == 3
     suffix = uuid4().hex[:10]
     names = {kind: f"{kind}_orders_{suffix}" for kind in ("src", "tgt", "scratch", "other")}
-    if aws_source:
-        names["src"] = aws_source["database"]
+    if cloud_source:
+        names["src"] = cloud_source["database"]
     hosts = {names["src"]: databases["source"]} | {name: databases["target"] for key, name in names.items() if key != "src"}
     app, batch, reader = (f"intake_{role}_{suffix}" for role in ("app", "batch", "replication"))
-    if aws_source:
-        app = aws_source["role"]
+    if cloud_source:
+        app = cloud_source["role"]
     passwords = {role: uuid4().hex + uuid4().hex for role in (app, batch)}
-    if aws_source:
-        passwords[app] = aws_source["password"]
+    if cloud_source:
+        passwords[app] = cloud_source["password"]
     for side, dsn in databases.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
             for role, password in passwords.items():
-                if aws_source and side == "source" and role == app:
+                if cloud_source and side == "source" and role == app:
                     continue
                 conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
                     sql.Identifier(role), sql.Literal(password)))
     for name, dsn in hosts.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
-            if not aws_source or name != names["src"]:
+            if not cloud_source or name != names["src"]:
                 conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             if name == names["other"]:
                 conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
@@ -766,26 +766,26 @@ def independent_business(control_dsn, *, aws_source=None):
     def connect_as(database, role):
         return psycopg.connect(hosts[database], dbname=database, user=role, password=passwords[role])
 
-    if aws_source:
+    if cloud_source:
         with connect(names["src"]) as conn:
             if conn.execute("SELECT count(*) FROM orders").fetchone() != (0,):
-                raise RuntimeError("Expected a fresh run-owned AWS source database")
+                raise RuntimeError("Expected a fresh run-owned cloud source database")
     prepare_business(names, app, batch, connect, connect_as, schema_on=(names["src"], names["tgt"], names["scratch"]))
     with connect(names["src"]) as conn:
         conn.execute("SELECT setval('public.order_number_seq',(SELECT max(id)+1 FROM orders),false)")
-        if not aws_source:
+        if not cloud_source:
             for command in ("CREATE ROLE {} LOGIN REPLICATION", "GRANT USAGE ON SCHEMA public TO {}",
                             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}",
                             "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {}"):
                 conn.execute(sql.SQL(command).format(sql.Identifier(reader)))
 
     def replication(database):
-        assert not aws_source and database == names["src"]
+        assert not cloud_source and database == names["src"]
         return make_conninfo(os.environ["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"], dbname=database, user=reader)
 
     return {"names": names, "app": app, "batch": batch, "connect": connect, "connect_as": connect_as,
-            "admin_dsns": hosts, "role_passwords": passwords, "workspace_aws_source": aws_source,
-            "replication_conninfo": replication, "replication_role": None if aws_source else reader}
+            "admin_dsns": hosts, "role_passwords": passwords, "workspace_cloud_source": cloud_source,
+            "replication_conninfo": replication, "replication_role": None if cloud_source else reader}
 
 
 def test_independent_intake_survives_a_tls_logical_handoff_and_source_shutdown(

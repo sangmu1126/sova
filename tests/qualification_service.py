@@ -99,6 +99,9 @@ class ServiceJourney:
         # versions, even though inventory/qualification remain synthetic.
         self.database_versions = {self.world["source"].profile_id: observed.source_version,
                                   self.world["target"].profile_id: observed.target_version}
+        self.workspace_cloud = business.get("workspace_cloud_source")
+        if self.workspace_cloud:
+            self.database_versions[self.workspace_cloud["provider"] + "-source"] = observed.source_version
         self.bind_database_versions(self.world)
         self.app = self.world["contract"].service_id
         witness = FileAuthorityWitness(directory / "authority.log", tenant_id=self.tenant)
@@ -129,9 +132,16 @@ class ServiceJourney:
     def bind_database_versions(self, world):
         for side in ("source", "target"):
             p = world[side]
-            world[side] = replace(p, versions=tuple(
+            versions = tuple(
                 (engine, self.database_versions[p.profile_id] if engine == "postgresql" else version)
-                for engine, version in p.versions))
+                for engine, version in p.versions)
+            if self.workspace_cloud and p.profile_id in {"aws-source", "gcp-source"}:
+                provider = self.workspace_cloud["provider"]
+                backend, identity = {"aws": ("ec2", "ec2-instance-connect"), "gcp": ("gce", "iap-ssh")}[provider]
+                p = replace(p, profile_id=provider + "-source", provider=provider, compute_backend=backend,
+                            identity_mechanism=identity, architecture="amd64")
+                versions = tuple(pair for pair in versions if pair[0] == "postgresql")
+            world[side] = replace(p, versions=versions)
         world["qualification"] = replace(
             world["qualification"], source_profile_digest=world["source"].fingerprint,
             target_profile_digest=world["target"].fingerprint)

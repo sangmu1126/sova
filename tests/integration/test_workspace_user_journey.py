@@ -19,7 +19,7 @@ from qualification_fixture_clock import observed_database_time
 from qualification_orders import observe
 from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
-from qualification_workspace_aws import read_workspace_source
+from qualification_workspace_cloud import read_workspace_source
 from qualification_workspace_oidc import identity_provider
 from qualification_workspace_orders import fenced_order_probe
 from test_order_http_handoff import http_business as http_business  # noqa: F401
@@ -53,12 +53,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
         postgres_database, tmp_path, outcome, intake_roles, telemetry_database, request):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
-    cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_AWS_CONFIG")
+    cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_CONFIG")
     cloud = read_workspace_source(cloud_path) if cloud_path else None
     linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
     if cloud:
         assert separate_databases and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
-    business = (independent_business(postgres_database[0], aws_source=cloud) if separate_databases
+    business = (independent_business(postgres_database[0], cloud_source=cloud) if separate_databases
                 else request.getfixturevalue("http_business"))
     h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
     h.case_name = "workspace-user-journey-" + outcome
@@ -128,7 +128,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert probe.status_code == 200 and probe.headers["x-sova-side"] == "source"
                     assert probe.headers["x-sova-deployment"] == cloud["app_digest"]
                     assert journal.scope["run_id"] == cloud["run"]
-                    report["run_owned_aws_app_verified"] = True
+                    report[f"run_owned_{cloud['provider']}_app_verified"] = True
+                    report["physical_source_profile"] = {
+                        "provider": w["source"].provider, "backend": w["source"].compute_backend,
+                        "architecture": w["source"].architecture,
+                    }
                 assert client.submit(OrderIntent("before", "ui-customer", "before", "10")) == 200
                 browser = subprocess.Popen([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],
                     str(Path(__file__).resolve().parents[1] / "qualification_workspace_browser.mjs")],
