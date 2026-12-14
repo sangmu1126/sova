@@ -232,11 +232,25 @@ try {
   await a.getByText(expectedState, { exact: false }).first().waitFor({ timeout: 15000 });
   await a.getByLabel("계획에 연결된 워크로드 지도", { exact: true })
     .getByText(/업무 권한/).waitFor({ timeout: 15000 });
-  let linuxMapObserved;
+  let linuxMapObserved, browserClockSkewVerified;
   if (c.linuxMap) {
-    await a.getByRole("button", { name: "새로고침", exact: true }).click();
-    await a.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
-      .filter({ hasText: c.linuxMap.node }).waitFor({ timeout: 15000 });
+    const originalClock = c.linuxMap.observed ? await a.evaluateHandle(() => Date.now) : null;
+    try {
+      if (originalClock) await originalClock.evaluate(now => { Date.now = () => now() + 60_000; });
+      const observation = a.waitForResponse(response => new URL(response.url()).search === "" &&
+        new URL(response.url()).pathname.endsWith(`/plans/${compiled.plan_id}/workload-map`) &&
+        response.request().method() === "GET" && response.status() === 200, { timeout: 15000 });
+      await a.getByRole("button", { name: "새로고침", exact: true }).click();
+      await observation;
+      await a.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
+        .filter({ hasText: c.linuxMap.node }).waitFor({ timeout: 15000 });
+      if (originalClock) browserClockSkewVerified = true;
+    } finally {
+      if (originalClock) {
+        await originalClock.evaluate(now => { Date.now = now; });
+        await originalClock.dispose();
+      }
+    }
     linuxMapObserved = c.linuxMap.observed;
   }
   if (c.outcome === "unknown") {
@@ -275,7 +289,7 @@ try {
   if (overflow || errors.length || pkce !== 2 || tokenExchanges !== 2) throw new Error("Browser identity or display boundary failed: " + JSON.stringify({ overflow, errors, pkce, tokenExchanges }));
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
-    linux_map_observed: linuxMapObserved,
+    linux_map_observed: linuxMapObserved, browser_clock_skew_verified: browserClockSkewVerified,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,

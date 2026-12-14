@@ -808,6 +808,10 @@ def main(argv=None):
                             map_readback = journey["browser"].get("linux_map_observed")
                             browser_verified = browser_verified and map_readback is (args.journey_case == "complete")
                             report["linux_map_observed"] = map_readback
+                            if args.journey_case == "complete":
+                                skew_checked = journey["browser"].get("browser_clock_skew_verified") is True
+                                browser_verified = browser_verified and skew_checked
+                                report["browser_clock_skew_verified"] = skew_checked
                     with args.journey_haproxy.open("rb") as executable:
                         browser_verified = browser_verified and (
                             file_digest(executable, "sha256").hexdigest() == args.journey_haproxy_sha256
