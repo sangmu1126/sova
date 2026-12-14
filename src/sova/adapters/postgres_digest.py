@@ -27,6 +27,11 @@ _SETTINGS = ("SET LOCAL TimeZone TO 'UTC'", "SET LOCAL DateStyle TO 'ISO, YMD'",
              "SET LOCAL bytea_output TO 'hex'")
 
 
+def set_portable_row_format(conn):
+    """Use one transaction-local text format, independent of server defaults."""
+    conn.execute("; ".join(_SETTINGS), prepare=False)
+
+
 def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
     """``{"rows", "sha256"}`` of ``table``; on the server when it is small enough."""
     if type(table) is not str or not table:
@@ -34,8 +39,7 @@ def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
     name = sql.Identifier(table)
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     with conn.transaction():
-        for setting in _SETTINGS:
-            conn.execute(setting)
+        set_portable_row_format(conn)
         size = conn.execute("SELECT pg_total_relation_size(%s::regclass)",
                             (name.as_string(conn),)).fetchone()[0]
         if size <= server_limit_bytes:

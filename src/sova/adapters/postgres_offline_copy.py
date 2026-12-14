@@ -38,7 +38,7 @@ import time
 from psycopg import sql
 
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_digest import table_digest
+from sova.adapters.postgres_digest import set_portable_row_format, table_digest
 from sova.adapters.row_digest import client_digest
 from sova.adapters.postgres_sequences import read_sequence_state
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
@@ -197,6 +197,7 @@ class PostgresOfflineCopyAdapter:
         with self.connect(self._db(which)) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             conn.execute("SET LOCAL search_path = pg_catalog")
+            set_portable_row_format(conn)
             columns = [list(r) for r in conn.execute(
                 """SELECT t.relname::text, t.relkind, t.relpersistence, a.attname::text,
                           format_type(a.atttypid, a.atttypmod), a.attnotnull,
@@ -379,14 +380,16 @@ class PostgresOfflineCopyAdapter:
     def _copy_content(self):
         with self.connect(self.source_db) as source, self.connect(self.target_db) as target:
             source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            set_portable_row_format(source)
             with target.transaction():
+                set_portable_row_format(target)
                 self._truncate_staged_tables(target)
                 for table, key in self.tables:
                     relation = sql.Identifier("public", table)
                     with source.cursor().copy(sql.SQL(
-                        "COPY (SELECT * FROM ONLY {} ORDER BY {}) TO STDOUT").format(
+                        "COPY (SELECT * FROM ONLY {} ORDER BY {}) TO STDOUT (ENCODING 'UTF8')").format(
                             relation, sql.Identifier(key))) as out, \
-                            target.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(relation)) as into:
+                            target.cursor().copy(sql.SQL("COPY {} FROM STDIN (ENCODING 'UTF8')").format(relation)) as into:
                         for chunk in out:
                             into.write(chunk)
                 self._copy_sequences(target)

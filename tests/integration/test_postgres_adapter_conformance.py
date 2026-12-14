@@ -4,6 +4,7 @@ from adapter_conformance import HandoffAdapterConformance
 from adapter_conformance import apply, readback, SEQUENCES
 from contextlib import contextmanager
 from postgres_world import PostgresWorld
+import psycopg
 import pytest
 from psycopg import Cursor, errors, sql
 from uuid import uuid4
@@ -141,6 +142,30 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             assert conn.execute("SELECT count(*) FROM work_items").fetchone() == (50,)
         with world.b["connect"](world.names["src"]) as conn:
             assert conn.execute("SELECT count(*) FROM work_items").fetchone() == (51,)
+
+    @pytest.mark.parametrize("source_options,target_options", [
+        ("-c DateStyle=SQL,DMY -c IntervalStyle=sql_standard -c extra_float_digits=0", "-c DateStyle=SQL,MDY"),
+        ("-c client_encoding=LATIN1", "-c client_encoding=UTF8"),
+    ])
+    def test_copy_uses_portable_wire_values(self, world, source_options, target_options):
+        options = {world.names["src"]: source_options, world.names["tgt"]: target_options}
+        for database in options:
+            with world.b["connect"](database) as conn:
+                conn.execute("ALTER TABLE orders ADD COLUMN purchase_day date, "
+                             "ADD COLUMN delivery_time interval, ADD COLUMN quote double precision")
+        with world.b["connect"](world.names["src"]) as conn:
+            conn.execute("UPDATE orders SET purchase_day=date '2026-07-04', "
+                         "delivery_time=interval '-1 day 2 hours', quote=1.2345678901234567, customer='서울' "
+                         "WHERE id=1")
+            expected = conn.execute("SELECT purchase_day, delivery_time, quote, customer FROM orders WHERE id=1").fetchone()
+
+        adapter = world.adapter()
+        adapter.connect = lambda database: psycopg.connect(world.b["dsn"], dbname=database, options=options[database])
+        apply(adapter, "copy_content")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            actual = conn.execute("SELECT purchase_day, delivery_time, quote, customer FROM orders WHERE id=1").fetchone()
+        assert actual == expected
+        assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
 
     def test_activation_refuses_nologin_even_when_database_grants_exist(self, world):
         for action in SEQUENCES["offline-copy"]:
