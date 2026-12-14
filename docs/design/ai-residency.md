@@ -183,3 +183,22 @@ SKU의 선언은 전역, 공급자가 지정한 데이터 영역, Azure 지리 �
 같은 격리 환경에서 `TORCH_COMPILE_DISABLE=1`을 주고 재실행했다. CPU 샘플러의 Inductor 매핑 오류는 이번 로그에 없었다. 가중치는 로더 단계에서 23.35초에 읽혔고 API는 엔진 준비를 기다리다 1,500초 상한에 도달했다. 종료 직전 컨테이너는 실행 중이었으며 메모리 초과 종료는 관측되지 않았다. TLS 진입점과 추론 응답은 검증하지 못했다. 네트워크 차단과 `noexec` 제한은 유지했고 시험 컨테이너와 릴레이를 정리했다. 원문은 `local-dev-records/sova-vllm-eager-native-dec12-cZ89u6/vllm`, 로그 SHA-256은 `8098a58712969be48daaf200f635c31e76c77df41a03135c748af796ed269420`이다. [PyTorch의 컴파일 제어 설정](https://github.com/pytorch/pytorch/blob/main/torch/_dynamo/config.py)
 
 `71f517c`에서 같은 이미지·모델과 격리를 유지하면서 `--no-async-scheduling`을 추가했다. 토크나이저와 모델 가중치 로딩에 도달했다. 가중치 로더가 기록한 시간은 15.71초다. 1,750초 상한에 도달할 때까지 내부 TCP와 TLS API가 준비되지 않아 추론 검증을 시작하지 못했다. 컨테이너와 루프백 릴레이는 정리했다. 원문은 `local-dev-records/sova-vllm-sync-scheduler-dec12-CZWp5K/vllm`, 모델 로그 SHA-256은 `4bc2075138c8eb311ddd255dac82aec23211fc1044dc67b31cf524740c49962c`다. [vLLM 0.21 제공 옵션](https://docs.vllm.ai/en/v0.21.0/cli/serve/#-async-scheduling-no-async-scheduling)
+
+### 2026-12-15 ARM64 vLLM의 실제 HTTPS 호출
+
+네트워크가 없고 공개 포트가 없는 같은 ARM64 vLLM 0.21.0 이미지에서 기존 SmolLM2-135M 체크포인트로 로컬 텍스트를 생성했다. 아래와 같이 API 모듈을 시작하기 전에 PyTorch의 연산 스레드와 연산 간 스레드를 각각 1로 제한했다. 같은 경로에서 eager·동기 스케줄링과 실행 불가 임시 파일시스템을 유지했다. 공식 OpenAI API 서버의 HTTPS 준비 시간은 137초였다. 이번 결과는 기동 설정의 한 사례이며, 이전 초기화 지연의 단일 원인은 미확정이다.
+
+```python
+import runpy
+
+if __name__ == "__main__":
+    import torch
+
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    runpy.run_module("vllm.entrypoints.openai.api_server", run_name="__main__", alter_sys=True)
+```
+
+Sova의 실제 정책 API, TLS PostgreSQL, vLLM 공식 HTTPS API를 연결했다. 위치 정책 위반은 모델 호출 전에 거부됐고, 승인된 합성 문장 1건에서 실제 모델 완료 카운터와 예약 원장이 각각 한 건 증가했다. 같은 요청의 재제출은 HTTP 409였으며 예약에 프롬프트 원문이 없었다. 외부 IPv4·IPv6 시험 주소에 연결 경로가 없었고 모델 컨테이너, TLS 중계, 시험 DB를 정리했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/vllm-api/stock`에 있다. 실행 보고서 SHA-256은 `abd6c4f6d686f75d4ceae88a7445fc9b3c415861eb09ad5f3d8c6f7b7fdc3a60`, 호출 영수증 SHA-256은 `8aacc3dfd6c346ab976c1abad2413fc22bf00c927999de3480ae8598bac4121f`다. 고객 자료와 운영 모델의 품질·가용성·지역 자격은 별도 검증 범위다. [vLLM ARM64 CPU 환경](https://docs.vllm.ai/en/v0.21.0/getting_started/installation/cpu/)
