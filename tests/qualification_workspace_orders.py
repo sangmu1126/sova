@@ -17,6 +17,49 @@ from sova.qualification.order_intake_worker import OrderIntakeDispatcher
 from sova.qualification.postgres_orders import observe_order_snapshot
 
 
+def write_gate_timing(events, owner, budget_ms):
+    """Bound the direct write pause using one worker's monotonic timestamps."""
+    boundaries = (
+        ("pause_admission", "apply_started"),
+        ("pause_admission", "apply_committed"),
+        ("activate_target", "apply_started"),
+        ("activate_target", "apply_committed"),
+        ("commit_route", "apply_committed"),
+        (None, "drive_returned"),
+    )
+    stamps = []
+    for action, kind in boundaries:
+        matches = [
+            event["monotonic_ns"] for event in events
+            if event["owner"] == owner and event["event"] == kind and event.get("action") == action
+            and (kind != "drive_returned" or event.get("state") == "HANDOFF_COMPLETE")
+        ]
+        if len(matches) != 1 or type(matches[0]) is not int:
+            raise AssertionError(f"Expected one observed write gate boundary: {action or kind}")
+        stamps.append(matches[0])
+    if stamps != sorted(stamps):
+        raise AssertionError("Out-of-order write gate observations")
+    pause_started, pause_committed, activation_started, _, route_committed, completed = stamps
+    lower = activation_started - pause_committed
+    upper = completed - pause_started
+    budget_ns = budget_ms * 1_000_000
+    if lower > budget_ns:
+        result = "exceeded"
+    elif upper <= budget_ns:
+        result = "within"
+    else:
+        result = "indeterminate"
+    return {
+        "closed_lower_bound_ms": round(lower / 1_000_000, 3),
+        "complete_route_upper_bound_ms": round(upper / 1_000_000, 3),
+        "route_effect_committed_ms": round((route_committed - pause_started) / 1_000_000, 3),
+        "example_write_pause_budget_ms": budget_ms,
+        "budget_result": result,
+        "fixture_checkpoint_included": True,
+        "operational_qualification": False,
+    }
+
+
 class FencedOrder:
     def __init__(self, business, origin, entry, trust, client, headers, dispatcher, service_token,
                  *, amount="27.05"):

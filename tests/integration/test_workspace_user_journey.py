@@ -21,7 +21,7 @@ from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
 from qualification_workspace_cloud import read_workspace_source
 from qualification_workspace_oidc import identity_provider
-from qualification_workspace_orders import fenced_order_probe
+from qualification_workspace_orders import fenced_order_probe, write_gate_timing
 from test_order_http_handoff import http_business as http_business  # noqa: F401
 from test_order_intake import independent_business, intake_roles as intake_roles
 from test_service_control_plane import request_of
@@ -286,6 +286,15 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 report.update(browser=json.loads(stdout), client_journal=journal.snapshot(),
                     independent_observation=observed, measurement=measurement,
                     worker_trace=worker.events(), worker=worker.stop(), plan_id=plan.plan_id)
+                if outcome != "unknown":
+                    budget = w["contract"].document["spec"]["availability"]["max_write_admission_pause_ms"]
+                    report["direct_write_pause"] = {
+                        "forward": write_gate_timing(report["worker_trace"], worker.owner, budget),
+                    }
+                    if returned_worker:
+                        report["direct_write_pause"]["failback"] = write_gate_timing(
+                            returned_worker.events(), returned_worker.owner, budget,
+                        )
                 assert report["browser"]["independent_subjects"] is True
                 assert report["browser"]["forward_plan_id"] == plan.plan_id
                 for name in ("independent-approval", "execution-status", "mobile"):
