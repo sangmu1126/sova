@@ -9,6 +9,8 @@ const messages = new Map(),
   outbox = new Map(),
   pendingAttachments = new Map();
 const attachmentResumeKey = "consultation-attachment-resume-v1";
+const attachmentRetryDelay = 2000;
+const maximumAutomaticAttachmentDelay = 8000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const attachmentResumes = readAttachmentResumes();
 
@@ -95,6 +97,8 @@ async function api(path, body, options = {}) {
     const data = await response.json().catch(() => ({}));
     const e = Error(data.error || "요청 결과 미확인");
     e.status = response.status;
+    const retryAfter = response.headers?.get("Retry-After");
+    if (/^[0-9]{1,9}$/.test(retryAfter ?? "")) e.retryAfterMs = Number(retryAfter) * 1000;
     throw e;
   }
   return response;
@@ -341,8 +345,10 @@ async function uploadAttachment(job) {
         }
         if ((error.status && ![408, 503].includes(error.status)) ||
             attempt === 4 || job.sessionProof !== proof) throw error;
+        const delay = Math.max(attachmentRetryDelay, error.retryAfterMs ?? 0);
+        if (delay > maximumAutomaticAttachmentDelay) throw error;
         if (current()) status("첨부 저장 결과 확인 중 · 같은 첨부 ID로 재확인");
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
   } catch (error) {

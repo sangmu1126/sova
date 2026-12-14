@@ -9,7 +9,7 @@ let nextAttachment = 0;
 
 async function browser(fetch = async () => { throw Error("Unexpected request"); }, storage = new Map()) {
   const source = await readFile(new URL('./app.js', import.meta.url), 'utf8');
-  const sockets = [], timers = [], elements = new Map();
+  const sockets = [], timers = [], delays = [], elements = new Map();
   class Socket {
     close() { this.closed = true; this.onclose?.(); }
     constructor() { sockets.push(this); }
@@ -36,11 +36,11 @@ async function browser(fetch = async () => { throw Error("Unexpected request"); 
       removeItem: key => storage.delete(key),
     },
     document: { createElement: element, getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); } },
-    setTimeout(callback) { timers.push(callback); },
+    setTimeout(callback, delay) { timers.push(callback); delays.push(delay); },
   });
   vm.runInContext(source, context);
   vm.runInContext(`room=${JSON.stringify(roomId)};proof="synthetic-proof";`, context);
-  return { context, sockets, timers, elements, storage, stream: () => vm.runInContext('stream()', context) };
+  return { context, sockets, timers, delays, elements, storage, stream: () => vm.runInContext('stream()', context) };
 }
 
 test('late error/close from an old socket cannot close a replacement connection', async () => {
@@ -105,6 +105,39 @@ test("attachment transport retry preserves content and ID", async () => {
   assert.equal(calls[0].path, calls[1].path);
   assert.equal(calls[0].options.body, calls[1].options.body);
   assert.equal(b.elements.get("attachment").children[0].textContent, "statement.txt 다운로드");
+});
+
+test("the attachment retry waits for the server and keeps the same write identity", async () => {
+  const calls = [];
+  const b = await browser(async (path, options) => {
+    calls.push({ path, options });
+    return calls.length === 1
+      ? {ok: false, status: 503, headers: {get: () => "6"}, json: async () => ({error: "attachment_capacity"})}
+      : {ok: true};
+  });
+  const pending = attach(b);
+  await until(() => b.timers.length === 1);
+  assert.deepEqual(b.delays, [6000]);
+  assert.equal(calls.length, 1);
+  b.timers.shift()();
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].path, calls[1].path);
+  assert.equal(calls[0].options.body, calls[1].options.body);
+});
+
+test("a long server retry interval keeps the attachment pending for manual confirmation", async () => {
+  let calls = 0;
+  const b = await browser(async () => {
+    calls++;
+    return {ok: false, status: 503, headers: {get: () => "120"}, json: async () => ({error: "attachment_capacity"})};
+  });
+  const pending = attach(b);
+  await until(() => b.timers.length || b.elements.get("attachment")?.children.length);
+  assert.equal(b.timers.length, 0);
+  await pending;
+  assert.equal(calls, 1);
+  assert.equal(b.elements.get("attachment").children[0].textContent, "statement.txt 저장 다시 확인");
 });
 
 test("after bounded retries the confirmation button reuses the same request", async () => {
