@@ -31,6 +31,7 @@ CORE_TESTS = (
     "tests/integration/test_postgres_adapter_conformance.py",
     "tests/integration/test_postgres_handoff_execution.py",
     "tests/integration/test_postgres_logical_replication.py",
+    "tests/integration/test_postgres_real_handoff.py",
     "tests/integration/test_postgres_migration_programs.py",
     "tests/integration/test_migration_phase_runner.py",
     "tests/integration/test_postgres_security_patch.py",

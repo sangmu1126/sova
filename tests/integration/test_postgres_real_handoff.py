@@ -284,18 +284,18 @@ def test_independence_is_measured_with_the_source_really_unreachable(
     assert levels["PROVIDER_EXIT_VERIFIED"] == "UNKNOWN"
 
 
-def test_a_writer_missing_from_the_inventory_is_caught_by_the_probe(postgres_database, now,
-                                                                     business):
-    """The fence covers every registered writer path (§15.5). If the adapter is
-    told only about the application, the independent probe still finds the
-    batch job writing and the handoff holds before activation."""
+def test_a_writer_missing_from_the_inventory_stops_the_handoff_before_the_pause(postgres_database, now, business):
+    """The unregistered role is found before changing either writer."""
     x = run_handoff(postgres_database, now, business, adjust=without_transport_control,
                     fenced=(business["app"],))
     assert x["record"].state == HandoffState.SAFE_HOLD
-    assert x["record"].reason == "CONTRACT_BREACH" and not x["record"].activation_possible
+    assert x["record"].held_from == HandoffState.TARGET_PREPARED
+    assert x["record"].reason == "EFFECT_UNKNOWN" and not x["record"].activation_possible
     denied, observation = x["probes"].write_denied("source")
-    assert not denied and observation["outcomes"][business["batch"]]["attempt"] == \
-        "write_accepted"
+    assert not denied
+    assert all(observation["outcomes"][role]["attempt"] == "write_accepted"
+               for role in (business["app"], business["batch"]))
+    assert x["probes"].write_denied("target")[0]
 
 
 def test_a_prepared_transaction_keeps_the_fence_unconfirmed(postgres_database, now,
