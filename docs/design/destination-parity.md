@@ -40,6 +40,10 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `529d7cc`에서 전송에도 같은 객체 버전과 ETag를 사용한다. 버전이 없는 객체는 ETag가 바뀌면 복사를 중단한다. 응답의 길이·메타데이터가 이전에 확인한 표현과 일치해야 목적지에 올린다. 두 실제 HTTPS Versity에서 복사 직전에 파일을 덮어썼다. 버전이 있는 객체는 이전 버전의 내용과 태그로 복사됐고, 버전이 없는 객체는 변경 감지 뒤 해당 파일을 목적지에 올리지 않았다. 전체 25개 시험을 통과했고 모든 전용 컨테이너와 볼륨을 회수했다. GCS는 지정 generation으로 데이터를 읽도록 연결했으며 REST 응답 단위 시험 11개를 통과했다. 실제 Versity 결과 XML SHA-256은 `fb97cc68a22cd631f7b98452b5c4b3fbde4d6dad8186a1a2b0bc27e05ffc028c`다. [Amazon S3 조건부 조회](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) · [Google Cloud Storage 객체 generation 조회](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get)
 
+같은 `529d7cc`에서 실제 개인 AWS S3와 Google Cloud Storage로 왕복 복사를 확인했다. S3 합성 주문 파일을 GCP로 옮긴 뒤 GCP에서 갱신했고, 새 내용과 사용자 메타데이터를 S3에서 다시 읽었다. 이전 GCP 객체 generation도 주소를 지정해 읽었다. 태그가 붙은 추가 S3 객체는 GCS에 복사되지 않았다. 두 버킷에 공개 접근 차단을 적용했고 GCS에서 삭제 유예를 끈 상태를 확인했다. 작업 종료 후 두 버킷 모두 조회되지 않았다. 이 실행의 범위는 저장소 간 복사와 독립 조회였다. 보고서 SHA-256은 `55ce5f9fa972d7cf7b73d5f9b1ea51b73112eb53e899f25a370b9f27124b4069`다.
+
+`12ffe43`은 등록된 GCS HTTPS 주소와 버킷으로 업로드 세션을 제한한다. `d020990`은 분할 전송마다 GCS가 확인한 마지막 바이트를 검사하고, 완료 응답의 버킷·객체명·바이트 수를 대조한다. 잘못된 주소로 본문을 보내려는 입력, 누락되거나 짧은 전송 확인, 다른 객체의 완료 응답을 포함해 단위 시험 28개가 통과했다. 고정된 `d020990`의 실제 S3↔GCS 복사에서 8,388,864바이트 파일의 분할 전송과 빈 파일도 검증했다. 양쪽 전용 버킷을 다시 모두 회수했다. 보고서 SHA-256은 `81c81abf7cba73692c3e31ae1ec758bec6672fe8ecdec3fc427482a7cca4c925`다. [Google Cloud Storage 분할 업로드](https://docs.cloud.google.com/storage/docs/performing-resumable-uploads)
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
