@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 import hashlib
+from ipaddress import ip_address
 import re
 from types import SimpleNamespace
 
 from sova.adapters.kubernetes.https import private_text
+from sova.adapters.private_https import checked_private_address
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, utc
 from sova.domain.json_documents import json_document
 from sova_security.contracts.authority import require_accept
@@ -43,11 +45,15 @@ _NAMES = {
     AzureResourceKind.FOUNDRY_DEPLOYMENT: r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}[A-Za-z0-9]|[A-Za-z0-9]",
 }
 FOUNDRY_ACCOUNT_KIND = "Microsoft.CognitiveServices/accounts"
+PRIVATE_ENDPOINT_KIND = "Microsoft.Network/privateEndpoints"
+PRIVATE_ENDPOINT_API_VERSION = "2026-03-01"
 BLOB_SERVICE_KIND = "Microsoft.Storage/storageAccounts/blobServices"
 DIAGNOSTIC_KIND = "Microsoft.Insights/diagnosticSettings"
 DIAGNOSTIC_API_VERSION = "2021-05-01-preview"
 DIAGNOSTIC_RESOURCES = {AzureResourceKind.KEY_VAULT, AzureResourceKind.KUBERNETES_CLUSTER}
 _SUBSCRIPTION_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_PRIVATE_ENDPOINT_ID = (rf"/subscriptions/{_SUBSCRIPTION_ID}/resourceGroups/[A-Za-z0-9_.()-]{{1,90}}"
+                        rf"/providers/{re.escape(PRIVATE_ENDPOINT_KIND)}/[A-Za-z0-9][A-Za-z0-9_.-]{{0,78}}[A-Za-z0-9]")
 _WORKSPACE_ID = (rf"/subscriptions/{_SUBSCRIPTION_ID}/resourceGroups/[A-Za-z0-9_.()-]{{1,90}}"
                  r"/providers/Microsoft\.OperationalInsights/workspaces/[A-Za-z0-9][A-Za-z0-9-]{2,61}[A-Za-z0-9]")
 _FOUNDRY_PROCESSING = {
@@ -91,6 +97,8 @@ class AzureArmBinding:
     diagnostic_name: str | None = None
     diagnostic_workspace_id: str | None = None
     inspect_blob_service: bool = False
+    private_endpoint_id: str | None = None
+    private_endpoint_address: str | None = None
 
     def __post_init__(self):
         if (not isinstance(self.scope, ResourceScope) or not isinstance(self.kind, AzureResourceKind)
@@ -118,6 +126,15 @@ class AzureArmBinding:
             raise ContractError("Blob service inspection is available only for a registered Storage Account")
         if self.scope.resource_id != self.resource_id:
             raise ContractError("Azure scope resource ID must match its registered ARM path")
+        if self.private_endpoint_id is not None or self.private_endpoint_address is not None:
+            if (self.kind is not AzureResourceKind.FOUNDRY_DEPLOYMENT or type(self.private_endpoint_id) is not str
+                    or not re.fullmatch(_PRIVATE_ENDPOINT_ID, self.private_endpoint_id, re.I | re.ASCII)
+                    or type(self.private_endpoint_address) is not str):
+                raise ContractError("An exact Foundry private endpoint and private address are required")
+            address = checked_private_address(self.account + ".openai.azure.com", self.private_endpoint_address)
+            if ip_address(address).is_loopback:
+                raise ContractError("A Foundry private endpoint cannot use loopback")
+            object.__setattr__(self, "private_endpoint_address", address)
         object.__setattr__(self, "valid_until", utc(self.valid_until))
 
     @property
@@ -185,6 +202,39 @@ def _foundry_facts(deployment, properties, account):
         "inference_regions_verified": False,
         "data_retention_verified": False,
     }
+
+
+def _verify_foundry_private_endpoint(binding, properties):
+    """Match the approved account connection and its exact OpenAI address."""
+    links = properties.get("privateLinkServiceConnections", [])
+    manual = properties.get("manualPrivateLinkServiceConnections", [])
+    dns = properties.get("customDnsConfigs")
+    if (properties.get("provisioningState") != "Succeeded"
+            or type(links) is not list or type(manual) is not list or len(links) + len(manual) != 1
+            or type(dns) is not list or not 1 <= len(dns) <= 32):
+        raise ContractError("Exactly one active Private Link connection with address evidence is required")
+    connection = _mapping(_mapping((links + manual)[0]).get("properties"))
+    target = connection.get("privateLinkServiceId")
+    state = _mapping(connection.get("privateLinkServiceConnectionState"))
+    if (type(target) is not str or target.casefold() != binding.account_id.casefold()
+            or connection.get("groupIds") != ["account"] or state.get("status") != "Approved"
+            or state.get("actionsRequired", "None") not in ("None", "")):
+        raise ContractError("Private Link is not approved for this Foundry account")
+    account = binding.account.lower()
+    hosts = {account + ".openai.azure.com", account + ".privatelink.openai.azure.com"}
+    matched = set()
+    for config in dns:
+        if type(config) is not dict or type(config.get("fqdn")) is not str:
+            raise ContractError("Invalid Private Link DNS declaration")
+        host = config["fqdn"].removesuffix(".").lower()
+        if host in hosts:
+            addresses = config.get("ipAddresses")
+            if (host in matched or type(addresses) is not list or len(addresses) != 1
+                    or checked_private_address(host, addresses[0]) != binding.private_endpoint_address):
+                raise ContractError("Private Link address differs from the registered Foundry route")
+            matched.add(host)
+    if not matched:
+        raise ContractError("Private Link did not declare an address for the registered OpenAI hostname")
 
 
 def _aks_facts(properties):
@@ -418,7 +468,13 @@ class AzureArmInventory:
                     reauthorize()
                 response = await get(client, binding.resource_id)
                 child_properties = None
-                if binding.diagnostic_name is not None or binding.inspect_blob_service:
+                if binding.private_endpoint_id is not None:
+                    _resource_properties(response, identity=binding.resource_id, kind=binding.kind)
+                    reauthorize()
+                    endpoint = await get(client, binding.private_endpoint_id, PRIVATE_ENDPOINT_API_VERSION)
+                    private_link = _resource_properties(endpoint, identity=binding.private_endpoint_id, kind=PRIVATE_ENDPOINT_KIND)
+                    _verify_foundry_private_endpoint(binding, private_link)
+                elif binding.diagnostic_name is not None or binding.inspect_blob_service:
                     _resource_properties(response, identity=binding.resource_id, kind=binding.kind, region=binding.region)
                     reauthorize()
                     identity, kind, version = (
@@ -474,6 +530,8 @@ class AzureArmInventory:
                   "assurance": "provider_configuration", "authorizes_execution": False,
                   "declarations": _foundry_facts(response, properties, account) if account is not None
                   else _facts(binding.kind, properties, identity=response.get("identity"))}
+        if binding.private_endpoint_id is not None:
+            result["declarations"]["private_link_configuration_matches"] = True
         if child is not None:
             if binding.inspect_blob_service:
                 result["declarations"]["blob_service"] = _blob_service_facts(child)

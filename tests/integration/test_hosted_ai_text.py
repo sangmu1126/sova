@@ -400,6 +400,8 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
     account_id = f"/subscriptions/{subscription}/resourceGroups/sova/providers/Microsoft.CognitiveServices/accounts/{account}"
     origin = f"https://{account}.openai.azure.com"
     deployment_id = f"{account_id}/deployments/chat-deployed"
+    private_endpoint = f"/subscriptions/{subscription}/resourceGroups/network/providers/Microsoft.Network/privateEndpoints/orders-ai"
+    private_address = "10.20.30.40"
     expected = {"format": "OpenAI", "name": "gpt-4o-mini", "version": "2024-07-18"}
     paths = {name: tmp_path / name for name in ("arm-token", "inference-token", "route")}
     tokens = {ARM_SCOPE: "a" * 40, OPENAI_SCOPE: "b" * 40}
@@ -412,7 +414,8 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
     token_file("arm-token", ARM_SCOPE)
     token_file("inference-token", OPENAI_SCOPE)
     doc = route_document({"arm": {"resource_id": deployment_id, "subscription": subscription, "resource_group": "sova",
-        "account": account, "name": "chat-deployed", "region": "koreacentral"},
+        "account": account, "name": "chat-deployed", "region": "koreacentral",
+        "private_endpoint_id": private_endpoint, "private_endpoint_address": private_address},
         "model_descriptor_sha256": hashlib.sha256(canonical_json(expected).encode()).hexdigest(),
         "response_model": "gpt-4o-mini-2024-07-18", "arm_token_file": str(paths["arm-token"]),
         "inference_token_file": str(paths["inference-token"]), "ca_file": str(ca), "max_tokens": 24,
@@ -427,7 +430,9 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
 
     def observe(request):
         assert request.method == "GET" and request.url.host == "management.azure.com"
-        assert request.url.params["api-version"] == "2025-06-01" and not request.content
+        assert not request.content
+        version = "2026-03-01" if request.url.path == private_endpoint else "2025-06-01"
+        assert request.url.params["api-version"] == version
         assert request.headers["authorization"] == "Bearer " + tokens[ARM_SCOPE]
         arm_calls.append(request.url.path)
         if request.url.path == account_id:
@@ -438,22 +443,38 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
                 props["publicNetworkAccess"] = "Enabled"
             doc = {"id": account_id, "type": "Microsoft.CognitiveServices/accounts", "location": "koreacentral",
                    "kind": "OpenAI", "properties": props}
-        else:
+        elif request.url.path == deployment_id:
             assert request.url.path == deployment_id
             model = expected if modes[0] != "model-changed" else expected | {"version": "changed"}
             doc = {"id": deployment_id, "type": "Microsoft.CognitiveServices/accounts/deployments",
                    "sku": {"name": "GlobalStandard" if modes[0] == "global" else "Standard"}, "properties": {
                         "model": model, "provisioningState": "Succeeded", "versionUpgradeOption":
                             "OnceNewDefaultVersionAvailable" if modes[0] == "auto-upgrade" else "NoAutoUpgrade"}}
+        else:
+            assert request.url.path == private_endpoint
+            mode = modes[0]
+            link = {"properties": {"privateLinkServiceId": account_id if mode != "link-to-other-account" else account_id + "-other",
+                                   "groupIds": ["account"], "privateLinkServiceConnectionState": {
+                                       "status": "Pending" if mode == "link-pending" else "Approved",
+                                       "actionsRequired": "None"}}}
+            dns = {"fqdn": account + ".privatelink.openai.azure.com",
+                   "ipAddresses": ["10.20.30.41" if mode == "address-changed" else private_address]}
+            doc = {"id": private_endpoint, "type": "Microsoft.Network/privateEndpoints",
+                   "properties": {"provisioningState": "Succeeded", "privateLinkServiceConnections": [link],
+                                  "customDnsConfigs": [dns, dns] if mode == "duplicate-address" else [dns]}}
+            if mode == "manual":
+                doc["properties"]["manualPrivateLinkServiceConnections"] = doc["properties"].pop("privateLinkServiceConnections")
         return httpx.Response(200, stream=JSONResponseStream(doc))
 
     def infer(request):
-        assert request.method == "POST" and request.url == origin + "/openai/v1/chat/completions"
+        assert request.method == "POST" and request.url == f"https://{private_address}/openai/v1/chat/completions"
+        assert request.headers["Host"] == account + ".openai.azure.com"
+        assert request.extensions["sni_hostname"] == account + ".openai.azure.com"
         assert request.headers["authorization"] == "Bearer " + tokens[OPENAI_SCOPE]
         assert json.loads(request.content) == {"model": "chat-deployed", "stream": False, "store": False, "n": 1,
             "max_completion_tokens": 24, "messages": [{"role": "user", "content": "Fixture prompt"}]}
         inference_calls.append(modes[0])
-        return httpx.Response(200, stream=JSONResponseStream({"model": "gpt-4o-mini-2024-07-18" if modes[0] == "ok" else "wrong",
+        return httpx.Response(200, stream=JSONResponseStream({"model": "gpt-4o-mini-2024-07-18" if modes[0] in ("ok", "manual") else "wrong",
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Fixture answer"}}],
             "usage": {"completion_tokens": 4}}))
 
@@ -467,20 +488,38 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
     headers = {"authorization": "fixture"}
     with TestClient(app) as client:
         binding = client.get(url, headers=headers).json()
-        for mode in ("ok", "global", "endpoint-changed", "public-network", "model-changed", "auto-upgrade",
-                     "incorrect-audience", "wrong-response"):
+        cases = ("ok", "manual", "global", "endpoint-changed", "public-network", "model-changed", "auto-upgrade",
+                 "incorrect-audience", "link-pending", "link-to-other-account", "address-changed",
+                 "duplicate-address", "wrong-response")
+        for mode in cases:
             modes[0] = mode
             if mode == "incorrect-audience":
                 token_file("inference-token", ARM_SCOPE)
             request = {"request_id": mode, "text": "Fixture prompt", "deployment_revision": binding["deployment_revision"],
                        "policy_digest": binding["policy_digest"]}
             reply = client.post(url, json=request, headers=headers)
-            assert reply.status_code == (200 if mode == "ok" else 422), reply.text
+            assert reply.status_code == (200 if mode in ("ok", "manual") else 422), reply.text
             assert client.post(url, json=request, headers=headers).status_code == 409
             if mode == "incorrect-audience":
                 token_file("inference-token", OPENAI_SCOPE)
-        assert arm_calls == [account_id, deployment_id] * 8
-        assert inference_calls == ["ok", "wrong-response"]
+        assert arm_calls == [account_id, deployment_id, private_endpoint] * len(cases)
+        assert inference_calls == ["ok", "manual", "wrong-response"]
+        arm = doc["routes"][0]["transport"]["arm"]
+        arm["private_endpoint_address"] = "8.8.8.8"
+        paths["route"].write_text(json.dumps(doc))
+        assert client.get(url, headers=headers).status_code == 422
+        arm.pop("private_endpoint_address")
+        paths["route"].write_text(json.dumps(doc))
+        assert client.get(url, headers=headers).status_code == 422
+        arm.pop("private_endpoint_id")
+        paths["route"].write_text(json.dumps(doc))
+        legacy = client.get(url, headers=headers)
+        assert legacy.status_code == 200
+        assert client.post(url, headers=headers, json={
+            "request_id": "legacy", "text": "Fixture prompt", "deployment_revision": legacy.json()["deployment_revision"],
+            "policy_digest": legacy.json()["policy_digest"],
+        }).status_code == 422
+        assert arm_calls == [account_id, deployment_id, private_endpoint] * len(cases)
 
 
 @pytest.mark.postgres_tls

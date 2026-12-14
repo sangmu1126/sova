@@ -416,17 +416,24 @@ def test_blob_recovery_settings_are_read_only_and_resource_bound(azure_scope, no
 @pytest.mark.parametrize(("kind", "inspect_blob"), [
     (AzureResourceKind.STORAGE_ACCOUNT, False), (AzureResourceKind.STORAGE_ACCOUNT, True),
     (AzureResourceKind.KEY_VAULT, False), (AzureResourceKind.KUBERNETES_CLUSTER, False),
+    (AzureResourceKind.FOUNDRY_DEPLOYMENT, False),
 ])
-def test_azure_cli_reads_only_the_pinned_private_registration(azure_scope, tmp_path, monkeypatch, capsys, kind, inspect_blob):
+def test_azure_cli_reads_only_the_pinned_private_registration(azure_scope, foundry, tmp_path, monkeypatch, capsys, kind, inspect_blob):
     from sova.interfaces.cli import main
 
     now = datetime.now(UTC)
-    binding = replace(azure_scope(kind), valid_until=now + timedelta(minutes=2), inspect_blob_service=inspect_blob)
+    base = foundry if kind == AzureResourceKind.FOUNDRY_DEPLOYMENT else azure_scope(kind)
+    binding = replace(base, valid_until=now + timedelta(minutes=2), inspect_blob_service=inspect_blob)
     if kind in {AzureResourceKind.KEY_VAULT, AzureResourceKind.KUBERNETES_CLUSTER}:
         workspace = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/{GROUP}/providers/Microsoft.OperationalInsights/workspaces/target-logs"
         binding = replace(binding, diagnostic_name="audit-export", diagnostic_workspace_id=workspace)
+    if kind == AzureResourceKind.FOUNDRY_DEPLOYMENT:
+        endpoint = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/network/providers/Microsoft.Network/privateEndpoints/sova-ai"
+        binding = replace(binding, private_endpoint_id=endpoint, private_endpoint_address="10.10.20.10")
     doc = {"version": 1, **asdict(binding), "kind": str(binding.kind), "valid_until": binding.valid_until.isoformat()}
-    del doc["account"]
+    if kind != AzureResourceKind.FOUNDRY_DEPLOYMENT:
+        for field in ("account", "private_endpoint_id", "private_endpoint_address"):
+            del doc[field]
     if not inspect_blob:
         del doc["inspect_blob_service"]
     diagnostic_name, diagnostic_workspace_id = doc.pop("diagnostic_name"), doc.pop("diagnostic_workspace_id")
@@ -442,7 +449,8 @@ def test_azure_cli_reads_only_the_pinned_private_registration(azure_scope, tmp_p
     async def response(_, actual, secret, _budget, _reauthorize):
         assert actual == binding and secret == "s" * 32
         called.append(actual)
-        return {"id": binding.resource_id, "type": str(binding.kind), "location": binding.region, "properties": {}}, None, None
+        row = {"id": binding.resource_id, "type": str(binding.kind), "location": binding.region, "properties": {}}
+        return row, {} if binding.account else None, None
 
     monkeypatch.setattr(AzureArmInventory, "_get", response)
     pin = hashlib.sha256(path.read_bytes()).hexdigest()

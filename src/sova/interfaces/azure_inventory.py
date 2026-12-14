@@ -24,6 +24,11 @@ def collect_registered_azure(path, sha256, token_file):
     required = fields
     if value.get("kind") == AzureResourceKind.FOUNDRY_DEPLOYMENT:
         required |= {"account"}
+        private_link = {"private_endpoint_id", "private_endpoint_address"}
+        if value.keys() & private_link:
+            required |= private_link
+            if any(type(value.get(field)) is not str for field in private_link):
+                raise ContractError("Exact Azure Private Link registration required")
     elif isinstance(value.get("kind"), str) and value["kind"] in DIAGNOSTIC_RESOURCES and "diagnostics" in value:
         required |= {"diagnostics"}
     elif value.get("kind") == AzureResourceKind.STORAGE_ACCOUNT and "inspect_blob_service" in value:
@@ -41,7 +46,9 @@ def collect_registered_azure(path, sha256, token_file):
                             AzureResourceKind(value["kind"]), value["name"], value["region"],
                             datetime.fromisoformat(value["valid_until"]), account=value.get("account"),
                             diagnostic_name=diagnostics.get("name"), diagnostic_workspace_id=diagnostics.get("workspace_resource_id"),
-                            inspect_blob_service=value.get("inspect_blob_service", False))
+                            inspect_blob_service=value.get("inspect_blob_service", False),
+                            private_endpoint_id=value.get("private_endpoint_id"),
+                            private_endpoint_address=value.get("private_endpoint_address"))
     reader = AzureArmInventory(credential=AzureFileCredential(token_file, ARM_SCOPE),
                               authorize=lambda actor, binding: actor == "local-operator" and binding == bound and registration() == value)
     return reader.collect("local-operator", bound)

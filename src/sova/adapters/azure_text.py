@@ -6,11 +6,13 @@ import hashlib
 from pathlib import Path
 import re
 from time import monotonic
+from urllib.parse import urlsplit
 
 from sova.adapters.ai_text_routes import _bounded_post, _openai_text, _registered_tls, _require_current, _tokens
 from sova.adapters.azure_arm_inventory import (
     ARM_SCOPE, OPENAI_SCOPE, AzureArmBinding, AzureArmInventory, AzureFileCredential, AzureResourceKind,
 )
+from sova.adapters.private_https import address_origin
 from sova.domain.ai_residency import DataPhase
 from sova.domain.contracts import ContractError, digest
 
@@ -40,13 +42,15 @@ class AzureOpenAITextRoute:
                 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", self.response_model)
                 or self.arm_token_file == self.inference_token_file or any(not Path(value).is_absolute()
                     for value in (self.arm_token_file, self.inference_token_file, self.ca_file))):
-            raise ContractError("A registered Azure geography and separate ARM and inference credentials are required")
+            raise ContractError("A registered Azure geography and separate credentials are required")
 
     def invoke(self, endpoint, payload, *, clock, inventory_transport=None, inference_transport=None):
         import httpx
 
         started = monotonic()
         bound = self.binding
+        if bound.private_endpoint_id is None:
+            raise ContractError("A measured Azure Private Link endpoint is required before inference")
         expected_scope = (bound.scope.tenant_id, bound.scope.application_id, bound.scope.environment_id)
         requested_scope = (endpoint.scope.tenant_id, endpoint.scope.application_id, endpoint.scope.environment_id)
         processing = next(rule.locations for rule in endpoint.rules if rule.phase is DataPhase.PROCESSING)
@@ -66,6 +70,7 @@ class AzureOpenAITextRoute:
                     or facts["model_descriptor_sha256"] != self.model_descriptor_sha256
                     or facts["openai_endpoint_sha256"] != hashlib.sha256(origin.encode()).hexdigest()
                     or facts["provisioned"] != "Succeeded" or facts["model_upgrade_policy"] != "NoAutoUpgrade"
+                    or facts["private_link_configuration_matches"] is not True
                     or facts["local_key_disabled"] is not True or facts["public_network_access"] != "Disabled"):
                 raise ContractError("Azure model inventory differs from the registered private deployment")
             credential = AzureFileCredential(self.inference_token_file, OPENAI_SCOPE).get_token(OPENAI_SCOPE)
@@ -76,10 +81,13 @@ class AzureOpenAITextRoute:
                          (endpoint.valid_until - current).total_seconds())
             if not 0 < token_lifetime <= 5400 or budget <= 0:
                 raise ContractError("Current short-lived Azure inference credential required")
-            response = asyncio.run(_bounded_post(origin + "/openai/v1/chat/completions", {
+            parts = urlsplit(origin)
+            connected = address_origin(parts, bound.private_endpoint_address)
+            response = asyncio.run(_bounded_post(connected + "/openai/v1/chat/completions", {
                 "model": bound.name, "stream": False, "store": False, "n": 1,
                 "max_completion_tokens": self.max_tokens, "messages": [{"role": "user", "content": payload}],
-            }, tls=tls, token=credential.token, seconds=budget, transport=inference_transport))
+            }, tls=tls, token=credential.token, seconds=budget, transport=inference_transport,
+                host=parts.netloc, tls_name=parts.hostname))
             return _openai_text(response, model=self.response_model, max_tokens=self.max_tokens)
         except ContractError:
             raise

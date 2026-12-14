@@ -74,10 +74,18 @@ def _binding(raw):
     elif provider == "azure-openai":
         _exact(route, "arm model_descriptor_sha256 response_model arm_token_file inference_token_file ca_file ca_sha256 max_tokens")
         arm = route["arm"]
-        _exact(arm, "resource_id subscription resource_group account name region")
+        if type(arm) is not dict:
+            raise ContractError("Expected an Azure resource registration")
+        private_fields = {"private_endpoint_id", "private_endpoint_address"} & arm.keys()
+        if private_fields:
+            _exact(arm, "resource_id subscription resource_group account name region private_endpoint_id private_endpoint_address")
+        else:
+            _exact(arm, "resource_id subscription resource_group account name region")
         arm_scope = ResourceScope(scope.tenant_id, scope.application_id, scope.environment_id, arm["resource_id"])
         inventory = AzureArmBinding(arm_scope, arm["subscription"], arm["resource_group"], AzureResourceKind.FOUNDRY_DEPLOYMENT,
-                                    arm["name"], arm["region"], _instant(facts["valid_until"]), account=arm["account"])
+                                    arm["name"], arm["region"], _instant(facts["valid_until"]), account=arm["account"],
+                                    private_endpoint_id=arm.get("private_endpoint_id"),
+                                    private_endpoint_address=arm.get("private_endpoint_address"))
         transport = AzureOpenAITextRoute(binding=inventory, **{key: value for key, value in route.items() if key != "arm"})
     else:
         raise ContractError("Unsupported AI provider adapter")
@@ -151,6 +159,8 @@ class HostedTextAI:
     def complete(self, principal, scope, body):
         _exact(body, "request_id deployment_revision policy_digest text")
         binding, limits = self._binding(principal, scope)
+        if isinstance(binding.transport, AzureOpenAITextRoute) and binding.transport.binding.private_endpoint_id is None:
+            raise ContractError("A measured Azure Private Link endpoint is required before inference")
         daily_limit, daily_token_limit, unresolved_limit = limits
         for key in ("deployment_revision", "policy_digest"):
             digest(body[key])
