@@ -128,6 +128,12 @@ SKU의 선언은 전역, 공급자가 지정한 데이터 영역, Azure 지리 �
 
 실제 TLS PostgreSQL과 서비스 API를 사용해 API 모의 응답에서 전역 SKU, 공개 네트워크 전환, 배포 호스트·모델 변경, 자동 업그레이드, 관리 토큰의 추론 재사용을 차단했다. 정상 경로의 요청과 결과 모델 불일치를 각각 확인했다. Google·Azure와 기존 텍스트 정책 시험 39개가 통과했고 실제 로컬 모델 시험 2개는 별도로 실행했다. 원문은 `local-dev-records/sova-azure-openai-protocol-20261207-a`에 있다. 실제 Azure 계정·추론에 연결하지 않았으며, 고객 사용 전 Private Link 경로와 Entra 최소 권한, Azure 지리·보관 정책을 인수한다.
 
+#### 등록된 Private Link 주소로 추론 전송
+
+12월 15일부터 Azure 추론 경로의 `transport.arm`에 정확한 `private_endpoint_id`와 `private_endpoint_address`를 함께 등록한다. ARM 읽기 권한은 등록 계정, 모델 배포, 지정 Private Endpoint에 한정할 수 있다. Sova는 정상 상태의 Endpoint가 해당 Foundry 계정의 `account` 연결로 승인됐는지, OpenAI 호스트에 등록한 사설 주소를 반환하는지 확인한다. 관리 API 읽기 뒤 권한을 다시 확인하고, 추론 TLS는 같은 사설 주소로만 연다. 서버 인증서와 HTTP 호스트는 동일한 `openai.azure.com` 이름으로 검사한다. 기존 등록은 조회할 수 있으며 추론에 앞서 두 필드를 등록해야 한다. [Foundry의 사설 네트워크](https://learn.microsoft.com/en-us/azure/ai-services/cognitive-services-virtual-networks) · [Azure Private Endpoint 조회 계약](https://learn.microsoft.com/en-us/rest/api/virtualnetwork/private-endpoints/get?view=rest-virtualnetwork-2026-03-01)
+
+고정한 `10504fe`에서 승인된 자동·수동 연결을 각각 검증했다. 승인 대기, 다른 계정, 사설 주소 변경·중복, 공개 주소 및 불완전 등록에서는 프롬프트가 전송되지 않았다. 실제 TLS PostgreSQL을 포함한 핵심 시험 156개가 통과했다. 외부 서버와 모델이 필요한 5개는 이번 시험에서 선택하지 않았다. ARM·추론은 합성 API 응답을 사용했다. 실행 원문 `local-dev-records/sova-dec15-production-BxRjzDff/azure-private-core.iwDdzQ/results/run.json`의 SHA-256은 `6a4753815d5ad7887ee543d752457e884b910bce1a9b0f158894b6852aafd3f0`이다.
+
 ### 실제 로컬 모델 응답의 검증 원장
 
 2026-12-07에 고정한 Qwen2.5 7B 모델을 외부 통신이 차단된 Mac 프로세스에서 다시 실행했다. 검증된 TLS PostgreSQL에 합성 질의 54건의 실행 예약과 응답 검증을 각각 54건 남겼다. 검증 기록에는 요청 ID와 검증 시각만 보존했다. 54건 중 47건이 정답이었고 한국어·영어·일본어별 최소 정답 기준도 충족했다. 55번째 요청은 한도에서 거부됐고, DB는 클라이언트 인증서가 없는 연결을 거부했다.
