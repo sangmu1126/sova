@@ -828,3 +828,5 @@ def test_model_deadline_covers_response_body_and_keeps_one_reservation(
         assert time.monotonic() - started < 4
         assert api.post(url, headers=headers, json=body).status_code == 409
         assert len(calls) == 1
+    receipt = PostgresAIDispatch(connect).read_receipt(scope, body["request_id"])
+    assert receipt["state"] == "reserved" and receipt["validated_at"] is None
