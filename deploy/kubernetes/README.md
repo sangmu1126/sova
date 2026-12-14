@@ -144,6 +144,10 @@ PostgreSQL의 `logical_replication`을 배포할 때 `source_conninfo_file`에�
 
 `e356c24`의 후속 시험은 다른 DB의 동명 슬롯과 등록과 다른 발행·슬롯을 가리킨 구독을 그대로 보존했다. 실행 보고서 SHA-256은 `ea4f1573bcf8d063f8892fddb3684e24d8d45e4262a58ec1967a49546102574e`다. `ccbe43d`에서는 구독이 사라지고 미반영 주문이 남은 상태에서 WAL 슬롯과 발행을 보존하고 목적지 쓰기를 계속 차단했다. 수정 전에는 같은 회귀에서 발행과 슬롯이 삭제됐다. 수정 후 네이티브 핵심 시험은 172개 통과, 5개 별도 조건으로 생략했다. 실행 보고서 SHA-256은 `4b66660274263ad50556f6ff2b7c0968119c2ff2d659865369107269cd73f4ba`다.
 
+쓰기 중지 전에 등록되지 않은 일반 계정의 쓰기 가능 여부를 조사한다. 등록 테이블의 열별 권한, 시퀀스 권한, 기존 세션과 `SET ROLE`로 쓸 수 있는 권한을 포함한다. 쓰기 가능 계정을 발견하면 해당 권한을 변경하지 않고 작업을 멈춘다. 원본 쓰기 차단 및 목적지 활성화 상태를 읽을 때도 확인하며, 목적지에서 예상 밖 계정이 쓸 수 있으면 경로를 전환하지 않는다. 데이터베이스 관리자와 플랫폼 슈퍼유저는 별도 운영 통제 대상이다. 함수 실행이나 외부 자동화 경로는 별도로 인수한다. [PostgreSQL 역할 멤버십](https://www.postgresql.org/docs/17/role-membership.html) · [권한 조회 함수](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+
+실제 TLS PostgreSQL에서 미등록 계정이 역할을 전환해 주문 금액을 바꿀 수 있으면 원본 쓰기를 멈추기 전에 보류했다. 별도의 목적지 미등록 계정이 쓸 수 있으면 원본 경로를 유지했다. 같은 네이티브 회귀에서 210개 통과, 조건부 시험 5개 생략을 확인했다. 실행 보고서 SHA-256은 `2c67474af8ee3db60c8f3a8099d0ed4e5919720f0b8a6576fe7bcf48b534e84d`다.
+
 `058cea9`에서 분리한 PostgreSQL 17 세 대로 이 설정을 검증했다. 실제 publisher의 구독 연결에서 TLS를 확인했고 다른 호스트명은 거부됐다. 복제 역할에는 업무 테이블의 쓰기 권한이 없었으며 구독 카탈로그에 평문 비밀번호가 없었다. 최초 복사 뒤의 주문을 목적지에서 대조하고 publication·slot·subscription이 모두 해제됐는지 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/subscription-real-tls.GhKZLf`이며 실행 보고서 SHA-256은 `55fb82f3b83ef784ad590d8870b2f07696949e7048a11d619b44f21d23763cd6`다.
 
 경로 저장소(`route`)는 `kubernetes_service` 또는 `gateway_httproute`다(`sova.service.route_stores`). Gateway 경로의 표본 요청은 앱이 응답 헤더로 내는 쪽 표식을 HTTPS로 읽는다.
