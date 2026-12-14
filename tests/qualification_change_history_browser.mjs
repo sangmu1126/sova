@@ -65,6 +65,15 @@ try {
     const row = costs.getByRole("row").filter({ hasText: provider + "-billing-fixture" });
     for (const heading of headings) await row.getByText(heading, { exact: true }).waitFor();
   }
+  await mark("onprem-meter");
+  const onprem = operational.onprem_tco;
+  if (onprem?.state !== "fresh" || onprem.kind !== "estimated" || onprem.environment_id !== "onprem" ||
+      onprem.electricity !== "4.020000" || onprem.total !== "22.270000" || onprem.comparison_authorized !== false ||
+      onprem.energy_evidence?.scope !== "shared_host" || onprem.energy_evidence.allocated_kwh !== "20.100")
+    throw new Error("The metered on-prem estimate did not preserve its energy scope");
+  const meter = page.getByRole("region", { name: "온프레미스 비용 추정" });
+  await meter.getByText(/4\.020000.*20\.100 kWh.*공유 호스트 계량 배분/).waitFor();
+  await meter.screenshot({ path: join(c.directory, "onprem-meter.png") });
   await mark("public-rate-capture");
   const prices = operational.cross_cloud?.public_compute;
   if (prices?.state !== "historical" || prices?.complete_tco !== false)
@@ -117,6 +126,7 @@ try {
   console.log(JSON.stringify({ pkce, token_exchanges: tokenExchanges, history_http_status: response.status(),
     readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true, bounded_client_completion_visible: true,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
+    onprem_metered_estimate_visible: true,
     incomplete_run_visible: true,
     private_app_absent: true, persistent_tokens_absent: true, logout_cleared: true, page_errors: errors }));
 } catch {

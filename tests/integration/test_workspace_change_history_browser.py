@@ -142,10 +142,25 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         "version": 2, "kind": "public_vm_hourly_rates", "currency": "USD",
         "observed_at": older.isoformat(), "rates": prices,
     }))
+    cost_source = {"source_ref": "fixture-private-meter-quote", "source_sha256": "f" * 64}
+    onprem = private_file(tmp_path / "onprem-metered.json", json.dumps({
+        "version": 2, "tenant_id": h.tenant, "application_id": h.app, "environment_id": "onprem",
+        "currency": "USD", "period_hours": "720", "workload_sha256": "a" * 64, "slo_sha256": "b" * 64,
+        "observed_at": at.isoformat(), "valid_until": until.isoformat(), "allocation_ref": "fixture-allocation",
+        "compute": {"hardware_purchase": "1200", "rated_lifetime_hours": "36000", "allocation_share": "0.5",
+                    "electricity_rate": "0.2", **cost_source},
+        "meter": {"id": "fixture-private-meter-id", "scope": "shared_host", "start_kwh": "100", "end_kwh": "150.25",
+                  "application_share": "0.4", "start_at": (at - timedelta(hours=720)).isoformat(),
+                  "end_at": at.isoformat(), **cost_source},
+        "recurring": {key: {"amount": "1.25", **cost_source}
+                      for key in ("storage", "network", "backup", "operations", "shared")},
+    }))
     registration = private_file(tmp_path / "observations.json", json.dumps({"version": 1, "applications": [{
         "tenant_id": h.tenant, "application_id": h.app, "health": None, "cost": None,
         "cross_cloud": {"run_id": run["run_id"], "monitoring_file": None, "pricing_file": str(pricing)},
         "focus_billing": scoped_billing_projections(tmp_path, (h.tenant, h.app), at, until),
+        "onprem_tco": {"file": str(onprem), "environment_id": "onprem",
+                       "record_sha256": hashlib.sha256(onprem.read_bytes()).hexdigest()},
         "migration_program": {"program_sha256": program.fingerprint, "contract_sha256": contract.digest, "run": run,
                               "issuers": {method: signer.issuer_id for method in trust.allowed_verifiers}},
     }]}))
@@ -185,9 +200,11 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["incomplete_run_visible"]
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
             assert report["provider_rate_capture_visible"] is True
+            assert report["onprem_metered_estimate_visible"] is True
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
+                          fixture_onprem_meter=True,
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())
             (visible / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     finally:
