@@ -39,6 +39,7 @@ TLS ``ssl_ca`` with ``ssl_verify_identity``). Writer identities are roles in
 PostgreSQL and ``user@host`` accounts in MySQL.
 """
 
+from ipaddress import ip_address
 import json
 from pathlib import Path
 
@@ -68,6 +69,9 @@ _UNIT_KEYS = {"tenant_id", "application_id", "adapter_id", "engine", "mode"}
 _UNIT_MODES = {"mongodb": {"offline_copy", "change_stream"}}  # others: offline_copy
 _MYSQL_SETTINGS = {"host", "port", "user", "password", "ssl_ca", "ssl_verify_identity",
                    "connect_timeout"}
+_POSTGRES_SUBSCRIPTION = {"host", "hostaddr", "port", "dbname", "user", "sslmode",
+                          "sslrootcert", "sslcert", "sslkey", "passfile", "gssencmode",
+                          "ssl_min_protocol_version", "connect_timeout", "application_name", "channel_binding"}
 
 
 def _read(path, limit=1 << 20):
@@ -132,6 +136,8 @@ def application_resolver(app, *, route_for=kubernetes_route):
     zones = app.get("zone_of") or {}
     if type(zones) is not dict or not all(type(v) is str for v in zones.values()):
         raise ContractError("zone_of maps databases to zone labels")
+    source_conninfo = (_postgres_replication_source(app, writers)
+                       if app["mode"] == "logical_replication" else None)
     route = route_for(app["route"])
     if engine == "mysql":
         admin, close, connect_as = _mysql_connections(databases, passwords)
@@ -145,8 +151,7 @@ def application_resolver(app, *, route_for=kubernetes_route):
         "tables": tables, "schema_sql": _read(app["schema_sql_file"]),
         "probe_insert": app["probe_insert"], "route": route,
         "zone_of": (lambda database: zones.get(database)) if zones else None,
-        "source_conninfo": (_read(app["source_conninfo_file"])
-                            if app.get("source_conninfo_file") else None),
+        "source_conninfo": source_conninfo,
         "replication": _replication(app.get("replication"))}
 
     def resolve(tenant_id, application_id):
@@ -155,6 +160,46 @@ def application_resolver(app, *, route_for=kubernetes_route):
         return resolved
 
     return resolve, close
+
+
+def _postgres_replication_source(app, writers):
+    """Validate the source conninfo kept in the destination's subscription."""
+    from psycopg import Error
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    try:
+        path = Path(app["source_conninfo_file"])
+        if not path.is_absolute():
+            raise ValueError
+        values = conninfo_to_dict(_read(path, limit=8192))
+        port = int(values.get("port", "5432"))
+        timeout = int(values.get("connect_timeout", "5"))
+        if "hostaddr" in values:
+            ip_address(values["hostaddr"])
+    except (Error, KeyError, OSError, TypeError, ValueError):
+        raise ContractError("An exact PostgreSQL subscription source is required") from None
+    host = values.get("host", "")
+    user = values.get("user")
+    if (set(values) - _POSTGRES_SUBSCRIPTION or not host or host.startswith("/")
+            or any(char in ",/" or char.isspace() for char in host)
+            or values.get("dbname") != app["source_db"]
+            or not user or user in {"postgres", "root", *writers}
+            or not 1 <= port <= 65535 or not 2 <= timeout <= 30):
+        raise ContractError("PostgreSQL subscription requires one registered source and a separate replication role")
+    if (values.get("sslmode") != "verify-full"
+            or values.get("gssencmode", "disable") != "disable"
+            or values.get("ssl_min_protocol_version", "TLSv1.2") not in {"TLSv1.2", "TLSv1.3"}
+            or not Path(values.get("sslrootcert", "")).is_absolute()):
+        raise ContractError("PostgreSQL subscription requires verified TLS and a registered CA on the destination")
+
+    certificate = {"sslcert", "sslkey"} & values.keys()
+    if (certificate and len(certificate) != 2
+            or not certificate and "passfile" not in values
+            or any(not Path(values[field]).is_absolute() for field in certificate | ({"passfile"} & values.keys()))):
+        raise ContractError("PostgreSQL subscription credentials must use files mounted on the destination")
+    values.update(port=str(port), connect_timeout=str(timeout), gssencmode="disable")
+    values.setdefault("ssl_min_protocol_version", "TLSv1.2")
+    return make_conninfo(**values)
 
 
 def _replication(spec):

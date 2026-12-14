@@ -184,6 +184,63 @@ def test_one_application_cannot_be_configured_twice_or_one_adapter_in_two_modes(
             route_for=lambda spec: FakeRoute())
 
 
+_SUBSCRIPTION = {
+    "host": "orders-origin.internal", "dbname": "src", "user": "dedicated_replica",
+    "sslmode": "verify-full", "sslrootcert": "/run/source-trust/ca.pem",
+    "passfile": "/run/source-trust/pgpass",
+}
+
+
+def test_catalog_configures_one_verified_postgres_subscription(tmp_path):
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    for auth in (
+        _SUBSCRIPTION,
+        {**{key: value for key, value in _SUBSCRIPTION.items() if key != "passfile"},
+         "sslcert": "/run/source-trust/client.pem", "sslkey": "/run/source-trust/client.key"},
+    ):
+        path = write(tmp_path, "subscription.dsn", make_conninfo(**auth))
+        app = application(tmp_path, mode="logical_replication", source_conninfo_file=path)
+        catalog, close = catalog_from({"version": 1, "applications": [app]}, route_for=lambda spec: FakeRoute())
+        try:
+            execution = catalog.build("tenant-a", "orders", app["adapter_id"], None)
+            assert conninfo_to_dict(execution.adapter.source_conninfo) == {
+                **auth, "gssencmode": "disable", "ssl_min_protocol_version": "TLSv1.2",
+                "connect_timeout": "5", "port": "5432",
+            }
+        finally:
+            close()
+
+
+@pytest.mark.parametrize("change", [
+    {"password": "must-not-enter-the-subscription-catalog"},
+    {"service": "other-service"},
+    {"host": "origin.internal,another.internal"},
+    {"host": "/var/run/postgresql"},
+    {"hostaddr": "10.0.0.1,10.0.0.2"},
+    {"dbname": "tgt"},
+    {"user": "orders_app"},
+    {"user": "postgres"},
+    {"sslmode": "require"},
+    {"ssl_min_protocol_version": "TLSv1.1"},
+    {"gssencmode": "prefer"},
+    {"sslrootcert": "system"},
+    {"passfile": "relative.pgpass"},
+    {"sslcert": "/run/client.pem"},
+    {"connect_timeout": "0"},
+])
+def test_catalog_refuses_unsafe_subscription_metadata_before_route_creation(tmp_path, change):
+    from psycopg.conninfo import make_conninfo
+
+    path = write(tmp_path, "subscription.dsn", make_conninfo(**(_SUBSCRIPTION | change)))
+    app = application(tmp_path, mode="logical_replication", source_conninfo_file=path)
+    route = Mock()
+    with pytest.raises(ContractError) as rejected:
+        catalog_from({"version": 1, "applications": [app]}, route_for=route)
+    route.assert_not_called()
+    assert "must-not-enter-the-subscription-catalog" not in str(rejected.value)
+
+
 def mysql_application(tmp_path, **changes):
     settings = write(tmp_path, "mysql.json", json.dumps({"host": "orders-db", "port": 3306,
                                                           "user": "sova-admin"}))
