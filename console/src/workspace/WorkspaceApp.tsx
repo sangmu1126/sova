@@ -21,8 +21,12 @@ import { PlanProtection } from "./PlanProtection";
 import { PlanIndependence } from "./PlanIndependence";
 import { PlanTopology } from "./PlanTopology";
 import { NativePlanView } from "../features/native/NativePlanPanel";
-import { nativeStatus } from "../features/native/status";
-import type { NativeStatus } from "../features/native/status";
+import {
+  latestNativeResponse,
+  nativeResponse,
+  nativeResponseIsFresh,
+} from "../features/native/status";
+import type { NativeResponse } from "../features/native/status";
 import { programReference } from "./programReference";
 
 type Item = { subject_id: string; revision: number; digest: string };
@@ -101,7 +105,10 @@ export function WorkspaceApp() {
   });
   const [planId, setPlanId] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [observation, setObservation] = useState<NativeStatus | null>(null);
+  const [observationResponse, setObservation] = useState<NativeResponse | null>(
+    null,
+  );
+  const observation = observationResponse?.data ?? null;
   const [observedTick, setObservedTick] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState("service_contract");
@@ -169,6 +176,7 @@ export function WorkspaceApp() {
     )
       return;
     setDetail(next);
+    const started = performance.now();
     const state = await api<unknown>(
       `/applications/${segment(application)}/units/${segment(next.unit_digest)}`,
     );
@@ -186,7 +194,8 @@ export function WorkspaceApp() {
       setObservation(null);
       return;
     }
-    const value = nativeStatus(state);
+    const response = nativeResponse(state, started, performance.now());
+    const value = response.data;
     if (
       value.scope.application_id !== application ||
       value.scope.plan_digest !== next.plan_digest ||
@@ -194,7 +203,7 @@ export function WorkspaceApp() {
       value.scope.tenant_id !== currentConfig()?.tenant_id
     )
       throw new Error("다른 계획의 관측은 표시하지 않습니다.");
-    setObservation(value);
+    setObservation((previous) => latestNativeResponse(previous, response));
   }, [application, planId]);
   useEffect(() => {
     let mounted = true;
@@ -365,7 +374,9 @@ export function WorkspaceApp() {
     </label>
   );
   const fresh =
-    observation && observedTick < Date.parse(observation.expires_at);
+    observation &&
+    observationResponse &&
+    nativeResponseIsFresh(observationResponse, performance.now());
 
   return (
     <div className="app-shell workspace-product">

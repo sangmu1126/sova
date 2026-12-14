@@ -263,7 +263,10 @@ try {
       });
       await mapPage.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
         .filter({ hasText: c.linuxMap.node }).waitFor({ timeout: 15000 });
-      if (originalClock) browserClockSkewVerified = true;
+      if (originalClock) {
+        await mapPage.getByText(expectedState, { exact: false }).first().waitFor({ timeout: 15000 });
+        browserClockSkewVerified = true;
+      }
     } finally {
       if (originalClock) {
         await originalClock.evaluate(now => { Date.now = now; });

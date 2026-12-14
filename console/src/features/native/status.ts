@@ -69,6 +69,10 @@ export type NativeStatus = {
     authorizes_execution: false;
   };
 };
+export type NativeResponse = {
+  data: NativeStatus;
+  requestStarted: number;
+};
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const id = (v: unknown): v is string =>
@@ -83,6 +87,53 @@ const stamp = (v: unknown): number =>
   typeof v === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(v)
     ? Date.parse(v)
     : NaN;
+
+export function nativeResponse(
+  value: unknown,
+  requestStarted: number,
+  received: number,
+): NativeResponse {
+  const observed = object(value) ? stamp(value.observed_at) : NaN;
+  if (
+    !Number.isFinite(requestStarted) ||
+    !Number.isFinite(received) ||
+    received < requestStarted
+  )
+    throw new Error("현재 계획의 원장 관측을 확인할 수 없습니다.");
+  // The authenticated status API timestamps each response. Counting time
+  // before that observation as well conservatively consumes its lifetime.
+  return {
+    data: nativeStatus(value, observed + received - requestStarted),
+    requestStarted,
+  };
+}
+
+export function latestNativeResponse(
+  previous: NativeResponse | null,
+  current: NativeResponse,
+): NativeResponse {
+  if (!previous) return current;
+  const scope = previous.data.scope;
+  if (
+    scope.tenant_id !== current.data.scope.tenant_id ||
+    scope.application_id !== current.data.scope.application_id ||
+    scope.plan_digest !== current.data.scope.plan_digest ||
+    scope.unit_digest !== current.data.scope.unit_digest
+  )
+    return current;
+  return stamp(current.data.observed_at) > stamp(previous.data.observed_at)
+    ? current
+    : previous;
+}
+
+export function nativeResponseIsFresh(response: NativeResponse, now: number) {
+  return (
+    Number.isFinite(now) &&
+    now >= response.requestStarted &&
+    stamp(response.data.observed_at) + now - response.requestStarted <
+      stamp(response.data.expires_at)
+  );
+}
 
 export function nativeStatus(value: unknown, now = Date.now()): NativeStatus {
   const fail = () => {

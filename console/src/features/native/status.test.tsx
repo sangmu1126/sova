@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NativePlanView } from "./NativePlanPanel";
-import { nativeStatus, nextSteps } from "./status";
+import {
+  latestNativeResponse,
+  nativeResponse,
+  nativeResponseIsFresh,
+  nativeStatus,
+  nextSteps,
+} from "./status";
 
 const now = Date.parse("2026-11-19T10:00:00Z");
 function observation() {
@@ -130,6 +136,39 @@ describe("native recovery observation", () => {
     const value = observation();
     value.expires_at = "2026-11-19T10:00:06Z";
     expect(() => nativeStatus(value, now)).toThrow();
+  });
+  it.each([-60_000, 60_000])(
+    "uses request age for the authenticated observation with %s ms client clock skew",
+    (offset) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + offset);
+      try {
+        const response = nativeResponse(observation(), 100, 150);
+        expect(response.data.state).toBe("SOURCE_FENCED");
+        expect(nativeResponseIsFresh(response, 5099)).toBe(true);
+        expect(nativeResponseIsFresh(response, 5100)).toBe(false);
+        expect(() => nativeResponse(observation(), 100, 5100)).toThrow();
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+  it("does not renew an identical or older observation with a new request", () => {
+    const first = nativeResponse(observation(), 100, 150);
+    const repeated = nativeResponse(observation(), 2500, 2600);
+    const earlier = observation();
+    earlier.observed_at = new Date(now - 100).toISOString();
+    earlier.expires_at = new Date(now + 4900).toISOString();
+    const newer = observation();
+    newer.observed_at = new Date(now + 100).toISOString();
+    newer.expires_at = new Date(now + 5100).toISOString();
+    expect(latestNativeResponse(first, repeated)).toBe(first);
+    expect(
+      latestNativeResponse(first, nativeResponse(earlier, 3000, 3050)),
+    ).toBe(first);
+    expect(
+      latestNativeResponse(first, nativeResponse(newer, 3000, 3050)).data
+        .observed_at,
+    ).toBe(newer.observed_at);
   });
   it("never accepts UNKNOWN as a clear observation", () => {
     const value = observation();
