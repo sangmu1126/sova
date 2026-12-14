@@ -1043,6 +1043,16 @@ def main(argv=None):
         report["supervisor_failure_type"] = type(error).__name__
         raise
     finally:
+        if cloud_output and cloud_receipt is None and (cloud_output / "result.json").is_file():
+            from sova.adapters.kubernetes.https import private_text
+
+            try:
+                early_receipt = json.loads(private_text(cloud_output / "result.json", limit=65536))
+                if early_receipt.get("scope") == f"{cloud_provider}-native-linux-vm":
+                    report["cloud_provisioning_attempted"] = early_receipt.get("provisioning_started") is True
+                    report[f"{cloud_provider}_cleanup_verified"] = early_receipt.get(f"{cloud_provider}_cleanup_verified") is True
+            except (OSError, ValueError, AttributeError):
+                report[f"{cloud_provider}_cleanup_verified"] = False
         if identity_owner:
             try:
                 report["orphaned_identity_removed"] = remove_owned_workspace_identity(identity_owner)

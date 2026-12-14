@@ -37,7 +37,7 @@ def gcp_order_source(directory, *, run, tenant, token):
     directory = Path(directory).absolute()
     directory.mkdir(mode=0o700, exist_ok=False)
     path = directory / "result.json"
-    peer = Source(directory, uuid4().hex[:12], direct=True)
+    peer = Source(directory, uuid4().hex[:12], direct=True, personal_read_quota=True)
     record = {"scope": SCOPE, "run_id": peer.run_id, "gcp_project": PROJECT, "gcp_zone": ZONE,
               "provisioning_started": False, "gcp_cleanup_verified": False,
               "started_at": datetime.now(UTC).isoformat()}
