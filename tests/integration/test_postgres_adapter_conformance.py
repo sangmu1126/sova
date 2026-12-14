@@ -167,6 +167,37 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
         assert actual == expected
         assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
 
+    def test_copy_preserves_identity_and_recalculates_stored_generated_values(self, world):
+        adapter = world.adapter()
+        for database in (world.names["src"], world.names["tgt"]):
+            with world.b["connect"](database) as conn:
+                conn.execute("ALTER TABLE orders ALTER id ADD GENERATED ALWAYS AS IDENTITY (START WITH 2000)")
+                conn.execute("ALTER TABLE orders ADD COLUMN adjusted_amount numeric "
+                             "GENERATED ALWAYS AS (amount * 2) STORED")
+        for action in SEQUENCES["offline-copy"][:4]:
+            apply(adapter, action)
+        assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT id, adjusted_amount FROM public.orders WHERE id=1").fetchone() == (1, 20)
+            assert conn.execute("INSERT INTO public.orders (customer, idempotency_key, amount) "
+                                "VALUES ('new', 'new', 5) RETURNING id, adjusted_amount").fetchone() == (2000, 10)
+
+    def test_copy_rejects_a_late_generated_column_change_without_replacing_rows(self, world):
+        for database in (world.names["src"], world.names["tgt"]):
+            with world.b["connect"](database) as conn:
+                conn.execute("ALTER TABLE orders ADD COLUMN adjusted_amount numeric "
+                             "GENERATED ALWAYS AS (amount * 2) STORED")
+        adapter = world.adapter()
+        apply(adapter, "stage_target")
+        assert readback(adapter, "stage_target") == EffectStatus.APPLIED
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute("INSERT INTO public.orders VALUES (90, 'retained', 'retained', 7)")
+            conn.execute("ALTER TABLE orders ALTER adjusted_amount DROP EXPRESSION")
+        with pytest.raises(ContractError, match="PostgreSQL copy column definitions differ"):
+            apply(adapter, "copy_content")
+        with world.b["connect"](world.names["tgt"]) as conn:
+            assert conn.execute("SELECT id, adjusted_amount FROM public.orders").fetchall() == [(90, 14)]
+
     def test_activation_refuses_nologin_even_when_database_grants_exist(self, world):
         for action in SEQUENCES["offline-copy"]:
             if action == "commit_route":
