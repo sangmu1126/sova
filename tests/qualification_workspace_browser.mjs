@@ -232,6 +232,13 @@ try {
   await a.getByText(expectedState, { exact: false }).first().waitFor({ timeout: 15000 });
   await a.getByLabel("계획에 연결된 워크로드 지도", { exact: true })
     .getByText(/업무 권한/).waitFor({ timeout: 15000 });
+  let linuxMapObserved;
+  if (c.linuxMap) {
+    await a.getByRole("button", { name: "새로고침", exact: true }).click();
+    await a.getByTestId("workload-map").locator(`.workload-node.${c.linuxMap.observed ? "healthy" : "unknown"}`)
+      .filter({ hasText: c.linuxMap.node }).waitFor({ timeout: 15000 });
+    linuxMapObserved = c.linuxMap.observed;
+  }
   if (c.outcome === "unknown") {
     await a.getByRole("heading", { name: "거버넌스 원장의 활성 보안 보류 1개", exact: true }).waitFor();
     await a.getByText("실행권 만료 · 미확정 효과 남음", { exact: false }).first().waitFor();
@@ -268,6 +275,7 @@ try {
   if (overflow || errors.length || pkce !== 2 || tokenExchanges !== 2) throw new Error("Browser identity or display boundary failed: " + JSON.stringify({ overflow, errors, pkce, tokenExchanges }));
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
+    linux_map_observed: linuxMapObserved,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,

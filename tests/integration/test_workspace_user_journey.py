@@ -50,7 +50,7 @@ def checkpoint(path, process, timeout=60):
 
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
 def test_browser_registers_compiles_independently_approves_and_observes_real_effects(
-        postgres_database, tmp_path, outcome, intake_roles, request):
+        postgres_database, tmp_path, outcome, intake_roles, telemetry_database, request):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
     cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_AWS_CONFIG")
@@ -83,6 +83,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                             signing_authority=(frozen["signer"], frozen["trust"]))
             h.bind_database_versions(w)
             h.world = w
+            observation = None
+            if linux and outcome in ("complete", "unknown"):
+                from qualification_workspace_observation import LINUX_ORDER_LABEL, LinuxWorkloadObservation
+
+                observation = LinuxWorkloadObservation(h, w, json.loads(linux), telemetry_database)
             h.start_api()
             config = {"origin": h.origin, "idpOrigin": idp["origin"], "users": idp["users"],
                 "application": h.app, "tenant": h.tenant, "plan": request_of(w).document,
@@ -94,6 +99,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                 "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
                 "directory": str(visible), "outcome": outcome}
+            if observation:
+                config["linuxMap"] = {"node": LINUX_ORDER_LABEL, "observed": outcome == "complete"}
             if outcome == "failback":
                 reverse = build_world(h.clock() - timedelta(seconds=1), contract=w["contract"],
                     strategy=FAILBACK_STRATEGY, reverse=True,
@@ -159,9 +166,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         edge.restart(business["names"]["tgt"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("target")
                     if linux:
+                        began = time.time_ns()
                         probe = client.client.get(edge.origin + "/healthz")
                         assert probe.status_code == 200 and probe.headers["x-sova-side"] == "target"
                         assert probe.headers["x-sova-deployment"] == json.loads(linux)["manifest_digest"]
+                        if observation:
+                            observation.record(probe, start_ns=began, end_ns=time.time_ns())
                         report["linux_target_app_verified"] = True
                     durable.confirm_on("target")
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)

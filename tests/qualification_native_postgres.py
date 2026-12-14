@@ -546,6 +546,7 @@ def main(argv=None):
         if linux_app:
             report["linux_target_oci"] = linux_app
             sources.extend((repo / "tests/qualification_workspace_linux_app.py",
+                            repo / "tests/qualification_workspace_observation.py", repo / "tests/qualification_workspace_browser.mjs",
                             repo / "examples/order-canary/Dockerfile", repo / "examples/order-canary/requirements.lock"))
         sources.extend(repo / "tests" / name for name in (
             "qualification_workspace_orders.py", "qualification_workspace_edge.py", "qualification_workspace_linux.py",
@@ -781,6 +782,10 @@ def main(argv=None):
                             report["linux_target_app_verified"] == (args.journey_case != "unknown")
                             and journey.get("linux_target_app_ready") is True
                         )
+                        if args.journey_case in ("complete", "unknown"):
+                            map_readback = journey["browser"].get("linux_map_observed")
+                            browser_verified = browser_verified and map_readback is (args.journey_case == "complete")
+                            report["linux_map_observed"] = map_readback
                     with args.journey_haproxy.open("rb") as executable:
                         browser_verified = browser_verified and (
                             file_digest(executable, "sha256").hexdigest() == args.journey_haproxy_sha256
