@@ -60,6 +60,8 @@ def route_document(transport, now, *, deployment_sha256, evidence_sha256, provid
 
 def test_expiring_bedrock_policy_keeps_one_reservation_without_sending_text(postgres_database, tmp_path, now):
     dsn, role = postgres_database
+    tenant = "bedrock-expiry-tenant"
+    url = URL.replace(TENANT, tenant)
     calls = []
 
     class ProtocolFixture:
@@ -70,7 +72,7 @@ def test_expiring_bedrock_policy_keeps_one_reservation_without_sending_text(post
 
     doc = route_document({"model_arn": "arn:aws:bedrock:ap-northeast-2::foundation-model/amazon.nova-lite-v1:0",
                           "profile_models": [], "max_tokens": 16}, now,
-                         deployment_sha256="b" * 64, evidence_sha256="a" * 64, provider="bedrock")
+                         deployment_sha256="b" * 64, evidence_sha256="a" * 64, provider="bedrock", tenant=tenant)
     policy = doc["routes"][0]["policy"]
     policy["rules"][str(DataPhase.PROCESSING)] = ["ap-northeast-2"]
     policy["valid_until"] = (now + timedelta(seconds=5)).isoformat()
@@ -80,18 +82,18 @@ def test_expiring_bedrock_policy_keeps_one_reservation_without_sending_text(post
     ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
     hosted = HostedTextAI(str(registration), ledger=ledger, clock=lambda: now,
                           client_factory=lambda *_: nullcontext(ProtocolFixture()))
-    principals = {"invoke": Principal("caller", TENANT, frozenset({Role.AI_INVOKER})),
-                  "audit": Principal("auditor", TENANT, frozenset({Role.AUDITOR}))}
+    principals = {"invoke": Principal("caller", tenant, frozenset({Role.AI_INVOKER})),
+                  "audit": Principal("auditor", tenant, frozenset({Role.AUDITOR}))}
     headers = {"authorization": "invoke"}
     with TestClient(create_app(None, principals.__getitem__, ai_text=hosted)) as api:
-        described = api.get(URL, headers=headers).json()
+        described = api.get(url, headers=headers).json()
         intent = {"request_id": "bedrock-expiring-policy", "text": "synthetic",
                   **{key: described[key] for key in ("policy_digest", "deployment_revision")}}
-        denied = api.post(URL, json=intent, headers=headers)
+        denied = api.post(url, json=intent, headers=headers)
         assert denied.status_code == 422 and "transport window" in denied.text
         assert calls == []
-        assert api.post(URL, json=intent, headers=headers).status_code == 409
-        receipt = api.get(URL + "/receipt", params={"request_id": intent["request_id"]},
+        assert api.post(url, json=intent, headers=headers).status_code == 409
+        receipt = api.get(url + "/receipt", params={"request_id": intent["request_id"]},
                           headers={"authorization": "audit"})
         assert receipt.status_code == 200
         assert receipt.json()["state"] == "reserved" and receipt.json()["validated_at"] is None
