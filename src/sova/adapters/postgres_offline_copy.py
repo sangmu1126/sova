@@ -183,22 +183,34 @@ class PostgresOfflineCopyAdapter:
     def _structure(self, which):
         names = [t for t, _ in self.tables]
         with self.connect(self._db(which)) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            conn.execute("SET LOCAL search_path = pg_catalog")
             columns = [list(r) for r in conn.execute(
-                "SELECT table_name, column_name, data_type, is_nullable "
-                "FROM information_schema.columns WHERE table_schema='public' "
-                "AND table_name = ANY(%s) ORDER BY table_name, ordinal_position", (names,))]
+                """SELECT t.relname::text, t.relkind, t.relpersistence, a.attname::text,
+                          format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                          a.attidentity, a.attgenerated, col_schema.nspname::text, col.collname::text,
+                          pg_get_expr(def.adbin, def.adrelid)
+                   FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+                   JOIN pg_attribute a ON a.attrelid = t.oid
+                   LEFT JOIN pg_attrdef def ON (def.adrelid, def.adnum) = (t.oid, a.attnum)
+                   LEFT JOIN pg_collation col ON col.oid = a.attcollation
+                   LEFT JOIN pg_namespace col_schema ON col_schema.oid = col.collnamespace
+                   WHERE n.nspname='public' AND t.relname=ANY(%s) AND a.attnum>0 AND NOT a.attisdropped
+                   ORDER BY t.relname::text COLLATE "C", a.attnum""", (names,))]
             # Constraints carry business rules (e.g. one order per idempotency key);
             # triggers carry behaviour. Both must match, not only the columns.
-            columns += [["constraint", *r] for r in conn.execute(
-                "SELECT c.conrelid::regclass::text, pg_get_constraintdef(c.oid) "
+            constraints = conn.execute(
+                "SELECT t.relname::text, pg_get_constraintdef(c.oid), c.convalidated "
                 "FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
                 "JOIN pg_namespace n ON n.oid = t.relnamespace "
-                "WHERE n.nspname='public' AND t.relname = ANY(%s) ORDER BY 1, 2", (names,))]
-            columns += [["trigger", *r] for r in conn.execute(
-                "SELECT t.relname, pg_get_triggerdef(g.oid) FROM pg_trigger g "
+                "WHERE n.nspname='public' AND t.relname = ANY(%s)", (names,))
+            columns.extend(["constraint", *row] for row in sorted(constraints))
+            triggers = conn.execute(
+                "SELECT t.relname::text, pg_get_triggerdef(g.oid), g.tgenabled FROM pg_trigger g "
                 "JOIN pg_class t ON t.oid = g.tgrelid JOIN pg_namespace n "
                 "ON n.oid = t.relnamespace WHERE NOT g.tgisinternal AND n.nspname='public' "
-                "AND t.relname = ANY(%s) ORDER BY 1, 2", (names,))]
+                "AND t.relname = ANY(%s)", (names,))
+            columns.extend(["trigger", *row] for row in sorted(triggers))
             extensions = sorted(r[0] for r in conn.execute("SELECT extname FROM pg_extension"))
         return columns, extensions
 
