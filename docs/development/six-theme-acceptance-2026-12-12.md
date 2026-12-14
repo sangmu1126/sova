@@ -110,3 +110,9 @@
 두 시나리오 모두 정책의 정확한 이름·UID·선택 조건을 다시 읽고 출발 워크로드가 계속 준비 상태이며 Pod UID가 바뀌지 않았음을 확인했다. 측정 명령의 전송 미확인 26회는 네트워크 거부 집계에서 제외했다. 같은 대상의 이전 실행은 연속 관측 조건을 충족하지 못해 실패로 보존했다. 이번 시험 범위는 지정 워크로드의 새 TCP 연결이다. 정책을 적용·해제했고 마지막에 전용 kind 컨테이너를 제거했다.
 
 원문은 `local-dev-records/sova-kind-verified-edges-dec12-UNdGlw/containment.json`, SHA-256은 `7996548b9bb6bf6dda13da6509fba7ab2440aa075852cba17d3ffc1e08c41b74`다.
+
+## 12월 15일 플랫폼 자격 회수 재검증
+
+`a565019`에서 전용 kind·Keycloak·Versity·TLS PostgreSQL을 실제로 사용했다. 플랫폼 사용자의 네 자원 접근을 회수한 뒤 고객 역할로 배포 변경, 신규 업무 쓰기, 별도 DB 복원과 로그인 변경을 수행했다. 마지막에 플랫폼 접근 거부를 다시 확인했다. `PLATFORM_EXIT_VERIFIED`는 PASS, `PROVIDER_EXIT_VERIFIED`는 UNKNOWN이다. 데이터의 물리 위치와 공급자 경로의 차단은 추가 인수 범위다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/platform-exit-replay.HoGF76`이다. 업무·실행 보고서 SHA-256은 각각 `c87bfb45d6e385ae919341085d75a69d59c09f849013205554e93c3baf0c7c3c`와 `92caa86407c0d5950db0d11822f13464778b2f8e99cc2b954131b385e201b7da`다. 전용 컨테이너, 볼륨, DB 정리를 확인했다.
