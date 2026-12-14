@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from sova.adapters.kubernetes.https import private_file, private_text
+from sova.adapters.local_output import new_owned_output
 from sova.adapters.sandbox.trivy_image import project_alpine_python_scan, project_debian_python_scan
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest
 from sova.domain.json_documents import json_document
@@ -66,7 +67,7 @@ def _database_pin(spec):
     return checksum.hexdigest()
 
 
-def run(args, now):
+def _project(args, now):
     version = args.scan_version_field
     doc = _fields(json_document(private_text(args.registration)),
                   f"layout architecture manifest_digest {version} sbom report database profile inventory")
@@ -90,15 +91,18 @@ def run(args, now):
         image_digest=digest(manifest[7:]), configuration_digest=registration["configuration_digest"],
         collector_id=registration["collector_id"], coverage=Coverage(registration["coverage"]),
         observed_at=_timestamp(registration["observed_at"]), valid_until=_timestamp(registration["valid_until"]))
-    result = args.scan_project(_path(doc["layout"]), inventory=inventory, profile=registered_scanner,
+    return args.scan_project(_path(doc["layout"]), inventory=inventory, profile=registered_scanner,
         database_content_sha256=database_pin, **{version: doc[version]},
         architecture=doc["architecture"], manifest_digest=manifest, report_digest=doc["report"]["sha256"],
         report=report, database_digest=doc["database"]["metadata"]["sha256"], database_metadata=metadata,
         now=max(now, datetime.now(UTC)))
-    if max(now, datetime.now(UTC)) >= result.valid_until:
-        raise ContractError("The scanner observation expired before publication")
-    raw = (canonical_json(result.document, limit=2 * 1024**2) + "\n").encode()
-    with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as output:
-        output.write(raw)
+
+
+def run(args, now):
+    with new_owned_output(Path(args.output).absolute(), label="Scanner", directory_mode_mask=0o022) as output:
+        result = _project(args, now)
+        output.write((canonical_json(result.document, limit=2 * 1024**2) + "\n").encode())
+        if max(now, datetime.now(UTC)) >= result.valid_until:
+            raise ContractError("The scanner observation expired before publication")
     print(result.fingerprint)
     return 0

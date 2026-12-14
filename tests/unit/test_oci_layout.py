@@ -1,6 +1,7 @@
 import hashlib
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from sova.adapters.sandbox.oci_image import image_identity
 from sova.adapters.sandbox.trivy_image import (
     project_alpine_python_scan, project_debian_python_scan, project_go_scan, verify_scratch_go_scan,
 )
+from sova.interfaces import security_image_scan
 from sova_security.domain.assessment import AssetInventory, Component, Coverage, ScannerProfile, Severity
 
 
@@ -56,6 +58,52 @@ def test_oci_identity_refuses_a_symlink_and_an_ambiguous_index(tmp_path, layout)
     (tmp_path / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [manifest, manifest]}))
     with pytest.raises(ContractError, match="One platform"):
         image_identity(tmp_path, architecture="arm64")
+
+
+@pytest.mark.parametrize("replace_directory", [False, True])
+def test_scanner_publication_stays_in_the_original_directory(tmp_path, monkeypatch, replace_directory):
+    output_dir, moved = tmp_path / "output", tmp_path / "moved"
+    output_dir.mkdir(mode=0o700)
+    now = datetime.now(UTC)
+    registration = tmp_path / "scan-registration.json"
+    item = {"file": str(registration), "sha256": "a" * 64}
+    registration.write_text(json.dumps({
+        "layout": str(tmp_path), "architecture": "arm64", "manifest_digest": "sha256:" + "b" * 64,
+        "debian_version": "13.1", "sbom": item, "report": item, "database": item | {"metadata": item},
+        "profile": {"scanner_id": "scanner", "scanner_version": "0.76.2", "database_digest": "a" * 64,
+                    "include_all_packages": True, "ignore_unfixed": False, "suppressions_enabled": False,
+                    "severities": [value.value for value in Severity]},
+        "inventory": {"scope": {"tenant_id": "team", "application_id": "app", "environment_id": "env",
+                                "resource_id": "web"},
+                      "resource_revision": "revision", "source_digest": "d" * 64, "configuration_digest": "e" * 64,
+                      "collector_id": "observer", "coverage": Coverage.PARTIAL.value,
+                      "observed_at": now.isoformat(), "valid_until": (now + timedelta(minutes=1)).isoformat()},
+    }))
+    registration.chmod(0o600)
+    monkeypatch.setattr(security_image_scan, "_read_pinned", lambda *args, **kwargs: b"{}")
+    monkeypatch.setattr(security_image_scan, "_database_pin", lambda spec: "a" * 64)
+    monkeypatch.setattr(security_image_scan, "cyclone_inventory", lambda *args, **kwargs: object())
+
+    def verified_projection(*args, **kwargs):
+        if replace_directory:
+            output_dir.rename(moved)
+            output_dir.mkdir(mode=0o700)
+        return SimpleNamespace(valid_until=now + timedelta(minutes=1), fingerprint="f" * 64,
+                               document={"scope": "run-owned-scanner-output"})
+
+    args = SimpleNamespace(scan_version_field="debian_version", registration=str(registration),
+                           output=str(output_dir / "scan.json"), scan_project=verified_projection)
+    if replace_directory:
+        with pytest.raises(ContractError, match="Scanner directory changed"):
+            security_image_scan.run(args, now)
+        assert list(output_dir.iterdir()) == list(moved.iterdir()) == []
+    else:
+        assert security_image_scan.run(args, now) == 0
+        artifact = output_dir / "scan.json"
+        assert json.loads(artifact.read_text()) == {"scope": "run-owned-scanner-output"}
+        assert artifact.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(FileExistsError):
+            security_image_scan.run(args, now)
 
 
 def test_harbor_candidate_cannot_use_the_container_config_as_its_image_digest(tmp_path, layout, now):
