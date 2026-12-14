@@ -663,7 +663,10 @@ def main(argv=None):
                 else:
                     expected.update(state="confirmed", served_by="target", matching_rows=1)
                 if args.journey_case == "failback":
-                    expected["visible_after_failback"] = True
+                    expected.update(visible_after_failback=True, failback_order={
+                        "accepted_http_status": 202, "deferred_during_fence": True,
+                        "state": "confirmed", "served_by": "source", "matching_rows": 1,
+                    })
                 browser_verified = (journey["browser"].get("plan_workload_map_visible") is True
                                     and journey["independent_database_servers"] is True and durable == expected)
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()

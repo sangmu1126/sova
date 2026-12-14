@@ -17,12 +17,19 @@ from sova.qualification.order_intake_worker import OrderIntakeDispatcher
 
 
 class FencedOrder:
-    def __init__(self, business, origin, entry, trust, client, headers, dispatcher, service_token):
+    def __init__(self, business, origin, entry, trust, client, headers, dispatcher, service_token,
+                 *, amount="27.05"):
         self.business, self.client, self.headers = business, client, headers
         self.origin, self.entry, self.trust = origin, entry, trust
         self.dispatcher, self.service_token = dispatcher, service_token
-        self.payload = {"customer": headers["x-order-customer"], "amount": "27.05"}
+        self.payload = {"customer": headers["x-order-customer"], "amount": amount}
         self.acceptance = None
+
+    def next_order(self, key, amount):
+        return FencedOrder(
+            self.business, self.origin, self.entry, self.trust, self.client,
+            self.headers | {"idempotency-key": key}, self.dispatcher, self.service_token, amount=amount,
+        )
 
     async def tick(self):
         async with httpx.AsyncClient(verify=self.trust, trust_env=False, timeout=5) as client:
@@ -58,7 +65,9 @@ class FencedOrder:
                 (self.payload["customer"], self.headers["idempotency-key"]),
             ).fetchall()
 
-    def confirm_on_target(self):
+    def confirm_on(self, side):
+        assert side in ("source", "target")
+        current, other = ("src", "tgt") if side == "source" else ("tgt", "src")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             result = asyncio.run(self.tick())
@@ -67,13 +76,13 @@ class FencedOrder:
             assert result is None
             time.sleep(0.1)
         confirmed = self.status()
-        assert confirmed["state"] == "confirmed" and confirmed["served_by"] == "target"
+        assert confirmed["state"] == "confirmed" and confirmed["served_by"] == side
         assert confirmed["receipt"]["amount"] == self.payload["amount"]
-        assert self.rows("src") == []
-        self.assert_database_receipt("tgt", confirmed)
+        assert self.rows(other) == []
+        self.assert_database_receipt(current, confirmed)
         replay = self.submit()
         assert replay.status_code == 200 and replay.json() == confirmed
-        self.assert_database_receipt("tgt", confirmed)
+        self.assert_database_receipt(current, confirmed)
 
     def assert_database_receipt(self, side, status):
         assert self.rows(side) == [(status["receipt"]["order_id"], Decimal(self.payload["amount"]), "confirmed")]

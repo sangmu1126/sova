@@ -136,7 +136,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         worker.process.wait(timeout=5)
                         report["forward_worker"] = worker.stop()
                     assert h.route.get() == business["names"]["tgt"]
-                    durable.confirm_on_target()
+                    durable.confirm_on("target")
                     report["durable_order"].update(state="confirmed", served_by="target", matching_rows=1)
                     assert client.submit(OrderIntent("during", "ui-customer", "during", "20")) == 200
                     assert client.submit(OrderIntent("after", "ui-customer", "after", "30")) == 200
@@ -172,8 +172,13 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     private_file(visible / "reverse-bootstrap.ready", "{}")
                     reverse_admission = checkpoint(visible / "reverse-admitted.json", browser)
                     h.world = reverse
-                    returned_worker = WorkerProcess(h, label="workspace-return-worker", reverse=True)
+                    returned_worker = WorkerProcess(h, label="workspace-return-worker",
+                                                    pause_after="apply_final_changes", reverse=True)
                     started = time.monotonic()
+                    returned_worker.wait(returned_worker.ready.exists)
+                    return_order = durable.next_order("accepted-during-failback", "31.08")
+                    return_order.accept_while_fenced()
+                    returned_worker.release.touch(mode=0o600)
                     # Browser and DB use a dedicated local fixture. This limit
                     # is below the browser's parent gate and is not an SLO.
                     returned_worker.wait(lambda: any(e["event"] == "drive_returned" and
@@ -184,7 +189,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()
-                    report["durable_order"]["visible_after_failback"] = True
+                    return_order.confirm_on("source")
+                    report["durable_order"].update(visible_after_failback=True, failback_order={
+                        "accepted_http_status": 202, "deferred_during_fence": True,
+                        "state": "confirmed", "served_by": "source", "matching_rows": 1,
+                    })
                     report.update(return_plan_id=return_plan.plan_id, return_admission=reverse_admission,
                         returned_worker=returned_worker.stop(), forward_completed=False)
                     expected_requests = 4
