@@ -62,3 +62,5 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 `c4a57b5`에서 복구와 비용 집계가 같은 안전한 파일 발행 방식을 사용하도록 바꾼 뒤 HTTPS 저장소 재기동과 실제 복구를 다시 통과했다. 복구 경로는 실행 사용자 전용 디렉터리를 계속 요구한다. 실행 보고서 SHA-256은 `f2e3a225939897da58d535dd3b3e8462933fb9f74dd81404a27ecbeb8222b6e1`이며, 시험 저장소 컨테이너와 볼륨은 제거했다.
 
 `12faa2d`에서 다른 DB로 향하는 내부 연결 두 종류, 동명 스키마와 외래 키를 조합한 두 경우, 상속을 포함한 서버·스트리밍 지문 두 경로를 실제 TLS PostgreSQL로 검증했다. 이전 구현에서 여섯 검사가 실패했다. 수정 후 여섯 검사와 기존 동시 커밋 및 복원값 변조 검사까지 8개가 통과했다. 실패와 수정 시험 SHA-256은 `00d22afbc35244c1e2789ddce7d95137ebf364e5a04cdff73b6a211f24f4d943`, `b6901071a525242103470aec703895ab45a28618dee345a0c66326c7d7dddc41`이다.
+
+`de68047`에서 이전과 복원의 행 전송이 같은 PostgreSQL 입력 열 검사를 사용하도록 바꿨다. 기존 identity 값은 유지하고 생성 열은 대상 DB가 다시 계산한다. 실제 TLS PostgreSQL에서 기존 identity 1과 생성 값 20을 복원했다. 트리거로 금액을 바꾼 별도 시험에서는 복원 검증을 실패시키고 복원 전용 DB에서 기존 주문도 보존했다. 경쟁 쓰기와 경로 오류를 포함한 시험 9개가 통과했다. 실패와 수정 시험 SHA-256은 `e9186e272dbc797989af35b7df275618dff0ba8145f2b356717da1645dcf3392`, `f1b95eadf59366b6998aef844be89b5bd9cd90d2747e5591adb3a7a58c36356b`다. [Psycopg 트랜잭션](https://www.psycopg.org/psycopg3/docs/basic/transactions.html)
