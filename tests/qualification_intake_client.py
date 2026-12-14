@@ -133,6 +133,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             headers_at = first_upload_events.get("headers_started")
             tcp_at = first_upload_events.get("tcp_started")
             timing = {
+                "offered_slot": number,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
                 "launch_delay_ms": elapsed_ms(offered_at, started),
                 "first_upload_delay_ms": elapsed_ms(offered_at, first_sent_at),

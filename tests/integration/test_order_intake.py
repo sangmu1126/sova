@@ -636,11 +636,18 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             "max_ms": round(points[-1], 2) if points else None,
         }
     transport = Counter()
-    for timing in timings.values():
+    missed_uploads = []
+    for timing in sorted(timings.values(), key=lambda sample: sample["offered_slot"]):
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
         outcome = "unobserved" if delay is None else "late" if delay > interval * 1000 else "in_interval"
         transport[f"{connection}_{outcome}"] += 1
+        if outcome != "in_interval" and len(missed_uploads) < 32:
+            missed_uploads.append({field: timing[field] for field in (
+                "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
+                "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
+                "first_upload_tls_ms", "first_upload_http_send_ms",
+            )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome})
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": round(interval * 1000, 3),
                "separate_client_process": separate_client,
@@ -652,6 +659,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "maximum_first_upload_delay_ms": max_upload_delay,
                "client_stage_latency": stages,
                "first_upload_transport_counts": dict(transport),
+               "missed_first_upload_samples": missed_uploads,
+               "missed_first_upload_samples_truncated": count - on_time_uploads > len(missed_uploads),
                "offered_schedule_met": (len(timings) == on_time_uploads == count
                                         and max_launch_delay <= interval * 1000),
                "intake_db_connections_opened": intake_stats.get("connections_num"),
