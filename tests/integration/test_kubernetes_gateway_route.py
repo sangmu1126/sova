@@ -52,9 +52,12 @@ def test_a_route_its_gateway_has_not_accepted_reads_back_as_no_side(gateway_busi
     b = gateway_business
     b["run"]("patch", "httproute", "web", "--type=json", "-p", json.dumps(
         [{"op": "replace", "path": "/spec/parentRefs", "value": [{"name": "nowhere"}]}]))
-    seen = route_of(b, samples=2).observe()
+    route = route_of(b, samples=2)
+    seen = route.observe()
     assert seen["configured"] == "web_src" and seen["route"] is None
     assert seen["accepted"] == {f"{b['namespace']}/web": False}
+    with pytest.raises(ContractError, match="not overwritten"):
+        route.set("web_tgt")
 
 
 def command(adapter_id, action):
@@ -64,13 +67,15 @@ def command(adapter_id, action):
         datetime.now(UTC) + timedelta(minutes=10), "{}")
 
 
-def test_commit_route_of_a_data_adapter_switches_traffic_at_the_gateway(gateway_business):
+def test_commit_route_of_a_data_adapter_switches_traffic_at_the_gateway(gateway_business, monkeypatch):
     """A data adapter's route step with the HTTPRoute as its route store."""
     b = gateway_business
     adapter = PostgresOfflineCopyAdapter(
         "postgres-offline-copy", connect=lambda database: None, source_db="web_src",
         target_db="web_tgt", app_role="web_app", tables=(("orders", "id"),),
         schema_sql="", route=route_of(b))
+    # The Gateway integration runs without provisioning PostgreSQL.
+    monkeypatch.setattr(adapter, "_check_activate_target", lambda: (True, {}))
     cmd = command(adapter.adapter_id, "commit_route")
     adapter.validate(cmd)
     adapter.apply(cmd)

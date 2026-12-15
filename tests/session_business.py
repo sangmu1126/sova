@@ -10,6 +10,8 @@ session (which Pod served it, whether it ended normally) and a summary.
 
 import json
 import os
+import re
+import subprocess
 import time
 
 import pytest
@@ -72,6 +74,7 @@ class Handler(socketserver.BaseRequestHandler):
         if lines[0].split()[1] == "/healthz":  # the side marker a route probe reads
             body = json.dumps({"side": SIDE}).encode()
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                 b"X-Sova-Side: " + SIDE.encode() + b"\r\n"
                                  b"Content-Length: " + str(len(body)).encode() +
                                  b"\r\nConnection: close\r\n\r\n" + body)
             return
@@ -320,10 +323,11 @@ def gateway_objects():
 
 
 @pytest.fixture
-def gateway_session_business():
+def gateway_session_business(tmp_path):
     """The same game server behind a Gateway API entry point (Envoy Gateway)."""
-    from kind_support import delete_namespace, kind_namespace, kubectl
+    from kind_support import _config, delete_namespace, kind_namespace, kubectl
 
+    from sova.adapters.kubernetes.gateway_route import http_side_observer
     from sova.adapters.kubernetes.volume_controls import KubernetesVolumeControls
 
     context = os.environ.get("SOVA_TEST_KUBE_CONTEXT")
@@ -339,6 +343,7 @@ def gateway_session_business():
     def run(*args, stdin=None):
         return kubectl(context, "-n", namespace, *args, stdin=stdin)
 
+    forward = None
     try:
         run("rollout", "status", "deployment/game-source", "--timeout=180s")
         run("wait", "--for=condition=Programmed", "gateway/play", "--timeout=180s")
@@ -347,25 +352,46 @@ def gateway_session_business():
         envoy = kubectl(context, "-n", "envoy-gateway-system", "get", "service", "-l", selector,
                         "-o", "jsonpath={.items[0].metadata.name}").strip()
 
-        def observe():
-            """One request through the Envoy proxy: the side that answered it."""
-            raw = kubectl(context, "get", "--raw", "/api/v1/namespaces/envoy-gateway-system/"
-                                                   f"services/{envoy}:80/proxy/healthz")
-            return {"source": "game_src", "target": "game_tgt"}[json.loads(raw)["side"]]
+        path = tmp_path / "gateway-forward.log"
+        config = _config(context)
+        with path.open("w") as log:
+            forward = subprocess.Popen(["kubectl", *(["--kubeconfig", config] if config else []),
+                "--context", context, "-n", "envoy-gateway-system", "port-forward", "--address", "127.0.0.1",
+                f"service/{envoy}", ":80"], stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 30
+        while forward.poll() is None and time.monotonic() < deadline:
+            listening = re.search(r"Forwarding from 127\.0\.0\.1:([0-9]+) ->", path.read_text())
+            if listening:
+                break
+            time.sleep(.15)
+        else:
+            raise RuntimeError("The test-only loopback Envoy probe did not start")
+        observe = http_side_observer(f"http://127.0.0.1:{listening[1]}/healthz", header="X-Sova-Side",
+                                     sides={"game_src": "source", "game_tgt": "target"},
+                                     distinguish_upstream_errors=True)
 
-        deadline = time.monotonic() + 120  # Envoy is programmed asynchronously
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             try:
                 if observe() == "game_src":
                     break
-            except (AssertionError, ValueError, KeyError):
+            except OSError:
                 pass
             time.sleep(1)
+        else:
+            raise RuntimeError("The local Envoy probe did not reach the registered source")
         clients, results, started = client_tools(
             run, f"{envoy}.envoy-gateway-system.svc.cluster.local")
         yield {"context": context, "namespace": namespace, "controls": controls, "run": run,
                "observe": observe, "clients": clients, "results": results, "started": started}
     finally:
+        if forward is not None and forward.poll() is None:
+            forward.terminate()
+            try:
+                forward.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                forward.kill()
+                forward.wait(timeout=3)
         delete_namespace(context, namespace)
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and namespace in kubectl(

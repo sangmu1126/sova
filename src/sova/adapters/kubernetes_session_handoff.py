@@ -296,8 +296,8 @@ class KubernetesSessionHandoffAdapter:
         out, _ = self._out_of_route()
         stopped, detail = self._stopped("source")
         # Once the route has moved on, the source being stopped is what still holds.
-        moved = self.route.left(self.routes[0])
-        return stopped and (out or moved), {"source": detail, "out_of_route": out or moved}
+        moved = out or self.route.left(self.routes[0])
+        return stopped and moved, {"source": detail, "out_of_route": moved}
 
     def _activate_target(self):
         self._scale("target", self.app_replicas)

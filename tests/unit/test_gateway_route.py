@@ -29,10 +29,11 @@ class Controls(KubernetesHandoffControls):
 
 def route_object(backends, *, generation=3, observed=3, accepted="True", filters=None):
     rule = {"backendRefs": backends, **({"filters": filters} if filters else {})}
+    parent = {"name": "public", "namespace": "infra"}
     return {"metadata": {"name": "web", "namespace": "shop", "generation": generation,
                          "resourceVersion": "41"},
-            "spec": {"rules": [rule]},
-            "status": {"parents": [{"parentRef": {"name": "public", "namespace": "infra"},
+            "spec": {"rules": [rule], "parentRefs": [dict(parent)]},
+            "status": {"parents": [{"parentRef": dict(parent),
                                     "conditions": [
                                         {"type": "Accepted", "status": accepted,
                                          "observedGeneration": observed},
@@ -57,6 +58,9 @@ def store(route, answers=("web_tgt",)):
     ([{"name": "web-target", "port": 80, "namespace": "elsewhere"}], None, None),
     ([{"name": "web-target", "port": 80, "kind": "ServiceImport", "group": "multicluster"}],
      None, None),
+    ([{"name": "web-target", "port": 80, "filters": [{"type": "RequestMirror"}]}], None, None),
+    ([{"name": "web-target", "port": 80, "weight": -1}], None, None),
+    ([{"name": "web-target", "port": 80}, {"name": "foreign", "port": 80, "weight": 0}], None, None),
     ([{"name": "web-target", "port": 80}], [{"type": "RequestMirror"}], None),  # mirrored
 ])
 def test_only_a_plain_backend_of_a_registered_side_names_a_side(backends, filters, side):
@@ -68,6 +72,31 @@ def test_acceptance_must_be_for_the_routes_current_generation():
     assert stale.observe()["accepted"] == {"infra/public": False} and stale.get() is None
     refused = store(route_object([{"name": "web-target", "port": 80}], accepted="False"))
     assert refused.get() is None
+
+
+@pytest.mark.parametrize("difference", ["different-listener", "different-port", "different-kind", "duplicate-status"])
+def test_accepted_status_must_cover_each_current_registered_attachment(difference):
+    route = route_object([{"name": "web-target", "port": 80}])
+    status = route["status"]["parents"][0]
+    if difference == "duplicate-status":
+        route["status"]["parents"].append(status.copy())
+    else:
+        key, value = {"different-listener": ("sectionName", "admin"), "different-port": ("port", 8443),
+                      "different-kind": ("kind", "Service")}[difference]
+        status["parentRef"][key] = value
+    assert store(route).get() is None
+
+
+def test_unregistered_gateway_attachment_is_never_changed():
+    route = route_object([{"name": "web-target", "port": 80}])
+    route["spec"]["parentRefs"].append({"namespace": "extra", "name": "other"})
+    s = store(route)
+    assert s.get() is None
+    with pytest.raises(ContractError, match="not overwritten"):
+        s.set("web_src")
+    with pytest.raises(ContractError, match="attachment"):
+        s.pause()
+    assert s.controls.patches == []
 
 
 def test_every_sample_must_be_answered_by_the_configured_side():
@@ -111,6 +140,9 @@ def test_the_observer_reads_the_side_marker_and_never_guesses():
         assert observe() == "web_tgt"
         server.response_status = 503
         assert observe() == "http-status:503"  # marker alone is not a healthy response
+        gateway = http_side_observer(url, header="X-Sova-Side", sides={"web_tgt": "target"},
+                                     distinguish_upstream_errors=True)
+        assert gateway() == "marked-http-error:503"
         server.response_status = 200
         server.side = "staging"
         assert observe() == "unmarked:staging"
@@ -139,6 +171,19 @@ def test_the_execution_file_names_a_gateway_route_store():
     assert route.parents == (("infra", "public"),) and route.sides == SIDES
 
 
+def test_a_recreated_route_with_the_same_name_never_changes():
+    from sova.service.route_stores import route_from
+
+    response = route_object([{"name": "web-target", "port": 80}])
+    response["metadata"]["uid"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    controls = Controls(response)
+    route = route_from(gateway_spec(route_uid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+                       controls_for=lambda _: controls)
+    with pytest.raises(ContractError, match="registered route"):
+        route.set("web_src")
+    assert controls.patches == []
+
+
 @pytest.mark.parametrize("changes", [
     {"probe": {"url": "http://shop.example.com/", "header": "X-Sova-Side",
                "values": {"web_src": "source", "web_tgt": "target"}}},  # not HTTPS
@@ -157,19 +202,28 @@ def test_a_gateway_route_entry_that_does_not_add_up_is_refused(changes):
 
 def test_a_pause_leaves_the_rule_without_a_backend_and_reads_back_only_when_served_by_none():
     route = route_object([{"name": "web-source", "port": 80}])
-    s = store(route, answers=("error:503",))
+    s = store(route, answers=("http-status:503",))
     s.pause()
     patch = s.controls.patches[-1].decode()
     assert '"path": "/spec/rules/0/backendRefs", "value": []' in patch
-    paused = store(route_object([]), answers=("error:503",))
+    paused = store(route_object([]), answers=("http-status:503",))
     assert paused.paused()[0] and paused.left("web_src")
-    still = store(route_object([]), answers=("web_src", "error:503"))  # an old proxy
+    still = store(route_object([]), answers=("web_src", "http-status:503"))  # an old proxy
     assert not still.paused()[0]
     split = store(route_object([{"name": "web-target", "port": 80, "weight": 50},
                                 {"name": "web-source", "port": 80, "weight": 50}]))
     with pytest.raises(ContractError, match="not overwritten"):
         split.pause()
-    resumed = store(route_object([]))
+    empty_rule = route_object([])
+    del empty_rule["spec"]["rules"][0]["backendRefs"]
+    resumed = store(empty_rule)
     resumed.set("web_tgt")  # from a paused rule straight to the target
     assert '"value": [{"name": "web-target", "port": 80}]' in \
         resumed.controls.patches[-1].decode()
+
+
+@pytest.mark.parametrize("answer", ["error:TimeoutError", "http-status:404", "http-status:401",
+                                    "marked-http-error:503", "unmarked:foreign"])
+def test_pause_and_leave_require_a_positive_gateway_denial(answer):
+    route = store(route_object([]), answers=(answer,))
+    assert not route.paused()[0] and not route.left("web_src")

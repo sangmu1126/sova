@@ -14,7 +14,7 @@ outside the worker (several workers, restarts).
     parent Gateways' acceptance and real requests through the entry point::
 
         {"kind": "gateway_httproute", "registration_file": "...", "route": "web",
-         "rule": 0, "parents": [["infra", "public"]],
+         "rule": 0, "parents": [["infra", "public"]], "route_uid": "<registered UID>",
          "sides": {"<side>": ["web-source", 80], ...},
          "probe": {"url": "https://shop.example.com/healthz", "header": "X-Sova-Side",
                    "values": {"<side>": "<marker>", ...}, "ca_file": null},
@@ -41,7 +41,7 @@ SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 _SERVICE_KEYS = {"kind", "registration_file", "token_file", "ca_file", "service", "sides",
                  "converge_seconds", "probe", "samples", "service_uid"}
 _GATEWAY_KEYS = {"kind", "registration_file", "token_file", "ca_file", "route", "rule",
-                 "parents", "sides", "probe", "samples", "converge_seconds"}
+                 "parents", "sides", "probe", "samples", "converge_seconds", "route_uid"}
 _PROBE_KEYS = {"url", "header", "values", "ca_file"}
 _HAPROXY_KEYS = {"kind", "map_file", "runtime_map", "socket_path", "sides", "probe"}
 ROUTE_KINDS = {"kubernetes_service", "gateway_httproute", "haproxy_map"}
@@ -114,11 +114,13 @@ def route_from(spec, *, controls_for=handoff_controls):
                                               for v in sides.values()):
             raise ContractError("sides: {side: [service, port]} required")
         observe = http_side_observer(probe["url"], header=probe["header"],
-                                     sides=probe["values"], ca_file=probe.get("ca_file"))
+                                     sides=probe["values"], ca_file=probe.get("ca_file"),
+                                     distinguish_upstream_errors=True)
         return GatewayHttpRoute(
             controls_for(spec), spec["route"], rule=spec.get("rule", 0),
             parents=tuple(tuple(p) for p in parents),
             sides={k: tuple(v) for k, v in sides.items()}, observe=observe,
             samples=spec.get("samples", 6),
-            converge_seconds=float(spec.get("converge_seconds", 60)))
+            converge_seconds=float(spec.get("converge_seconds", 60)),
+            expected_route_uid=spec.get("route_uid"))
     raise ContractError("Unregistered route kind")

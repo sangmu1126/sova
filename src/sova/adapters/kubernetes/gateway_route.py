@@ -24,6 +24,7 @@ fenced meanwhile, so a late request through one of them is refused.
 
 import http.client
 import json
+import re
 import ssl
 import time
 from urllib.parse import urlsplit
@@ -32,12 +33,15 @@ from sova.adapters.kubernetes.handoff_controls import KubernetesHandoffControls,
 from sova.adapters.kubernetes.https import KubernetesRequestRefused
 from sova.domain.contracts import ContractError
 
-_API = "/apis/gateway.networking.k8s.io/v1"
+_GROUP = "gateway.networking.k8s.io"
+_API = f"/apis/{_GROUP}/v1"
+_UID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+_GATEWAY_DENIALS = {"http-status:500", "http-status:503"}
 
 
 class GatewayHttpRoute:
     def __init__(self, controls, route, *, rule=0, parents, sides, observe, samples=6,
-                 converge_seconds=60.0):
+                 converge_seconds=60.0, expected_route_uid=None):
         """``parents``: the ``(namespace, name)`` of each Gateway the route must be
         accepted by; ``sides`` maps a route value to its Service ``(name, port)``;
         ``observe()`` returns the side marker of one request through the Gateway."""
@@ -54,8 +58,14 @@ class GatewayHttpRoute:
             raise ContractError("A distinct Service (name, port) for each side required")
         if not callable(observe) or type(samples) is not int or not 1 <= samples <= 50:
             raise ContractError("An observation probe and a bounded sample count required")
+        if expected_route_uid is not None and (type(expected_route_uid) is not str
+                                               or not _UID.fullmatch(expected_route_uid)):
+            raise ContractError("Expected HTTPRoute UID must be valid")
         self.controls, self.name, self.rule = controls, _name(route), rule
+        self.route_uid = expected_route_uid
         self.parents = tuple((_name(ns), _name(n)) for ns, n in parents)
+        if len(set(self.parents)) != len(self.parents):
+            raise ContractError("Each registered Gateway must be unique")
         self.sides = {ref: (_name(svc), port) for ref, (svc, port) in sides.items()}
         self.observe_one, self.samples = observe, samples
         self.converge_seconds = converge_seconds
@@ -65,11 +75,17 @@ class GatewayHttpRoute:
 
     def _route(self):
         try:
-            return self.controls._get(self._path())
+            route = self.controls._get(self._path())
         except KubernetesRequestRefused as refused:
             if refused.status == 404:
                 raise ContractError("Registered HTTPRoute not found") from refused
             raise
+        metadata = route.get("metadata", {})
+        if (metadata.get("namespace"), metadata.get("name")) != (self.controls.registration.namespace, self.name):
+            raise ContractError("HTTPRoute response differs from its registered namespace and name")
+        if self.route_uid is not None and metadata.get("uid") != self.route_uid:
+            raise ContractError("HTTPRoute UID differs from the registered route")
+        return route
 
     def _rule(self, route):
         rules = (route.get("spec") or {}).get("rules") or []
@@ -79,33 +95,63 @@ class GatewayHttpRoute:
 
     def _configured(self, rule):
         """The side the rule sends everything to, or None."""
-        weighted = [b for b in rule.get("backendRefs") or () if b.get("weight", 1) != 0]
+        backends = rule.get("backendRefs") or ()
+        if rule.get("filters") or any(self._backend_side(backend) is None for backend in backends):
+            return None
+        weighted = [backend for backend in backends if backend.get("weight", 1) > 0]
         if len(weighted) != 1:
             return None
-        backend = weighted[0]
+        return self._backend_side(weighted[0])
+
+    def _backend_side(self, backend):
         if backend.get("group", "") not in ("", "core") or \
                 backend.get("kind", "Service") != "Service" or backend.get("namespace") not in \
-                (None, self.controls.registration.namespace) or rule.get("filters"):
+                (None, self.controls.registration.namespace) or backend.get("filters") or \
+                type(backend.get("weight", 1)) is not int or backend.get("weight", 1) < 0:
             return None
         wanted = (backend.get("name"), backend.get("port"))
         return next((ref for ref, svc in self.sides.items() if svc == wanted), None)
 
+    def _attachment(self, ref):
+        if (type(ref) is not dict or ref.get("group", _GROUP) != _GROUP
+                or ref.get("kind", "Gateway") != "Gateway" or not ref.get("name")):
+            return None
+        namespace = ref.get("namespace", self.controls.registration.namespace)
+        name, section, port = ref["name"], ref.get("sectionName"), ref.get("port")
+        if (type(namespace) is not str or type(name) is not str
+                or (section is not None and type(section) is not str)
+                or (port is not None and (type(port) is not int or not 1 <= port <= 65535))):
+            return None
+        return namespace, name, section, port
+
+    def _attachments(self, route):
+        declared = [self._attachment(ref) for ref in (route.get("spec") or {}).get("parentRefs") or ()]
+        if (not declared or None in declared or len(set(declared)) != len(declared)
+                or {pair[:2] for pair in declared} != set(self.parents)):
+            return ()
+        return declared
+
     def _accepted(self, route):
+        declared = self._attachments(route)
         generation = route["metadata"].get("generation")
         found = {}
         for parent in (route.get("status") or {}).get("parents") or ():
-            ref = parent.get("parentRef") or {}
-            key = (ref.get("namespace") or route["metadata"]["namespace"], ref.get("name"))
-            conditions = {c.get("type"): c for c in parent.get("conditions") or ()}
-            found[key] = all(
+            key = self._attachment(parent.get("parentRef"))
+            if key not in declared:
+                continue
+            rows = parent.get("conditions") or ()
+            conditions = {c.get("type"): c for c in rows}
+            found[key] = key not in found and len(conditions) == len(rows) and type(generation) is int and all(
                 (conditions.get(kind) or {}).get("status") == "True"
                 and (conditions.get(kind) or {}).get("observedGeneration") == generation
                 for kind in ("Accepted", "ResolvedRefs"))
-        return {f"{ns}/{n}": found.get((ns, n), False) for ns, n in self.parents}
+        return {f"{ns}/{name}": bool(declared) and all(
+            found.get(key, False) for key in declared if key[:2] == (ns, name)) for ns, name in self.parents}
 
     def observe(self):
         route = self._route()
-        configured = self._configured(self._rule(route))
+        rule = self._rule(route)
+        configured = self._configured(rule)
         accepted = self._accepted(route)
         answers = []
         for _ in range(self.samples):
@@ -116,8 +162,11 @@ class GatewayHttpRoute:
         served = set(answers)
         decided = configured if (configured is not None and all(accepted.values())
                                  and served == {configured}) else None
+        paused = (not rule.get("filters") and not rule.get("backendRefs")
+                  and all(accepted.values()) and bool(served) and served <= _GATEWAY_DENIALS)
         return {"configured": configured, "accepted": accepted, "answers": answers[:20],
-                "route": decided}
+                "route": decided, "gateway_denied_new_requests": paused,
+                "backends": "configured" if rule.get("backendRefs") else "none"}
 
     def get(self):
         return self.observe()["route"]
@@ -128,7 +177,7 @@ class GatewayHttpRoute:
         route = self._route()
         rule = self._rule(route)
         current = self._configured(rule)
-        if current is None and rule.get("backendRefs"):
+        if not self._attachments(route) or rule.get("filters") or (current is None and rule.get("backendRefs")):
             raise ContractError("The rule is not a plain backend of a registered side; "
                                 "it is not overwritten")
         if current != ref:
@@ -146,7 +195,7 @@ class GatewayHttpRoute:
         body = json.dumps([
             {"op": "test", "path": "/metadata/resourceVersion",
              "value": route["metadata"]["resourceVersion"]},
-            {"op": "replace", "path": f"/spec/rules/{self.rule}/backendRefs",
+            {"op": "add", "path": f"/spec/rules/{self.rule}/backendRefs",
              "value": backends}]).encode()
         self.controls._request("PATCH", self._path(), {}, timeout=5, body=body)
 
@@ -155,6 +204,8 @@ class GatewayHttpRoute:
         an error and sends nothing on; streams already open keep their upstream."""
         route = self._route()
         rule = self._rule(route)
+        if not self._attachments(route) or rule.get("filters"):
+            raise ContractError("The route attachment or filters differ from the registered path")
         if not rule.get("backendRefs"):
             return
         if self._configured(rule) is None:
@@ -163,20 +214,16 @@ class GatewayHttpRoute:
         self._patch_backends(route, [])
 
     def paused(self, ref=None):
-        """(paused, observation): no backend configured, the Gateway has accepted
-        that, and no sample request was answered by a side."""
-        route = self._route()
-        empty = not self._rule(route).get("backendRefs")
+        """Confirm an accepted empty rule and observed Gateway denial for every sample."""
         seen = self.observe()
-        answered = [a for a in seen["answers"] if a in self.sides]
-        return empty and all(seen["accepted"].values()) and not answered, {
-            **seen, "backends": "none" if empty else "configured"}
+        return seen["gateway_denied_new_requests"], seen
 
     def left(self, ref):
-        return self._configured(self._rule(self._route())) != ref
+        seen = self.observe()
+        return seen["gateway_denied_new_requests"] or (seen["route"] is not None and seen["route"] != ref)
 
 
-def http_side_observer(url, *, header, sides, ca_file=None, timeout=5.0):
+def http_side_observer(url, *, header, sides, ca_file=None, timeout=5.0, distinguish_upstream_errors=False):
     """``observe()`` for a route store: one GET of ``url`` (HTTPS, the server's
     certificate verified; plain HTTP only on loopback), answered by the side
     whose registered value the response header ``header`` carries."""
@@ -208,6 +255,8 @@ def http_side_observer(url, *, header, sides, ca_file=None, timeout=5.0):
             response.read(65536)
             value = response.getheader(header)
             if not 200 <= response.status < 300:
+                if distinguish_upstream_errors and value is not None:
+                    return f"marked-http-error:{response.status}"
                 return f"http-status:{response.status}"
         finally:
             connection.close()
