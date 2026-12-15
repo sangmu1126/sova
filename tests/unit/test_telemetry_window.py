@@ -57,6 +57,22 @@ def test_window_binds_both_measurements_and_has_a_short_lifetime(frames):
                                                     captured_after=measured - timedelta(seconds=1))
 
 
+def test_sample_gap_limit_requires_metric_and_alert_coverage(frames):
+    program, policy, start, end, now = frames
+    admitted = policy | {"maximum_sample_gap_ms": 1200}
+    with pytest.raises(ContractError, match="sample gap measurements"):
+        reconcile(program, admitted, start, end, clock=lambda: now)
+    for row in end["workloads"]:
+        row["history_gaps_ms"] = {"counter": 1100, "alert": 1200}
+    measured, _, _ = reconcile(program, admitted, start, end, clock=lambda: now)
+    summary = telemetry_window.public_summary(measured, admitted)
+    assert summary["maximum_sample_gap_ms"] == 1200
+    assert [row["alert_gap_ms"] for row in summary["environments"]] == [1200, 1200]
+    end["workloads"][1]["history_gaps_ms"]["alert"] = 1201
+    with pytest.raises(ContractError, match="sample gap exceeds"):
+        reconcile(program, admitted, start, end, clock=lambda: now)
+
+
 @pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",
                                   "no-traffic", "firing-alert", "no-alert-evaluation", "recovered-reset", "missing-history",
                                   "alert-between-frames"])

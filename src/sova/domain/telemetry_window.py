@@ -11,15 +11,21 @@ OBLIGATION = "cost_observability:current-window"
 VERIFIER = "telemetry-window-freshness-v1"
 METHOD = "registered_prometheus_http_window_v3"
 MAX_COUNTER = 16 * 10**12
+GAP_FIELD = "maximum_sample_gap_ms"
 
 
 def check_policy(value):
-    if type(value) is not dict or set(value) != {"backend_sha256", "environments", "window_seconds", "minimum_successes"}:
+    if type(value) is not dict or set(value) - {GAP_FIELD} != {
+        "backend_sha256", "environments", "window_seconds", "minimum_successes",
+    }:
         raise ContractError("Exact telemetry window policy required")
     digest(value["backend_sha256"])
     if (type(value["window_seconds"]) is not int or not 2 <= value["window_seconds"] <= 20
             or type(value["minimum_successes"]) is not int or not 1 <= value["minimum_successes"] <= MAX_COUNTER):
         raise ContractError("Invalid telemetry window duration or sample minimum")
+    if GAP_FIELD in value and (type(value[GAP_FIELD]) is not int
+            or not 100 <= value[GAP_FIELD] <= value["window_seconds"] * 1000):
+        raise ContractError("Maximum sample gap must fit inside the registered telemetry window")
     environments = value["environments"]
     if type(environments) is not dict or not 2 <= len(environments) <= 16:
         raise ContractError("Bounded registered telemetry environments required")
@@ -61,9 +67,11 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
     if type(rows) is not list or len(rows) != len(scopes):
         raise ContractError("Both program environments require fresh telemetry")
     seen = set()
+    gap_limit = policy.get(GAP_FIELD)
+    gap_fields = {"counter_gap_ms", "alert_gap_ms"} if gap_limit is not None else set()
     for row in rows:
         if type(row) is not dict or set(row) != {
-            "environment_id", "resource_id", "deployment_digest", "successes", "server_errors",
+            "environment_id", "resource_id", "deployment_digest", "successes", "server_errors", *gap_fields,
         }:
             raise ContractError("Invalid telemetry window row")
         environment = identifier(row["environment_id"])
@@ -72,6 +80,10 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
                 or type(row["successes"]) is not int or not policy["minimum_successes"] <= row["successes"] <= MAX_COUNTER
                 or type(row["server_errors"]) is not int or row["server_errors"] != 0):
             raise ContractError("Fresh telemetry for the registered deployment did not meet its allowance")
+        if gap_limit is not None and any(
+            type(row[field]) is not int or not 1 <= row[field] <= gap_limit for field in gap_fields
+        ):
+            raise ContractError("Observed metric or alert sample gap exceeds the registered bound")
         seen.add(environment)
 
 
@@ -90,8 +102,13 @@ def require_bound_observation(record, program, availability, observation, *, cap
 
 
 def public_summary(observation, policy):
-    return {"started_at": observation["from_at"], "ended_at": observation["to_at"],
-            "minimum_successes": policy["minimum_successes"], "environments": [
-                {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
-                for row in observation["rows"]
-            ]}
+    summary = {"started_at": observation["from_at"], "ended_at": observation["to_at"],
+               "minimum_successes": policy["minimum_successes"], "environments": [
+                   {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
+                   for row in observation["rows"]
+               ]}
+    if GAP_FIELD in policy:
+        summary[GAP_FIELD] = policy[GAP_FIELD]
+        for environment, row in zip(summary["environments"], observation["rows"], strict=True):
+            environment.update(counter_gap_ms=row["counter_gap_ms"], alert_gap_ms=row["alert_gap_ms"])
+    return summary

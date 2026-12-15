@@ -86,9 +86,9 @@ def test_counter_matrix_spans_the_baseline_and_preserves_midwindow_resets():
     def matrix(*series):
         return {"status": "success", "data": {"resultType": "matrix", "result": list(series)}}
 
-    assert _counter_history(matrix(row), LABELS, moment - 2, moment) == [
+    assert _counter_history(matrix(row), LABELS, moment - 2, moment) == ([
         {"http_status": 200, "sampled_counts": [200, 4, 210]},
-    ]
+    ], 2000)
     for bad in (
         matrix(row, row), matrix(row | {"metric": row["metric"] | {"sova_environment_id": "foreign"}}),
         matrix(row | {"values": row["values"][1:]}), matrix(row | {"values": row["values"][::-1]}),
@@ -110,11 +110,11 @@ def test_alert_history_requires_current_evaluation_and_rejects_a_cleared_scoped_
         return _alerts_clear_over_window(matrix, LABELS, moment - 2, moment)
 
     assert "ALERTS" in _alert_history_selector(LABELS, 18) and _alert_history_selector(LABELS, 18).endswith("[18s]")
-    assert clear(evaluator)
-    assert not clear(evaluator, fired)
-    assert not clear(evaluator | {"values": [[moment - 3, "1"], [moment - 1, "0"], [moment, "1"]]})
-    assert not clear(evaluator | {"values": [[moment - 1, "1"], [moment, "1"]]})
-    assert not clear(fired)
+    assert clear(evaluator) == (True, 2000)
+    assert clear(evaluator, fired) == (False, 2000)
+    assert clear(evaluator | {"values": [[moment - 3, "1"], [moment - 1, "0"], [moment, "1"]]}) == (False, 2000)
+    assert clear(evaluator | {"values": [[moment - 1, "1"], [moment, "1"]]}) == (False, None)
+    assert clear(fired) == (False, None)
     with pytest.raises(ContractError, match="ambiguous"):
         clear(evaluator, evaluator)
 

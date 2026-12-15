@@ -63,7 +63,7 @@ pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 def scraped_canaries(tmp_path, image, scopes, revisions):
     counts = dict.fromkeys(revisions, 0)
     changes, stop, pause_target = Lock(), Event(), Event()
-    target_alert = Event()
+    target_alert, target_scrape_gap = Event(), Event()
     tls_dir = tmp_path / "telemetry-scrape-tls"
     tls_dir.mkdir(mode=0o700)
     certificates(tls_dir, peer_hostname="host.docker.internal")
@@ -75,6 +75,8 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
                 if self.path == "/metrics":
                     lines = []
                     for name, scope in scopes.items():
+                        if name == "target" and target_scrape_gap.is_set():
+                            continue
                         labels = sampled_health_labels(scope, revisions[name], "/health")
                         lines.extend((
                             ALERT_EVALUATION_METRIC + "{" + label_matchers(labels) + "} 1",
@@ -126,7 +128,7 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
             with queue_prometheus(tmp_path, image, tls_dir, port, {}) as (expect, backend, _, __):
                 expect("up", "1")
                 policy_file = private_file(tmp_path / "prometheus.json", canonical_json(backend))
-                yield policy_file, tls_dir, counts, changes, pause_target, target_alert
+                yield policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap
         finally:
             stop.set()
             emitter.join(timeout=4)
@@ -144,10 +146,12 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
     revisions = {"source": "a" * 64, "target": "b" * 64}
     issue = datetime.now(UTC) - timedelta(seconds=1)
     deadline = issue + timedelta(minutes=3)
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, tls_dir, counts, changes, pause_target, target_alert):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (
+        policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap,
+    ):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
-            "window_seconds": 3, "minimum_successes": 1,
+            "window_seconds": 4, "minimum_successes": 1, "maximum_sample_gap_ms": 2100,
             "environments": {name: {"deployment_digest": revision, "health_route": "/health"}
                              for name, revision in revisions.items()},
         }
@@ -235,8 +239,9 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             scoped_summary = checked["proof"]["telemetry_window"]
             assert scoped_summary == {
                 "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],
-                "minimum_successes": 1, "environments": [
-                    {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
+                "minimum_successes": 1, "maximum_sample_gap_ms": 2100, "environments": [
+                    {"environment_id": row["environment_id"], "sampled_successes": row["successes"],
+                     "counter_gap_ms": row["counter_gap_ms"], "alert_gap_ms": row["alert_gap_ms"]}
                     for row in result["window"]["rows"]
                 ],
             }
@@ -342,6 +347,26 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             assert final_target["alerts"] == {"evaluation": "observed", "active": []}
             assert final_target["alerts_clear_during_window"] is False
 
+            def omit_target_samples(seconds):
+                began = monotonic()
+                target_scrape_gap.set()
+                try:
+                    sleep(2.6)
+                finally:
+                    target_scrape_gap.clear()
+                sleep(max(0, seconds - (monotonic() - began)))
+
+            gap_report = tmp_path / "private-recovered-scrape-gap.json"
+            with monkeypatch.context() as patch:
+                patch.setattr(telemetry_capture, "sleep", omit_target_samples)
+                assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                      "--output", str(gap_report)]) == 3
+            assert json.loads(capsys.readouterr().out)["window"] is None
+            gap = json.loads(gap_report.read_text())
+            target = next(row for row in gap["last_frame"]["workloads"] if row["environment_id"] == "target")
+            assert target["status"] == "observed" and target["alerts"] == {"evaluation": "observed", "active": []}
+            assert min(target["history_gaps_ms"].values()) > 2100
+
 
 def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, http_business, now, tmp_path, capsys):
     image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
@@ -350,7 +375,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     source, target = profiles()
     revisions = {"source": "a" * 64, "target": "b" * 64}
     scopes = {}
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _, _gap):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
             "environments": {profile.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}

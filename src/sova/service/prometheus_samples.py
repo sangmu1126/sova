@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
+from itertools import pairwise
 import json
 from math import ceil
 import os
@@ -293,7 +294,7 @@ def _sampled_matrix(document, *, maximum):
 def _counter_history(document, labels, baseline_at, requested_at):
     series = _sampled_matrix(document, maximum=16)
     first_query, last_query = Decimal(str(baseline_at)), Decimal(str(requested_at))
-    history = {}
+    history, gaps = {}, []
     for row in series:
         if type(row) is not dict or set(row) != {"metric", "values"} or type(row["metric"]) is not dict:
             raise ContractError("Invalid counter history row")
@@ -307,6 +308,7 @@ def _counter_history(document, labels, baseline_at, requested_at):
         previous_at = first_query - _WINDOW_SECONDS - 2
         baseline = None
         values = []
+        times = []
         for point in points:
             if (type(point) is not list or len(point) != 2 or type(point[0]) not in (int, float)
                     or type(point[1]) is not str or not re.fullmatch(r"[0-9]{1,12}", point[1])):
@@ -319,10 +321,17 @@ def _counter_history(document, labels, baseline_at, requested_at):
                 baseline = (when, count)
             else:
                 values.append(count)
+                times.append(when)
         if baseline is None or baseline[0] <= first_query - _WINDOW_SECONDS or not values:
             raise ContractError("Counter history must span both observation frames")
         history[int(status)] = [baseline[1], *values]
-    return [{"http_status": status, "sampled_counts": counts} for status, counts in sorted(history.items())]
+        gaps.append(_maximum_gap_ms(baseline[0], times, last_query))
+    return [{"http_status": status, "sampled_counts": counts} for status, counts in sorted(history.items())], max(gaps)
+
+
+def _maximum_gap_ms(baseline, observations, end):
+    points = (baseline, *observations, end)
+    return ceil(max(later - earlier for earlier, later in pairwise(points)) * 1000)
 
 
 def _alert_history_selector(labels, length):
@@ -336,6 +345,7 @@ def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
     first, last = Decimal(str(baseline_at)), Decimal(str(requested_at))
     evaluated = clear = False
     active = False
+    gap = None
     for row in _sampled_matrix(document, maximum=12):
         if type(row) is not dict or set(row) != {"metric", "values"} or type(row["metric"]) is not dict:
             raise ContractError("Invalid alert history row")
@@ -359,6 +369,7 @@ def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
             raise ContractError("Registered alert evaluation series is ambiguous")
         baseline = None
         latest = []
+        times = []
         previous_at = first - _ALERT_WINDOW_SECONDS - 2
         for point in points:
             if (type(point) is not list or len(point) != 2 or type(point[0]) not in (int, float)
@@ -372,13 +383,16 @@ def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
                 baseline = when, point[1]
             else:
                 latest.append(point[1])
+                times.append(when)
         if name == ALERT_EVALUATION_METRIC:
             evaluated = True
             clear = (baseline is not None and baseline[0] > first - _ALERT_WINDOW_SECONDS and baseline[1] == "1"
                      and bool(latest) and all(value == "1" for value in latest))
+            if baseline is not None and times:
+                gap = _maximum_gap_ms(baseline[0], times, last)
         else:
             active |= "1" in latest
-    return evaluated and clear and not active
+    return evaluated and clear and not active, gap
 
 
 async def _collect(spec, context, bindings, started, clock, transport, history_since):
@@ -409,11 +423,11 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
                     registered_route = tuple(endpoint for endpoint in routes if endpoint[0] == route)
                     raw_history, _ = await _read_current_route(registered_route, f"{selector}[{seconds}s]", timestamp,
                                                                cutoff=cutoff, clock=clock)
-                    history = _counter_history(raw_history, labels, history_since.timestamp(), timestamp)
+                    history, counter_gap = _counter_history(raw_history, labels, history_since.timestamp(), timestamp)
                     alert_seconds = ceil((started - history_since).total_seconds()) + _ALERT_WINDOW_SECONDS + 1
                     alerts_raw, _ = await _read_current_route(registered_route, _alert_history_selector(labels, alert_seconds),
                         timestamp, cutoff=cutoff, clock=clock)
-                    alerts_clear = _alerts_clear_over_window(alerts_raw, labels, history_since.timestamp(), timestamp)
+                    alerts_clear, alert_gap = _alerts_clear_over_window(alerts_raw, labels, history_since.timestamp(), timestamp)
                 finish = utc(clock())
                 fresh_until = min(deadline, sample_expiry) if sample_expiry is not None else deadline
                 if now <= finish < min(cutoff, fresh_until) and fresh_until - started >= timedelta(milliseconds=1):
@@ -423,6 +437,7 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
                     if history is not None:
                         output["counter_history"] = history
                         output["alerts_clear_during_window"] = alerts_clear
+                        output["history_gaps_ms"] = {"counter": counter_gap, "alert": alert_gap}
                     return output, deadline, fresh_until
             except (ContractError, httpx.HTTPError, ValueError, OSError):
                 pass
@@ -452,6 +467,7 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_si
         if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
             row.pop("query_route", None)
             row.pop("counter_history", None)
+            row.pop("history_gaps_ms", None)
             row.pop("alerts_clear_during_window", None)
             row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
                          "alerts": {"evaluation": "unverified", "active": []}}

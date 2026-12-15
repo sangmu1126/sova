@@ -55,7 +55,8 @@ def _counts(frame, bindings, *, final=False):
     counts = {}
     for row in frame["workloads"]:
         fields = {"counter_history", "alerts_clear_during_window"} if final else set()
-        if (type(row) is not dict or set(row) - {"query_route"} != fields | {
+        optional = {"query_route", "history_gaps_ms"} if final else {"query_route"}
+        if (type(row) is not dict or set(row) - optional != fields | {
             "environment_id", "resource_id", "deployment_digest", "status", "counts", "alerts",
         } or row["status"] != "observed" or row.get("query_route") not in (None, "fallback")
                 or row["alerts"] != {"evaluation": "observed", "active": []}
@@ -73,7 +74,7 @@ def _counts(frame, bindings, *, final=False):
                     or type(count) is not int or not 0 <= count < 10**12):
                 raise ContractError("Invalid or ambiguous HTTP counter")
             statuses[status] = count
-        counts[key] = (statuses, row.get("query_route"), row.get("counter_history"))
+        counts[key] = (statuses, row.get("query_route"), row.get("counter_history"), row.get("history_gaps_ms"))
     return counts
 
 
@@ -106,17 +107,22 @@ def reconcile(program, policy, first, last, *, clock):
                 for scope in scopes}
     start, end, expiry = current_frame_window(program, policy, first, last, clock=clock)
     initial, latest = _counts(first, bindings), _counts(last, bindings, final=True)
-    if len({route for _, route, _ in (*initial.values(), *latest.values())}) != 1:
+    if len({route for _, route, _, _ in (*initial.values(), *latest.values())}) != 1:
         raise ContractError("A telemetry window must use the same registered query route")
     rows = []
     for environment, resource, revision in sorted(bindings):
         key = environment, resource, revision
-        before, _, _ = initial[key]
-        after, _, history = latest[key]
+        before, _, _, _ = initial[key]
+        after, _, history, gaps = latest[key]
         changes = _counter_changes(before, after, history)
-        rows.append({"environment_id": environment, "resource_id": resource, "deployment_digest": revision,
-                     "successes": sum(count for status, count in changes.items() if 200 <= status < 300),
-                     "server_errors": sum(count for status, count in changes.items() if status >= 500)})
+        row = {"environment_id": environment, "resource_id": resource, "deployment_digest": revision,
+               "successes": sum(count for status, count in changes.items() if 200 <= status < 300),
+               "server_errors": sum(count for status, count in changes.items() if status >= 500)}
+        if telemetry_window.GAP_FIELD in policy:
+            if type(gaps) is not dict or set(gaps) != {"counter", "alert"}:
+                raise ContractError("The retained frame lacks counter and alert sample gap measurements")
+            row.update(counter_gap_ms=gaps["counter"], alert_gap_ms=gaps["alert"])
+        rows.append(row)
     measured = {"method": telemetry_window.METHOD, "backend_sha256": policy["backend_sha256"],
                 "first_frame_sha256": sha256(canonical_json(first).encode()).hexdigest(),
                 "last_frame_sha256": sha256(canonical_json(last).encode()).hexdigest(),
