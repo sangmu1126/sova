@@ -29,6 +29,7 @@ _DAEMON_ID = re.compile(r"[A-Za-z0-9:_-]{1,128}")
 _HEALTH_PATH = re.compile(r"/[A-Za-z0-9/_-]{1,63}")
 _MEMORY = 256 * 1024 * 1024
 _HEALTH_TIMEOUT_NS = 10**10
+_TMPFS = "rw,noexec,nosuid,nodev,size=16m"
 
 
 def _has_engine_healthcheck(config):
@@ -204,11 +205,19 @@ class LinuxVmOciRuntime:
             raise ContractError("Existing VM workload image or ownership differs")
         if self.manifest is not None and _manifest_digest(observed.get("ImageManifestDescriptor")) != self.manifest:
             raise ContractError("Running VM platform manifest is missing or differs")
+        options = host.get("SecurityOpt")
+        tmpfs = host.get("Tmpfs") or {}
+        temp_options = tmpfs.get("/tmp") if isinstance(tmpfs, dict) else None
+        if (options not in (["no-new-privileges"], ["no-new-privileges=true"])
+                or host.get("IpcMode") != "private" or host.get("CgroupnsMode") != "private"
+                or any(host.get(key) for key in ("PidMode", "UTSMode", "UsernsMode", "Binds", "VolumesFrom",
+                                                  "Devices", "DeviceRequests", "DeviceCgroupRules", "GroupAdd", "Sysctls"))
+                or not isinstance(temp_options, str) or set(tmpfs) != {"/tmp"}
+                or sorted(temp_options.split(",")) != sorted(_TMPFS.split(","))):
+            raise ContractError("Existing VM workload isolation differs from the registration")
         if (config.get("User") != "10001:10001" or host.get("ReadonlyRootfs") is not True
                 or host.get("Privileged") is not False or host.get("CapDrop") != ["ALL"]
-                or host.get("CapAdd") or not set(host.get("SecurityOpt") or ()).intersection(
-                    {"no-new-privileges", "no-new-privileges=true"}
-                ) or host.get("PidsLimit") != 64 or host.get("Memory") != _MEMORY
+                or host.get("CapAdd") or host.get("PidsLimit") != 64 or host.get("Memory") != _MEMORY
                 or host.get("NanoCpus") != 10**9 or host.get("PublishAllPorts")
                 or host.get("RestartPolicy", {}).get("Name") not in ("no", "")
                 or host.get("PortBindings") != bindings or not mounts_match):
@@ -247,9 +256,9 @@ class LinuxVmOciRuntime:
                 *platform_args,
                 "--network", spec["network_id"], "--restart", "no",
                 "--user", "10001:10001", "--read-only", "--cap-drop", "ALL",
-                "--security-opt", "no-new-privileges=true", "--pids-limit", "64",
-                "--memory", "256m", "--cpus", "1",
-                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                "--security-opt", "no-new-privileges=true", "--ipc", "private", "--cgroupns", "private",
+                "--pids-limit", "64", "--memory", "256m", "--cpus", "1",
+                "--tmpfs", "/tmp:" + _TMPFS,
                 "--publish", f'127.0.0.1:{spec["host_port"]}:{spec["container_port"]}/tcp',
             ]
             if _has_engine_healthcheck(image["Config"]):

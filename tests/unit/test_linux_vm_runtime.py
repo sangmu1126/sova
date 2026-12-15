@@ -84,6 +84,8 @@ def test_vm_starts_only_the_registered_platform_manifest(registration, monkeypat
         "Config": {"Labels": runtime.labels, "User": "10001:10001"},
         "HostConfig": {"ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"], "PidsLimit": 64,
                        "Memory": 256 * 1024 * 1024, "NanoCpus": 10**9, "SecurityOpt": ["no-new-privileges"],
+                       "IpcMode": "private", "CgroupnsMode": "private",
+                       "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=16m"},
                        "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}]},
                        "NetworkMode": "owned-net", "RestartPolicy": {"Name": "no"}},
         "NetworkSettings": {"Networks": {}},
@@ -114,12 +116,41 @@ def test_vm_starts_only_the_registered_platform_manifest(registration, monkeypat
     if case == "valid":
         assert runtime.prepare() == {"observed": True}
         assert calls[0][-1] == document["image_id"] and "--platform" in calls[0]
+        assert calls[0][calls[0].index("--ipc") + 1] == "private"
+        assert calls[0][calls[0].index("--cgroupns") + 1] == "private"
         assert calls[1] == ("container", "start", identity)
     else:
         with pytest.raises(ContractError, match="platform manifest is missing or differs"):
             runtime.prepare()
         assert len(calls) == int(case.endswith("created"))
         assert all(args[:2] != ("container", "start") for args in calls)
+
+
+@pytest.mark.parametrize("changed", [
+    {"PidMode": "host"}, {"IpcMode": "shareable"}, {"CgroupnsMode": "host"}, {"CgroupnsMode": None},
+    {"SecurityOpt": ["no-new-privileges", "seccomp=unconfined"]},
+    {"GroupAdd": ["10"]}, {"Devices": [{"PathOnHost": "/dev/example"}]},
+    {"Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=16m", "/etc": "rw"}},
+    {"Tmpfs": {"/tmp": "rw,nosuid,nodev,size=16m"}},
+    {"Tmpfs": {"/tmp": None}},
+])
+def test_an_existing_container_with_an_unenrolled_runtime_boundary_is_not_started(registration, monkeypatch, changed):
+    document, profile, clock = registration
+    runtime = LinuxVmOciRuntime(document, profile, clock=clock)
+    observed = {
+        "Id": "4" * 64, "Name": "/" + runtime.name, "Image": document["image_id"],
+        "State": {"Status": "created", "Running": False},
+        "Config": {"Labels": runtime.labels, "User": "10001:10001"},
+        "HostConfig": {"SecurityOpt": ["no-new-privileges"], "IpcMode": "private", "CgroupnsMode": "private",
+                       "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=16m"},
+                       **changed},
+        "NetworkSettings": {"Networks": {}},
+    }
+    monkeypatch.setattr(runtime, "_host_and_network", lambda: "owned-net")
+    monkeypatch.setattr(runtime, "_container", lambda: observed)
+    monkeypatch.setattr(runtime, "_docker", lambda *_: pytest.fail("An unqualified container was changed"))
+    with pytest.raises(ContractError, match="VM workload isolation"):
+        runtime.prepare()
 
 
 @pytest.mark.parametrize("alteration, expected", [
