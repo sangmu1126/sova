@@ -2,12 +2,14 @@
 
 from contextlib import nullcontext
 
+from sova_security.adapters.documents import document_hash
+
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, lock_app_evidence, observation_text
 from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
-from sova.domain.contracts import ContractError, document_hash
+from sova.domain.contracts import ContractError
 from sova.domain.placement import PLACEMENT_VERIFIER, placement_requirements, validate_placement
 
 
