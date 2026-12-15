@@ -48,3 +48,5 @@
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/recorded-gate-browser-checked.Y9wgE8/results`에 있다. 실행·브라우저·화면 SHA-256은 `720a361da00ac947cef894f1f34374578700ec9bddf5521eee31769e6c890072`, `000233ee7c55727bc85c8dec39267e5020d6209faae18a5f514a0cf2277cc7e7`, `0fb8f14f94fc3e8f8f8f06c686cc95563198088677fe7ae7225df4c08eeb8071`이다. 프로그램 회귀의 실행 SHA-256은 `4e6b546be47eba043a3b004dd2fb53aa7880149641f574ef5c5b3ecfed6e3297`이다.
 
 `5eb254f`에 포함된 감사 연결은 같은 권한 전환 트랜잭션에서 `program_gate_confirmed` 기록에 영수증 SHA-256을 추가한다. 전용 감사 로그인으로 읽은 해시·권한 개정번호와 브라우저에 표시된 값을 대조했다. 감사 로그인으로 원본 권한 이력 테이블을 열려는 요청은 거부됐다. 실행 보고서 SHA-256은 `f85502bf55a1a73b3fbfc3916ce53486871ff94dc6387c3b445eb0ff5b24be71`이고, 화면의 SHA-256은 `025ae6c4c6102a79dabc2d1a74ca7cdefd5a8efb1e5321989443e7a316f66ebf`이다.
+
+`59b9c6e`에서 실제 로그인과 계획 조회를 반복해 390px 너비에서도 영수증을 한 영역 안에서 읽을 수 있음을 확인했다. 콘솔 회귀 171개와 타입 검사·빌드·서식 검사도 통과했다. 실제 브라우저 원문은 `local-dev-records/sova-dec15-next.dGIJIc/mobile-gate-audit-final.Pl5zny/results`에 있다. 실행·화면 SHA-256은 `a2e5045c16250f580e6f21d6db4bacf3d9a55c709f8858f8d1de1618af714f64`, `ecd6400ee51fa390d5d6072b04774f7128ce69e0bc3cfdea4fcf7436584dd42b`이다.
