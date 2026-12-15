@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
 # Pin the vendor's patched versions and verify packages through apk's signed index.
 RUN apk add --no-cache 'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' \
-    'krb5-libs=1.22.3-r0' 'zlib=1.4-r0' 'sqlite-libs=3.54.1-r0' \
+    'krb5-libs=1.22.4-r0' 'zlib=1.4-r0' 'sqlite-libs=3.54.1-r0' \
     'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0'
 COPY requirements.lock /app/requirements.lock
 RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock \
