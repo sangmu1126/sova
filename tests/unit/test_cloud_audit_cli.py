@@ -52,12 +52,14 @@ def test_observer_database_requires_one_verified_endpoint(tmp_path, options):
         cloud_audit.connection_factory(path)
 
 
-def test_audit_cli_errors_do_not_echo_provider_payloads(monkeypatch, capsys):
+def test_audit_cli_errors_do_not_echo_provider_payloads(tmp_path, monkeypatch, capsys):
     def fail(*_args, **_options):
         raise RuntimeError("payload example includes a protected field")
 
-    monkeypatch.setattr(cloud_audit, "collect", fail)
-    assert main(["collect-cloud-audit", "--registration", "one", "--registration-sha256", "two",
-                 "--dsn-file", "three"]) == 2
+    path, fingerprint = private(tmp_path / "audit.json", json.dumps(REGISTRATION))
+    monkeypatch.setattr(cloud_audit, "connection_factory", fail)
+    assert main(["collect-cloud-audit", "--registration", str(path), "--registration-sha256", fingerprint,
+                 "--dsn-file", "db"]) == 2
     emitted = capsys.readouterr()
-    assert "coverage remains unknown" in emitted.err and "payload" not in emitted.err and emitted.out == ""
+    assert "at registration" in emitted.err and "coverage remains unknown" in emitted.err
+    assert "payload" not in emitted.err and emitted.out == ""

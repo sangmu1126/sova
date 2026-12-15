@@ -10,6 +10,14 @@ from sova.domain.contracts import ContractError, digest, identifier
 from sova.domain.json_documents import json_document
 
 
+class AuditCollectionIncomplete(ContractError):
+    """Sanitized progress for a failed run that may have appended some events."""
+
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__("Cloud audit collection incomplete")
+
+
 def registration(path, expected_digest):
     raw = private_text(path, limit=32_768)
     if sha256(raw.encode()).hexdigest() != digest(expected_digest):
@@ -68,16 +76,8 @@ def connection_factory(path):
     return connect
 
 
-def collect(path, expected_digest, dsn_path, *, aws_profile=None):
-    from sova.adapters.postgres_change_feed import PostgresExternalChangeObserver
-
-    document = registration(path, expected_digest)
-    feed = PostgresExternalChangeObserver(connection_factory(dsn_path))
-    options = {key: document[key] for key in ("tenant_id", "application_id", "collector_id", "resources")}
-    provider = document["provider"]
-    feed.require_bindings(provider=provider, **options)
-    options.update(feed=feed, clock=lambda: datetime.now(UTC), lookback=timedelta(minutes=document["lookback_minutes"]))
-    if provider == "aws":
+def provider_collector(document, aws_profile, options):
+    if document["provider"] == "aws":
         import boto3
         from botocore.config import Config
         from sova.adapters.aws_cloudtrail_collector import AwsCloudTrailCollector
@@ -88,15 +88,33 @@ def collect(path, expected_digest, dsn_path, *, aws_profile=None):
         identity = session.client("sts", config=limits).get_caller_identity()
         if identity.get("Account") != document["account_id"]:
             raise ContractError("Audit reader AWS account does not match its registration")
-        collector = AwsCloudTrailCollector(cloudtrail=session.client("cloudtrail", config=limits), **options)
-    else:
-        from sova.adapters.gcp_audit_log_collector import GcpAuditLogCollector
-        from sova.adapters.gcp_rest import GcpRest
+        return AwsCloudTrailCollector(cloudtrail=session.client("cloudtrail", config=limits), **options)
 
-        if aws_profile is not None:
-            raise ContractError("AWS profile cannot be used for a Google Cloud audit reader")
-        collector = GcpAuditLogCollector(rest=GcpRest.default(document["project"]), **options)
+    from sova.adapters.gcp_audit_log_collector import GcpAuditLogCollector
+    from sova.adapters.gcp_rest import GcpRest
 
-    counts = Counter(str(event.kind) for event in collector.poll())
+    if aws_profile is not None:
+        raise ContractError("AWS profile cannot be used for a Google Cloud audit reader")
+    return GcpAuditLogCollector(rest=GcpRest.default(document["project"]), **options)
+
+
+def collect(path, expected_digest, dsn_path, *, aws_profile=None):
+    from sova.adapters.postgres_change_feed import PostgresExternalChangeObserver
+
+    stage = "registration"
+    try:
+        document = registration(path, expected_digest)
+        feed = PostgresExternalChangeObserver(connection_factory(dsn_path))
+        options = {key: document[key] for key in ("tenant_id", "application_id", "collector_id", "resources")}
+        provider = document["provider"]
+        stage = "database_binding"
+        feed.require_bindings(provider=provider, **options)
+        options.update(feed=feed, clock=lambda: datetime.now(UTC), lookback=timedelta(minutes=document["lookback_minutes"]))
+        stage = "provider_connection"
+        collector = provider_collector(document, aws_profile, options)
+        stage = "inventory_and_append"
+        counts = Counter(str(event.kind) for event in collector.poll())
+    except Exception:
+        raise AuditCollectionIncomplete(stage) from None
     return {"provider": provider, "new_observations": sum(counts.values()), "counts_by_kind": dict(counts),
             "coverage": "UNKNOWN", "observational_only": True, "authorizes_execution": False}

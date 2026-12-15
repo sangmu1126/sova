@@ -119,13 +119,13 @@ def main(argv=None):
     try:
         now = datetime.now(timezone.utc)
         if args.command == "collect-cloud-audit":
-            from sova.interfaces.cloud_audit import collect
+            from sova.interfaces.cloud_audit import AuditCollectionIncomplete, collect
 
             try:
                 result = collect(args.registration, args.registration_sha256, args.dsn_file,
                                  aws_profile=args.aws_profile)
-            except Exception:
-                print("Sova: cloud audit collection incomplete; coverage remains unknown", file=sys.stderr)
+            except AuditCollectionIncomplete as error:
+                print(f"Sova: cloud audit collection incomplete at {error.stage}; coverage remains unknown", file=sys.stderr)
                 return 2
             print(json.dumps(result, sort_keys=True))
             return 0
