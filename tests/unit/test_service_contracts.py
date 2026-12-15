@@ -93,6 +93,26 @@ def test_unknown_fields_schema_and_duplicate_keys_are_rejected():
         ServiceContract('{"metadata":{},"metadata":{}}')
 
 
+def test_client_workload_profile_is_exact_and_requires_program_gating():
+    original = example_service_contract()
+    data = original.document
+    availability = data["spec"]["availability"]
+    profile = {"sha256": "b" * 64, "scheduled_requests": 3600}
+    availability["client_workload_profile"] = profile
+    with pytest.raises(ContractError, match="independent migration program gate"):
+        ServiceContract.from_document(data)
+    data["spec"]["security"]["program_gate_required"] = True
+    assert ServiceContract.from_document(data).document["spec"]["availability"]["client_workload_profile"] == profile
+    for patch in ({"scheduled_requests": True}, {"scheduled_requests": 10001}, {"sha256": "wrong"}, {"extra": 1}):
+        availability["client_workload_profile"] = profile | patch
+        with pytest.raises(ContractError):
+            ServiceContract.from_document(data)
+    availability["client_workload_profile"] = profile
+    availability["min_fenced_intake_receipts"] = 3601
+    with pytest.raises(ContractError, match="exceeds the supported workload bound"):
+        ServiceContract.from_document(data)
+
+
 def test_partition_requires_explicit_boundary_and_no_cross_partition_writes():
     data = example_service_contract().document
     data["spec"]["migration"]["units"] = {

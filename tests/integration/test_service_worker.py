@@ -92,7 +92,8 @@ def protection_for(tenant, app, now):
 
 
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
-             program_gate=False, service_level_policy=None, telemetry_window_policy=None, independent_placement=False):
+             program_gate=False, service_level_policy=None, telemetry_window_policy=None,
+             independent_placement=False, client_workload_profile=None):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = "tenant-" + uuid4().hex
@@ -106,6 +107,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["availability"]["min_fenced_intake_receipts"] = 1
     if pause_budget_ms is not None:
         data["spec"]["availability"]["max_write_admission_pause_ms"] = pause_budget_ms
+    if client_workload_profile is not None:
+        data["spec"]["availability"]["client_workload_profile"] = client_workload_profile
     if service_level_policy is not None:
         data["spec"]["availability"]["post_change_slo"] = service_level_policy
     if telemetry_window_policy is not None:
@@ -419,7 +422,9 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     policy = {"probe_sha256": sha256(b"TLS GET /orders exact previously committed receipt").hexdigest(),
               "window_seconds": 10, "minimum_requests": 8, "latency_ms": 500,
               "maximum_error_ppm": 0, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 0}
-    h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy)
+    workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
+                 client_workload_profile={"sha256": workload, "scheduled_requests": 2})
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
@@ -437,7 +442,6 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
             "Incident reviewed", "release-proof", "e" * 64, hold.raised_at, hold.raised_at + timedelta(minutes=5),
         ))
 
-    workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
     stack = ExitStack()
     request.addfinalizer(stack.close)
     client_journal = RequestJournal.create(tmp_path / "program-client.sqlite", run_id=reference.run_id,
@@ -562,6 +566,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                     availability=h["world"]["contract"].document["spec"]["availability"])
     real_receipt, verdict, private_report = build_completion_report(**receipts)
     assert verdict == VerificationResult.PASS and real_receipt["scheduled"] == 2
+    assert real_receipt["workload_profile_sha256"] == workload
+    assert json.loads(private_report)["required_workload_profile"] == {"sha256": workload, "scheduled_requests": 2}
     assert real_receipt["fenced_intake"]["confirmed"] == 1
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
     unobserved, unavailable, _ = build_completion_report(**(receipts | {"fenced_intake": None}))
@@ -573,6 +579,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert verdict == VerificationResult.FAIL
     with pytest.raises(ContractError, match="another run or workload"):
         build_completion_report(**(receipts | {"reference": replace(reference, run_id="foreign-run")}))
+    with pytest.raises(ContractError, match="differs from the registered profile"):
+        build_completion_report(**(receipts | {"workload_profile_digest": "0" * 64}))
     missing, verdict, _ = build_completion_report(**(receipts | {"scheduled": 3}))
     assert verdict == VerificationResult.UNKNOWN and set(missing) == {"report_sha256"}
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
@@ -613,6 +621,13 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                            service_level=(signed_too_early, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must bracket the confirmed traffic handoff"):
         drive()
+    shortened_sample = real_receipt | {field: 1 for field in (
+        "scheduled", "first_attempt_accepted", "client_confirmed", "database_reconciled",
+    )}
+    for wrong in (shortened_sample, real_receipt | {"workload_profile_sha256": "0" * 64}):
+        with pytest.raises(ContractError, match="does not match the registered program"):
+            publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+                                   client_observation=(wrong, VerificationResult.PASS))
     shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
     publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(shortened, VerificationResult.PASS),
@@ -671,6 +686,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     verified = report()
     assert verified["status"] == "verified" and all(len(value) == 64 for value in verified["phase_receipts"].values())
     assert len(set(verified["phase_receipts"].values())) == 2
+    current = h["plane"].migration_readiness(auditor, h["app"], profile)["report"]
+    completion, = (row["proof"]["client_completion"] for area in current["areas"] for row in area["requirements"]
+                   if "client_completion" in row.get("proof", {}))
+    assert (completion["workload_profile_sha256"], completion["requests"]) == (workload, 2)
     gate_history = h["plane"].plan_detail(auditor, h["app"], h["plan"].plan_id)["recorded_gate_checks"]
     assert [item["phase"] for item in gate_history] == ["stabilized", "before_activation"]
     assert gate_history[0]["authority_revision"] > gate_history[1]["authority_revision"]

@@ -18,6 +18,7 @@ from sova.domain.telemetry_window import POLICY_FIELD as TELEMETRY_WINDOW, check
 
 MAX_CONTRACT_BYTES = 65536
 MAX_SAFE_INTEGER = 2**53 - 1
+MAX_CLIENT_WORKLOAD_REQUESTS = 10000
 
 
 class MigrationProfile(StrEnum):
@@ -199,16 +200,24 @@ def _validate(data):
             "latency_budget_ref",
             "read_consistency_during_handoff",
         ),
-        ("min_fenced_intake_receipts", "post_change_slo", TELEMETRY_WINDOW),
+        ("min_fenced_intake_receipts", "client_workload_profile", "post_change_slo", TELEMETRY_WINDOW),
     )
     for key in ("max_write_admission_pause_ms", "max_client_completion_wait_ms"):
         _integer(availability[key])
     _text(availability["latency_budget_ref"])
     _text(availability["read_consistency_during_handoff"])
+    if "client_workload_profile" in availability:
+        profile = availability["client_workload_profile"]
+        _object(profile, ("sha256", "scheduled_requests"))
+        digest(profile["sha256"])
+        _integer(profile["scheduled_requests"], minimum=1)
+        if profile["scheduled_requests"] > MAX_CLIENT_WORKLOAD_REQUESTS:
+            raise ContractError("Client workload profile exceeds the supported request count")
     if "min_fenced_intake_receipts" in availability:
         minimum = availability["min_fenced_intake_receipts"]
         _integer(minimum, minimum=1)
-        if minimum > 10000:
+        profile = availability.get("client_workload_profile", {})
+        if minimum > profile.get("scheduled_requests", MAX_CLIENT_WORKLOAD_REQUESTS):
             raise ContractError("Fenced intake sample requirement exceeds the supported workload bound")
     security = spec["security"]
     _object(security, ("required_controls",), ("protection_policies", "program_gate_required"))
@@ -217,6 +226,8 @@ def _validate(data):
         _boolean(security["program_gate_required"])
     if "min_fenced_intake_receipts" in availability and security.get("program_gate_required") is not True:
         raise ContractError("Fenced intake verification requires the independent migration program gate")
+    if "client_workload_profile" in availability and security.get("program_gate_required") is not True:
+        raise ContractError("A pinned client workload profile requires the independent migration program gate")
     if "post_change_slo" in availability:
         if security.get("program_gate_required") is not True:
             raise ContractError("Post-change SLO verification requires the independent migration program gate")

@@ -242,6 +242,27 @@ it("shows only current measured client completions within the registered budgets
       ...proof,
       client_completion: {
         ...client_completion,
+        fenced_intake,
+        workload_profile_sha256: "a".repeat(64),
+      },
+    },
+  });
+  expect(() => readiness(f, now)).not.toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: {
+        ...client_completion,
+        workload_profile_sha256: "unregistered-profile",
+      },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: {
+        ...client_completion,
         fenced_intake: { ...fenced_intake, confirmed: 121 },
       },
     },

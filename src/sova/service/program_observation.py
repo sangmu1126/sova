@@ -115,6 +115,7 @@ def _public_client_completion(artifact, availability):
         "write_admission_pause_ms": observed["write_admission_pause_ms"],
         "write_pause_budget_ms": availability["max_write_admission_pause_ms"],
         **({"fenced_intake": observed["fenced_intake"]} if "fenced_intake" in observed else {}),
+        **({"workload_profile_sha256": observed["workload_profile_sha256"]} if "workload_profile_sha256" in observed else {}),
     }
 
 

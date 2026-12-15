@@ -17,6 +17,7 @@ from sova.domain.migration_program import (
     write_admission_pause_bound_ms,
 )
 from sova.domain.plans import LifecyclePlan
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
 from sova.qualification.requests import measured_receipt, reconcile
 
 _MAX_FENCED_ROWS = 10000
@@ -99,9 +100,12 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     """
     if (not isinstance(reference, MigrationProgramReference) or not isinstance(plan, LifecyclePlan)
             or type(scheduled) is not int
-            or not 1 <= scheduled <= 10000):
+            or not 1 <= scheduled <= MAX_CLIENT_WORKLOAD_REQUESTS):
         raise ContractError("A registered bounded migration workload is required")
     digest(workload_profile_digest)
+    profile = availability.get("client_workload_profile")
+    if profile is not None and workload_profile_digest != profile["sha256"]:
+        raise ContractError("The client workload differs from the registered profile")
     scope = journal["scope"]
     if (scope["tenant_id"], scope["run_id"], scope["profile_digest"]) != (
             plan.tenant_id, reference.run_id, workload_profile_digest):
@@ -166,6 +170,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         report["version"] = 3
         report["fenced_intake"] = fenced_intake
         fenced_confirmed = _confirmed_fenced_intake(fenced_intake, reference, plan, admission_window, admitted)
+    if profile is not None:
+        report["required_workload_profile"] = profile
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
     evidence = {
         "method": CLIENT_COMPLETION_METHOD,
@@ -176,6 +182,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         "maximum_completion_ms": ceil(max(total_times)) if entirely_measured else None,
         "write_admission_pause_ms": pause_ms,
     }
+    if profile is not None:
+        evidence["workload_profile_sha256"] = workload_profile_digest
     if minimum is not None:
         if fenced_intake is None or fenced_confirmed < minimum:
             return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report

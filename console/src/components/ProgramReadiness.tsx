@@ -288,6 +288,19 @@ export function ProgramReadiness({
                             /{" "}
                             {req.proof.client_completion.write_pause_budget_ms}
                             ms
+                            {req.proof.client_completion
+                              .workload_profile_sha256 && (
+                              <>
+                                <br />
+                                부하 프로필{" "}
+                                <code>
+                                  {
+                                    req.proof.client_completion
+                                      .workload_profile_sha256
+                                  }
+                                </code>
+                              </>
+                            )}
                             {req.proof.client_completion.fenced_intake && (
                               <>
                                 <br />

@@ -535,10 +535,13 @@ def _within_client_completion_budget(observation, availability):
         "client_confirmed", "database_reconciled", "maximum_completion_ms", "write_admission_pause_ms",
     }
     minimum = availability.get("min_fenced_intake_receipts")
+    profile = availability.get("client_workload_profile")
     method = CLIENT_COMPLETION_METHOD
     if minimum is not None:
         fields.add("fenced_intake")
         method = FENCED_INTAKE_COMPLETION_METHOD
+    if profile is not None:
+        fields.add("workload_profile_sha256")
     if (set(observation) != fields or observation["method"] != method
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
@@ -550,6 +553,10 @@ def _within_client_completion_budget(observation, availability):
     total = observation["scheduled"]
     counts = (observation[key] for key in ("first_attempt_accepted", "client_confirmed", "database_reconciled"))
     if type(total) is not int or not 1 <= total <= 1_000_000:
+        return False
+    if profile is not None and (observation["workload_profile_sha256"], total) != (
+        profile["sha256"], profile["scheduled_requests"],
+    ):
         return False
     if minimum is not None:
         witness = observation["fenced_intake"]
