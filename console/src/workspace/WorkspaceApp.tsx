@@ -78,6 +78,15 @@ type Detail = {
     approved_by: string;
     expires_at: string;
   }[];
+  recorded_gate_checks?:
+    | {
+        phase: "before_activation" | "stabilized";
+        authority_revision: number;
+        verified_at: string;
+        evidence_count: number;
+        receipt_sha256: string;
+      }[]
+    | null;
   authorizes_execution: false;
 };
 const kinds = [
@@ -104,6 +113,29 @@ async function readPlan(application: string, planId: string) {
   );
   if (detail.authorizes_execution !== false || detail.plan_id !== planId)
     throw new Error("계획 결속을 확인하지 못했습니다.");
+  const history = detail.recorded_gate_checks;
+  if (
+    history !== undefined &&
+    (!Array.isArray(history) ||
+      history.length > 8 ||
+      !history.every(
+        (check, index) =>
+          check &&
+          ["before_activation", "stabilized"].includes(check.phase) &&
+          Number.isSafeInteger(check.authority_revision) &&
+          check.authority_revision > 0 &&
+          (index === 0 ||
+            history[index - 1].authority_revision > check.authority_revision) &&
+          typeof check.verified_at === "string" &&
+          Number.isFinite(Date.parse(check.verified_at)) &&
+          Number.isSafeInteger(check.evidence_count) &&
+          check.evidence_count >= 1 &&
+          check.evidence_count <= 256 &&
+          typeof check.receipt_sha256 === "string" &&
+          /^[a-f0-9]{64}$/.test(check.receipt_sha256),
+      ))
+  )
+    return { ...detail, recorded_gate_checks: null };
   return detail;
 }
 
@@ -1056,6 +1088,32 @@ export function WorkspaceApp() {
                     plan={detail.plan_id}
                     digest={detail.plan_digest}
                   />
+                  {detail.recorded_gate_checks === null && (
+                    <p className="workspace-muted">
+                      검증 이력을 확인하지 못했습니다.
+                    </p>
+                  )}
+                  {!!detail.recorded_gate_checks?.length && (
+                    <details>
+                      <summary>이전에 사용한 검증 근거</summary>
+                      <ul>
+                        {detail.recorded_gate_checks.map((check) => (
+                          <li key={check.authority_revision}>
+                            <b>
+                              {check.phase === "before_activation"
+                                ? "목적지 활성화 전"
+                                : "안정화 완료"}
+                            </b>{" "}
+                            · 검증 {check.evidence_count}건 ·{" "}
+                            {new Date(check.verified_at).toLocaleString(
+                              "ko-KR",
+                            )}{" "}
+                            · 영수증 <code>{check.receipt_sha256}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                   <PlanPlacement
                     key={"placement-" + detail.plan_digest}
                     path={`${base}/plans/${segment(detail.plan_id)}`}
