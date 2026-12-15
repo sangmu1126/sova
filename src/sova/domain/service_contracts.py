@@ -11,6 +11,7 @@ import hashlib
 
 from sova.domain.json_documents import json_document
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier
+from sova.domain.post_change_slo import check_policy as check_post_change_slo
 
 
 MAX_CONTRACT_BYTES = 65536
@@ -196,7 +197,7 @@ def _validate(data):
             "latency_budget_ref",
             "read_consistency_during_handoff",
         ),
-        ("min_fenced_intake_receipts",),
+        ("min_fenced_intake_receipts", "post_change_slo"),
     )
     for key in ("max_write_admission_pause_ms", "max_client_completion_wait_ms"):
         _integer(availability[key])
@@ -214,6 +215,10 @@ def _validate(data):
         _boolean(security["program_gate_required"])
     if "min_fenced_intake_receipts" in availability and security.get("program_gate_required") is not True:
         raise ContractError("Fenced intake verification requires the independent migration program gate")
+    if "post_change_slo" in availability:
+        if security.get("program_gate_required") is not True:
+            raise ContractError("Post-change SLO verification requires the independent migration program gate")
+        check_post_change_slo(availability["post_change_slo"])
     if "protection_policies" in security:
         _protection_policies(security["protection_policies"])
     _object(spec["residency"], ("business_data", "backups", "audit", "ai_inputs"))

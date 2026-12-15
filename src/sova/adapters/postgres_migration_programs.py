@@ -24,6 +24,7 @@ from sova.domain.contracts import ContractError, digest, identifier
 from sova.domain.evidence import EvidenceRecord, VerificationResult, evaluate_gate
 from sova.domain.json_documents import json_document
 from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest
+from sova.domain import post_change_slo
 from sova.ports.plans import RecordNotFound, RepositoryConflict
 
 
@@ -130,8 +131,11 @@ class PostgresMigrationProgramRepository:
         due = {item.obligation_id: item for item in binding.required_obligations(binding.plan)}
         if any(record.obligation_id in due and record.observed_at < binding.program.issued_at for record in evidence):
             raise ContractError("Migration evidence predates the current program")
-        refs = [{"obligation_id": record.obligation_id, "artifact_digest": record.artifact_digest}
+        due_records = {record.evidence_id: record for record in evidence if record.obligation_id in due}
+        refs = [{"id": record.evidence_id, "obligation_id": record.obligation_id, "artifact_digest": record.artifact_digest}
                 for record in evidence if record.obligation_id in due]
+        if len(due_records) != len(refs):
+            raise ContractError("Each migration phase evidence ID must be unique")
         if not refs:
             if binding.program.run_digest is not None:
                 raise ContractError("The compiled run has no phase evidence")
@@ -143,22 +147,23 @@ class PostgresMigrationProgramRepository:
             and record.result == VerificationResult.PASS
         }
         app = binding.plan.application_id
-        rows = conn.execute("""SELECT x.obligation_id, x.artifact_digest, h.digest, o.document,
+        rows = conn.execute("""SELECT x.id, x.obligation_id, x.artifact_digest, h.digest, o.document,
                 CASE WHEN x.obligation_id = ANY(%s::text[]) THEN
                     r.canonical::jsonb #> '{spec,availability}' END
-                FROM jsonb_to_recordset(%s::jsonb) AS x(obligation_id text, artifact_digest text)
+                FROM jsonb_to_recordset(%s::jsonb) AS x(id text, obligation_id text, artifact_digest text)
                 JOIN sova_control.registration_heads h ON h.tenant_id=%s AND h.subject_id=%s
                     AND h.kind='service_contract'
                 JOIN sova_control.registrations r ON r.tenant_id=h.tenant_id AND r.subject_id=h.subject_id
                     AND r.kind=h.kind AND r.revision=h.revision AND r.digest=h.digest
                 JOIN sova_control.evidence_observations o ON o.tenant_id=h.tenant_id
                     AND o.application_id=h.subject_id AND o.artifact_digest=x.artifact_digest
-                    AND o.obligation_id=x.obligation_id""", (sorted(receipts_due), Jsonb(refs), self.tenant_id, app)).fetchall()
+                    AND o.obligation_id=x.obligation_id""",
+            (sorted(receipts_due | {post_change_slo.OBLIGATION}), Jsonb(refs), self.tenant_id, app)).fetchall()
         program_sha256 = binding.program.fingerprint
         if len(rows) != len(refs):
             raise ContractError("Migration evidence is not bound to the current program and service contract")
-        runs = []
-        for obligation, artifact_digest, contract, artifact, availability in rows:
+        runs, service_levels = [], []
+        for evidence_id, obligation, artifact_digest, contract, artifact, availability in rows:
             document = json_document(artifact, 65536)
             if ((binding.program.service_contract_digest is not None and contract != binding.program.service_contract_digest)
                     or sha256(artifact.encode()).hexdigest() != artifact_digest
@@ -167,6 +172,10 @@ class PostgresMigrationProgramRepository:
                         require_client_receipts=obligation in receipts_due, availability=availability,
                     )):
                 raise ContractError("Migration evidence is not bound to the current program and service contract")
+            record = due_records[evidence_id]
+            if post_change_slo.applies(record, availability):
+                post_change_slo.require_bound_observation(record, binding.program, availability, document["observation"])
+                service_levels.append(document["observation"])
             runs.append(document.get("run"))
         run = runs[0]
         if any(value != run for value in runs):
@@ -174,8 +183,9 @@ class PostgresMigrationProgramRepository:
         run_digest = program_run_digest(run) if run is not None else None
         if binding.program.run_digest is not None and run_digest != binding.program.run_digest:
             raise ContractError("Phase evidence differs from the compiled migration run")
-        if run is not None and operation_id is not None:
-            self._require_operation_run(conn, binding, operation_id, run)
+        cutover_at = self._require_operation_run(conn, binding, operation_id, run) if run is not None and operation_id is not None else None
+        if service_levels and (cutover_at is None or any(not post_change_slo.brackets_cutover(item, cutover_at) for item in service_levels)):
+            raise ContractError("Service level windows must bracket the verified cutover phase")
         return run_digest
 
     def _require_operation_run(self, conn, binding, operation_id, run):
@@ -187,7 +197,7 @@ class PostgresMigrationProgramRepository:
             from sova.adapters.postgres_operations import PostgresOperationRepository
 
             try:
-                _, cutover = self._get_phase_completion(
+                operation, cutover = self._get_phase_completion(
                     conn, PostgresOperationRepository(self.lifecycle), binding.plan.application_id, run["cutover_operation_id"],
                 )
             except RecordNotFound:
@@ -195,6 +205,7 @@ class PostgresMigrationProgramRepository:
             if (cutover.phase != MigrationPhase.CUTOVER or cutover.program_digest != binding.program.fingerprint
                     or cutover.run_digest != program_run_digest(run)):
                 raise ContractError("The signed migration run has no matching cutover")
+            return operation.state.updated_at
 
     @staticmethod
     def _current_phase_proofs(binding, evidence, now):

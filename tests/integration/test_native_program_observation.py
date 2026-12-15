@@ -194,6 +194,101 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
 
 
 
+def test_native_post_change_slo_requires_bound_windows_before_showing_pass(service):
+    from sova.domain import post_change_slo
+    from sova.domain.service_contracts import ServiceContract
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    source = ResourceScope(tenant, app, "cloud-a", "orders")
+    target = replace(source, environment_id="onprem")
+    revisions = RevisionSet(*("a" * 64,) * 4)
+    issued = plane.clock() - timedelta(minutes=3)
+    valid_until = issued + timedelta(minutes=10)
+    observed = issued + timedelta(minutes=2)
+    run = {"run_id": "slo-run", "cutover_operation_id": "slo-shift", "postcheck_operation_id": "slo-watch"}
+    policy = {"probe_sha256": "b" * 64, "window_seconds": 30, "minimum_requests": 40, "latency_ms": 250,
+              "maximum_error_ppm": 20_000, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 200_000}
+    document = service["world"]["contract"].document
+    document["spec"]["availability"]["post_change_slo"] = policy
+    with pytest.raises(ContractError, match="independent migration program"):
+        ServiceContract.from_document(document)
+    document["spec"]["security"]["program_gate_required"] = True
+    registered = plane.register(service["people"][Role.REGISTRAR], "service_contract", app,
+                                registry_codec.encode(ServiceContract.from_document(document)), expected_revision=0)
+    program = six_area_program(source, target, revisions, issued_at=issued, valid_until=valid_until, run=run)
+    lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+    PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="test-publisher")
+    obligation = next(row.obligation for row in program.requirements if row.obligation.obligation_id == post_change_slo.OBLIGATION)
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="slo-observer", key_id="slo-key")
+    trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+                         (obligation.verifier_version,), issued, valid_until)
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(
+        VerifierTrustChange(tenant, app, 1, trust, "requester", "approver", "service level observer", issued, valid_until),
+    )
+    spec = {"program_sha256": program.fingerprint, "contract_sha256": registered.digest,
+            "issuers": {obligation.verifier_version: signer.issuer_id}, "run": run}
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None,
+                                     "cost": None, "migration_program": spec}])
+    idp = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=idp.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}/migration-readiness"
+    publish_url = url.replace("migration-readiness", "migration-observations")
+
+    def window(environment, start, requests, errors, fast, report):
+        return {"environment_id": environment, "started_at": (issued + timedelta(seconds=start)).isoformat(),
+                "ended_at": (issued + timedelta(seconds=start + 30)).isoformat(), "requests": requests,
+                "errors": errors, "within_latency": fast, "report_sha256": report * 64}
+
+    measurement = {"method": post_change_slo.METHOD, "probe_sha256": policy["probe_sha256"], "latency_ms": 250,
+                   "before": window("cloud-a", 10, 100, 1, 97, "c"),
+                   "after": window("onprem", 80, 100, 2, 95, "d")}
+    cases = (
+        {"report_sha256": "c" * 64},
+        measurement | {"after": measurement["after"] | {"errors": 3}},
+        measurement | {"after": measurement["after"] | {"within_latency": 94}},
+        measurement | {"after": window("onprem", 80, 75, 0, 75, "d")},
+        measurement | {"after": window("onprem", 80, 100, 2, 95, "c")},
+        measurement | {"after": window("cloud-a", 80, 100, 2, 95, "d")},
+        measurement | {"after": window("onprem", 91, 100, 2, 95, "d")},
+        measurement | {"before": window("cloud-a", -1, 100, 1, 97, "c")},
+        measurement | {"probe_sha256": "f" * 64},
+    )
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
+        def publish(index, facts, expected):
+            captured = observed + timedelta(microseconds=index)
+            artifact = bind_program_observation(program, registered.digest, obligation.obligation_id, facts, run=run)
+            fingerprint = sha256(observation_text(artifact).encode()).hexdigest()
+            proof = EvidenceRecord(f"slo-result-{index}", obligation.obligation_id, target, revisions,
+                                   obligation.verifier_version, captured, valid_until, VerificationResult.PASS,
+                                   "controlled-slo-observation", fingerprint)
+            envelope = signer.sign(proof, issued_at=captured)
+            response = client.post(publish_url, headers=idp.token(tenant, "attestor"),
+                                   json={"envelope": envelope.document, "artifact": artifact})
+            assert response.status_code == expected, response.text
+            return envelope, artifact
+
+        def read():
+            response = client.get(url, headers=idp.token(tenant, "auditor"))
+            assert response.status_code == 200 and response.json()["report"]["execution_authorized"] is False
+            return next(row for area in response.json()["report"]["areas"] for row in area["requirements"]
+                        if row["id"] == obligation.obligation_id)
+
+        for index, case in enumerate(cases):
+            publish(index, case, 422)
+        assert read()["result"] == "unknown"
+        valid = len(cases)
+        publish(valid, measurement, 201)
+        report = read()
+        assert report["result"] == "pass" and report["proof"]["service_level"] == measurement
+        stale, raw = publish(valid + 1, cases[0], 422)
+        PostgresEvidenceObservations(service["connect"], tenant_id=tenant).record(app, obligation.obligation_id, raw)
+        PostgresSignedEvidence(service["connect"], tenant_id=tenant).save_envelope(stale)
+        report = read()
+        assert report["result"] == "unknown" and "proof" not in report
+    assert post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=75))
+    assert not post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=85))
+
+
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):
     plane, tenant, app = service["plane"], service["tenant"], service["app"]
     contract = service["world"]["contract"]

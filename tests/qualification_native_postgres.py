@@ -969,7 +969,7 @@ def main(argv=None):
             client_report = output / "independent-program-client-report.json"
             observation = json.loads((output / "independent-program-client-observation.json").read_text())
             report["program_client_report_sha256"] = sha256(client_report.read_bytes()).hexdigest()
-            report["passed"] = (counts["tests"] == 5 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 6 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["scheduled"] == observation["first_attempt_accepted"]
                                 == observation["client_confirmed"] == observation["database_reconciled"] == 2)
