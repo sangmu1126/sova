@@ -11,7 +11,7 @@ from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
 from sova.adapters.postgres_effects import read_handoff_admission_window
-from sova.adapters.postgres_governance import PostgresSecurityHolds
+from sova.adapters.postgres_governance import PostgresSecurityHolds, lock_security_hold_set
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_operations import PostgresOperationRepository
 from sova.adapters.postgres_registrations import lock_service_contract
@@ -213,6 +213,15 @@ def _require_handoff_evidence_order(conn, document, operation, program, gate, ev
             raise ContractError("Program evidence predates its required handoff step")
 
 
+def _security_hold_snapshot(conn, lifecycle, application):
+    tenant = lifecycle.tenant_id
+    lock_security_hold_set(conn, tenant, application)
+    holds = PostgresSecurityHolds(lifecycle.connect, tenant_id=tenant)._active(conn, application)
+    released_at, = conn.execute("""SELECT max(recorded_at) FROM sova_control.security_hold_events
+        WHERE tenant_id=%s AND application_id=%s AND event_kind='released'""", (tenant, application)).fetchone()
+    return holds, released_at
+
+
 def require_handoff_program_gate(lifecycle, registrations, document, gate, *, worker_issuer, connection=None):
     """Read the exact contract and its signed, independent obligations for this effect."""
     reference = document["inputs"]["program_gate"]
@@ -225,6 +234,9 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
     try:
         with (lifecycle.transaction() if connection is None else nullcontext(connection)) as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
+            holds, released_at = _security_hold_snapshot(conn, lifecycle, application)
+            if holds:
+                raise ContractError("Active security hold blocks program verification")
             lock_service_contract(conn, tenant, application, shared=True)
             lock_app_evidence(conn, tenant, application, shared=True)
             program = programs._get_program(conn, application, spec["program_sha256"])
@@ -262,6 +274,8 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
             now = utc(conn.execute("SELECT clock_timestamp()").fetchone()[0])
             evidence = tuple(verifier.verify(item, expected_record=item.evidence, now=now) for item in envelopes
                              if item.evidence.observed_at >= program.issued_at)
+            if released_at is not None and any(record.observed_at <= released_at for record in evidence):
+                raise ContractError("Program evidence must be collected after the latest security hold release")
             _require_handoff_evidence_order(conn, document, operation, program, gate, evidence)
             if not program.assess(evidence, gate, now=now)["gate_accepted"]:
                 raise ContractError("Required program observations have not passed")
@@ -356,9 +370,12 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
         }
 
 
-def _run_verification(programs, lifecycle, application, program, run, report, observed_at, *, authority_for=None):
+def _run_verification(programs, lifecycle, application, program, run, report, observed_at, *,
+                      authority_for=None, hold_recheck=None):
     result = {"run_id": run["run_id"], "status": "incomplete", "reason": "evidence_missing",
               "phase_receipts": None}
+    if hold_recheck is not None:
+        return dict(result, reason=hold_recheck), None
     if not report["all_areas_verified"]:
         return result, None
     migration = next(area for area in report["areas"] if area["id"] == MigrationArea.MIGRATION)
@@ -419,6 +436,9 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         program = programs.get_program(application, spec["program_sha256"])
         if not _registered_program_matches(program, spec) or not program.issued_at <= utc(clock()) < program.valid_until:
             return unavailable()
+        with lifecycle.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            hold_snapshot = _security_hold_snapshot(conn, lifecycle, application)
         availability = before.document["spec"]["availability"]
         channels = _channels(program, issuers)
         envelopes, completions = _envelopes(lifecycle, application, channels, spec, availability)
@@ -444,9 +464,11 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                     verified.append(verifier.verify(envelope, expected_record=envelope.evidence, now=finish))
                 except ContractError:
                     continue
+        holds, released_at = hold_snapshot
+        current = tuple(record for record in verified if released_at is None or released_at < record.observed_at)
         # Cap the UI's lifetime at the first accepted evidence or trust expiry.
-        report = program.assess(tuple(verified), Gate.POSTFLIGHT, now=finish)
-        listed = {record.evidence_id: record for record in verified if record.observed_at <= finish < record.valid_until}
+        report = program.assess(current, Gate.POSTFLIGHT, now=finish)
+        listed = {record.evidence_id: record for record in current if record.observed_at <= finish < record.valid_until}
         proof_expirations = []
         for area in report["areas"]:
             for row in area["requirements"]:
@@ -465,8 +487,14 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                      *(change.trust.valid_until for change in trusts.values() if finish < change.trust.valid_until))
         subject = None
         if "run" in spec:
+            hold_recheck = None
+            if holds:
+                hold_recheck = "active_security_hold"
+            elif len(current) != len(verified):
+                hold_recheck = "evidence_predates_hold_release"
             report["run_verification"], subject = _run_verification(
                 programs, lifecycle, application, program, spec["run"], report, finish, authority_for=authority_for,
+                hold_recheck=hold_recheck,
             )
         # A newer result or trust revision may arrive while receipts are checked.
         # Let the next read assess that revision instead of returning superseded PASS.
@@ -477,6 +505,10 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             return unavailable()
         if _envelopes(lifecycle, application, channels, spec, availability) != (envelopes, completions):
             return unavailable()
+        with lifecycle.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            if _security_hold_snapshot(conn, lifecycle, application) != hold_snapshot:
+                return unavailable()
         if not finish <= utc(clock()) < expiry:
             return unavailable()
         catalog = [{

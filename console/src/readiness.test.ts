@@ -225,6 +225,20 @@ it("accepts a same-run result only with all evidence and both phase receipts", (
     },
   });
   expect(readiness(f, now).report?.run_verification?.status).toBe("incomplete");
+  for (const reason of [
+    "active_security_hold",
+    "evidence_predates_hold_release",
+  ]) {
+    Object.assign(f.report, {
+      run_verification: {
+        ...run,
+        status: "incomplete",
+        reason,
+        phase_receipts: null,
+      },
+    });
+    expect(readiness(f, now).report?.run_verification?.reason).toBe(reason);
+  }
 
   for (const [index, area] of f.report.areas.entries()) {
     const req = area.requirements[0];

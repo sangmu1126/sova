@@ -255,6 +255,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from qualification_postgres import certificates
     from qualification_runtime import private_file
     from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
+    from sova.domain.governance import HoldRelease
     from sova.domain.migration_program import write_admission_pause_bound_ms
     from sova.qualification.client_completion import build_completion_report
     from sova.qualification.http_orders import OrderHttpClient
@@ -270,8 +271,23 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
         business = request.getfixturevalue("http_business")
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
+    program, _, reference = h["program_gate"]
+
+    def open_hold(hold_id):
+        with lifecycle.transaction() as conn:
+            raised_at, = conn.execute("SELECT clock_timestamp()").fetchone()
+        hold = SecurityHold(hold_id, program.target_scope, "security", "Controlled review hold", raised_at)
+        holds.open_hold(hold)
+        return hold
+
+    def release_hold(hold):
+        holds.release_hold(h["app"], HoldRelease(
+            hold.hold_id, hold.scope, program.revisions, 1, "incident-owner", "release-approver",
+            "Incident reviewed", "release-proof", "e" * 64, hold.raised_at, hold.raised_at + timedelta(minutes=5),
+        ))
+
     workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
-    reference = h["program_gate"][2]
     stack = ExitStack()
     request.addfinalizer(stack.close)
     client_journal = RequestJournal.create(tmp_path / "program-client.sqlite", run_id=reference.run_id,
@@ -319,6 +335,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     assert h["route"].get() == business["names"]["src"]
+    release_hold(open_hold("preflight-review"))
+    with pytest.raises(ProtectionBlocked, match="collected after the latest security hold release"):
+        drive()
+    assert h["route"].get() == business["names"]["src"]
     with lifecycle.transaction() as conn:
         with pytest.raises(ContractError, match="timestamps are incomplete"):
             read_handoff_admission_window(conn, h["plan"])
@@ -331,9 +351,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     assert durable.submit(during) == 202
     assert durable.lookup(during) == 200
     assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "accepted"
-    publish_program_proofs(h, include=lambda ob: ob.obligation_id in {
-        "migration:single-writer", "migration:final-data", "migration:sequence-safety",
-    })
+    publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
     assert h["route"].get() == business["names"]["tgt"]
@@ -397,7 +415,6 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from sova_security.adapters.documents import document_hash
 
     source, target = (h["world"][side].profile_id for side in ("source", "target"))
-    program, _, reference = h["program_gate"]
     quote_file = tmp_path / "paired-cost-estimates.json"
     quote_date = datetime.now(UTC)
     quote_dates = {"observed_at": quote_date.isoformat(),
@@ -432,12 +449,24 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
 
     assert cost_review(h["unit"])["status"] == "candidate"
     assert cost_review("a" * 64)["reason"] == "workload_or_direction_changed"
-    PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"]).open_hold(
-        SecurityHold("program-review", h["program_gate"][0].target_scope, "security", "Controlled postcheck hold",
-                     datetime.now(UTC) - timedelta(seconds=1)),
-    )
+    review = open_hold("program-review")
     assert report()["reason"] == "active_security_hold"
     assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
+    release_hold(review)
+    assert report()["reason"] == "evidence_predates_hold_release"
+    assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
+    publish_program_proofs(h, include=lambda ob: ob.verifier_version != CLIENT_COMPLETION_VERIFIER)
+    assert report()["reason"] == "evidence_predates_hold_release"
+    assert client.lookup(first) == 200 and durable.lookup(during) == 200
+    renewed, verdict, _ = build_completion_report(**(receipts | {
+        "journal": client_journal.snapshot(),
+        "database_readback": read_orders(business, business["names"]["tgt"], client_journal),
+    }))
+    assert verdict == VerificationResult.PASS
+    assert renewed["report_sha256"] != real_receipt["report_sha256"]
+    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+                           client_observation=(renewed, verdict))
+    assert report()["status"] == "verified"
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(missing, VerificationResult.UNKNOWN))
     assert report()["reason"] == "evidence_missing"

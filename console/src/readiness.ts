@@ -32,6 +32,7 @@ const runLedgerReasons = [
   "cutover_unverified",
   "postcheck_unverified",
   "active_security_hold",
+  "evidence_predates_hold_release",
   "hold_state_unverified",
 ] as const;
 
@@ -216,6 +217,8 @@ function validRunVerification(
   }
   if (value.status !== "incomplete" || value.phase_receipts !== null)
     return false;
+  if (value.reason === "active_security_hold") return true;
+  if (value.reason === "evidence_predates_hold_release") return !allPassed;
   if (!allPassed) return value.reason === "evidence_missing";
   if (!hasClientProof) return value.reason === "client_completion_missing";
   return (runLedgerReasons as readonly unknown[]).includes(value.reason);

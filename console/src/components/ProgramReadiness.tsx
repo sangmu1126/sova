@@ -13,6 +13,7 @@ const runReasons: Record<
   cutover_unverified: "전환 영수증 미확인",
   postcheck_unverified: "전환 후 검증 영수증 미확인",
   active_security_hold: "활성 보안 보류",
+  evidence_predates_hold_release: "보안 보류 해제 이후 다시 검증 필요",
   hold_state_unverified: "보안 보류 원장 미확인",
 };
 
