@@ -542,6 +542,8 @@ def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service,
 
 
 def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(service, tmp_path, capsys):
+    from qualification_orders import serve
+    from qualification_postgres import certificates
     from qualification_private_files import private_file
 
     from sova.adapters.signed_evidence_codec import decode_envelope
@@ -601,8 +603,9 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
 
     binding = {"program_sha256": program.fingerprint, "run": run}
     out = tmp_path / "signed-quotes"
-    command = ["sign-priced-comparison", "--program", file("program", json.dumps(program.document)),
-               "--contract", file("contract", contract.canonical), "--run-binding", file("run", json.dumps(binding)),
+    enrolled = ["--program", file("program", json.dumps(program.document)),
+                "--contract", file("contract", contract.canonical), "--run-binding", file("run", json.dumps(binding))]
+    command = ["sign-priced-comparison", *enrolled,
                "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--output", str(out),
                "--key-file", file("key", key.private_bytes_raw().hex()), "--cost-quotes"]
     assert cli(command + [file("changed-quote", raw + "\n")]) == 2 and not out.exists()
@@ -628,7 +631,8 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
     url = f"/v1/tenants/{tenant}/applications/{app}"
     facts = signed["artifact"]["observation"]
     unbound, bad = altered({"report_sha256": quote_pin})
-    with TestClient(create_app(plane, auth, operational_reads=reader)) as api:
+    application = create_app(plane, auth, operational_reads=reader)
+    with TestClient(application) as api:
         publication = url + "/migration-observations"
         attestor = oidc.token(tenant, "attestor")
         auditor = oidc.token(tenant, "auditor")
@@ -639,8 +643,28 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
                              ("estimate_valid_until", "missing"), ("slo_sha256", "1" * 64)):
             invalid.append(altered(facts | {field: wrong})[1])
         assert all(api.post(publication, json=payload, headers=attestor).status_code == 422 for payload in invalid)
-        result = api.post(publication, json=signed, headers=attestor)
-        assert result.status_code == 201 and result.json()["evidence_id"] == valid.evidence.evidence_id
+        tls = tmp_path / "quote-publication-tls"
+        tls.mkdir(mode=0o700)
+        certificates(tls)
+        ca = tls / "ca.pem"
+        with serve(application, certificate=tls / "server/server.pem", key=tls / "server/server-key.pem") as origin:
+            publication_profile = file("quote-publication", json.dumps({
+                "origin": origin, "network_address": "127.0.0.1", "program_sha256": program.fingerprint,
+                "ca_file": str(ca), "ca_sha256": sha256(ca.read_bytes()).hexdigest(),
+                "bearer_token_file": file("quote-token", attestor["authorization"][7:]),
+            }))
+            delivery = ["publish-observation", *enrolled, "--signed-file", str(out),
+                        "--publication-profile", publication_profile, "--publication-profile-sha256",
+                        sha256(Path(publication_profile).read_bytes()).hexdigest(), "--signed-sha256"]
+            assert cli(delivery + ["0" * 64]) == 2
+            assert capsys.readouterr().out == ""
+            signed_pin = sha256(out.read_bytes()).hexdigest()
+            assert cli(delivery + [signed_pin]) == 0
+            receipt = json.loads(capsys.readouterr().out)
+            assert receipt["evidence_id"] == valid.evidence.evidence_id
+            assert receipt["published"] and receipt["authorizes_execution"] is False
+            assert cli(delivery + [signed_pin]) == 0
+            assert json.loads(capsys.readouterr().out) == receipt
 
         def read():
             response = api.get(url + "/migration-readiness", headers=auditor)

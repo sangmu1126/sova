@@ -30,7 +30,8 @@ from sova.domain import (
 )
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    require_program_policy_channels, require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
+    require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
+    six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
 from sova.adapters.postgres_governance_evidence import security_hold_snapshot
@@ -171,13 +172,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
         persisted = _bound_artifact(record, item.obligation_id, text, spec, program, contract, captured_after=released_at)
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
-        typed_summary = (post_change_slo.applies(record, contract["availability"])
-                         or telemetry_window.applies(record, contract["availability"])
-                         or azure_blob_parity.applies(record, contract["operations"])
-                         or ai_dispatch_evidence.applies(record, contract["operations"])
-                         or harbor_runtime_evidence.applies(record, contract["operations"])
-                         or priced_comparison.applies(record, contract["operations"])
-                         or retained_restore.applies(record, contract["operations"]))
+        require_program_publication_summary(record, contract, persisted["observation"])
         if ai_dispatch_evidence.applies(record, contract["operations"]) and read_program_ai_dispatch(
             conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD],
         ) != persisted["observation"]:
@@ -187,13 +182,6 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
                                                              contract["operations"][harbor_runtime_evidence.POLICY_FIELD])
             if record.valid_until > reviewed_until:
                 raise ContractError("The runtime observation outlives its Harbor review")
-        if not typed_summary and (
-            item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
-        ):
-            summary = persisted["observation"]
-            if set(summary) != {"report_sha256"}:
-                raise ContractError("General observations carry only the independently retained report digest")
-            digest(summary["report_sha256"])
         trust = registry._latest(conn, envelope.issuer_id, envelope.key_id)
         if trust is None:
             raise ContractError("Current verifier trust required for this observation")

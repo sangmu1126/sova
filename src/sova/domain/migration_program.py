@@ -557,6 +557,18 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
 
 
+def require_program_publication_summary(record, spec, observation):
+    availability, operations = spec["availability"], spec["operations"]
+    if (post_change_slo.applies(record, availability) or telemetry_window.applies(record, availability)
+            or any(policy.applies(record, operations) for policy in (
+                azure_blob_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison, retained_restore,
+            )) or (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS)):
+        return
+    if type(observation) is not dict or observation.keys() != {"report_sha256"}:
+        raise ContractError("General observations carry only the independently retained report digest")
+    digest(observation["report_sha256"])
+
+
 def require_program_policy_channels(program, spec):
     requirements = {item.obligation.obligation_id: item for item in program.requirements}
     for policy, area, gate, title in (

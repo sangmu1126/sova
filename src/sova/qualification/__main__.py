@@ -237,12 +237,14 @@ def sign_telemetry(args, *, now):
     return signed | {"result": verdict}
 
 
-def deliver_telemetry(args, *, capture_window):
+def deliver_observation(args, *, capture_window, telemetry_only):
     from sova.adapters.kubernetes.https import private_text
+    from sova.domain.contracts import ContractError, digest
     from sova.domain.json_documents import json_document
-    from sova.qualification.telemetry_delivery import publish_telemetry, read_delivery
+    from sova.domain.telemetry_window import OBLIGATION
+    from sova.qualification.program_delivery import publish_observation, read_delivery
 
-    reference, _, program = enrolled_program(args, now=datetime.now(UTC))
+    reference, contract, program = enrolled_program(args, now=datetime.now(UTC))
     delivery = read_delivery(args.publication_profile, args.publication_profile_sha256, program)
     if capture_window:
         raw_args = argparse.Namespace(**(vars(args) | {"output": args.report_output}))
@@ -253,8 +255,12 @@ def deliver_telemetry(args, *, capture_window):
         sealed_file = args.output
     else:
         sealed_file = args.signed_file
-    signed = json_document(private_text(sealed_file, limit=131072), 131072)
-    return publish_telemetry(delivery, program, reference.run, signed, clock=lambda: datetime.now(UTC))
+    raw = private_text(sealed_file, limit=131072)
+    if not telemetry_only and sha256(raw.encode()).hexdigest() != digest(args.signed_sha256):
+        raise ContractError("The signed observation differs from its retained file")
+    signed = json_document(raw, 131072)
+    return publish_observation(delivery, program, reference.run, contract.document["spec"], signed,
+        clock=lambda: datetime.now(UTC), expected_obligation=OBLIGATION if telemetry_only else None)
 
 
 def main(argv=None):
@@ -279,10 +285,11 @@ def main(argv=None):
     signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
     fresh_delivery = sub.add_parser("measure-publish-telemetry-window", help="Measure, sign and submit one fresh window")
     sealed_delivery = sub.add_parser("publish-telemetry-window", help="Submit the exact unexpired, sealed window")
+    observation_delivery = sub.add_parser("publish-observation", help="Submit a pinned sealed observation to its private program API")
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
                              fresh_delivery, sealed_delivery, blob, signed_blob, ai_ids, signed_ai, signed_harbor, signed_harbor_kube,
-                             signed_cost):
+                             signed_cost, observation_delivery):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
@@ -309,12 +316,14 @@ def main(argv=None):
     telemetry.add_argument("--output", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
-    for publisher in (fresh_delivery, sealed_delivery):
+    for publisher in (fresh_delivery, sealed_delivery, observation_delivery):
         publisher.add_argument("--publication-profile", type=Path, required=True)
         publisher.add_argument("--publication-profile-sha256", required=True)
     fresh_delivery.add_argument("--metrics-backend", type=Path, required=True)
     fresh_delivery.add_argument("--report-output", type=Path, required=True)
     sealed_delivery.add_argument("--signed-file", type=Path, required=True)
+    observation_delivery.add_argument("--signed-file", type=Path, required=True)
+    observation_delivery.add_argument("--signed-sha256", required=True)
     for slo_parser in (slo, signed_slo):
         for phase in ("source", "target"):
             slo_parser.add_argument("--" + phase + "-report", type=Path, required=True)
@@ -411,8 +420,9 @@ def main(argv=None):
             signed = sign_telemetry(args, now=datetime.now(UTC))
             print(json.dumps(signed, sort_keys=True, allow_nan=False))
             return 0
-        if args.command in ("measure-publish-telemetry-window", "publish-telemetry-window"):
-            receipt = deliver_telemetry(args, capture_window=args.command == "measure-publish-telemetry-window")
+        if args.command in ("measure-publish-telemetry-window", "publish-telemetry-window", "publish-observation"):
+            receipt = deliver_observation(args, capture_window=args.command == "measure-publish-telemetry-window",
+                                          telemetry_only=args.command != "publish-observation")
             print(json.dumps(receipt, sort_keys=True, allow_nan=False))
             return 0 if receipt["result"] == "pass" else 3
         with args.observation.open("rb") as f:

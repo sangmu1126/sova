@@ -311,8 +311,17 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                 resend = ["publish-telemetry-window", *inputs, "--signed-file", str(sealed), *named_api, pin]
                 assert qualification(resend) == 0
                 assert json.loads(capsys.readouterr().out) == receipt
+                publish_observation = ["publish-observation", *inputs, "--signed-file", str(sealed),
+                                       *named_api, pin, "--signed-sha256"]
+                assert qualification(publish_observation + ["0" * 64]) == 2
+                assert capsys.readouterr().out == ""
+                signed_pin = sha256(sealed.read_bytes()).hexdigest()
+                assert qualification(publish_observation + [signed_pin]) == 0
+                assert json.loads(capsys.readouterr().out) == receipt
                 token_file.write_text(oidc.token(tenant, "auditor")["authorization"][7:])
                 assert qualification(resend) == 2
+                assert capsys.readouterr().out == ""
+                assert qualification(publish_observation + [signed_pin]) == 2
                 assert capsys.readouterr().out == ""
 
             def alert_during_measurement(seconds):

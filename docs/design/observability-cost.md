@@ -385,6 +385,16 @@ python -m sova.qualification sign-priced-comparison \
   --key-id "$COST_KEY_ID" --output /private/signed-cost.json
 ```
 
-검증자는 기존 이전 관측 API에 서명 결과를 제출한다. 과거 프로그램의 근거, 다른 추정 파일·업무·환경·리소스·통화, 견적 만료 이후까지 유효한 증거는 거부한다. 보안 보류 해제 뒤에는 새로 확인하고 서명해야 한다. 콘솔은 현재 추정의 기간·통화·원문 지문을 함께 표시한다. 비용 기반 배치 검토에서도 현재 계획이 확인한 것과 같은 추정 파일을 요구한다.
+검증자는 아래 명령으로 서명한 증거를 기존 이전 관측 API에 제출한다. 같은 명령으로 Harbor 실행 이미지, AI 호출, 복구, Blob 대조와 관측 증거도 제출할 수 있다. 제출 환경은 별도로 등록한 사설 주소·TLS 서버 이름·CA를 확인하며, 같은 증거를 다시 보낼 때는 파일과 SHA-256을 그대로 사용한다.
+
+```sh
+python -m sova.qualification publish-observation \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --signed-file /private/signed-cost.json \
+  --signed-sha256 "$SEALED_SHA256" --publication-profile /private/publication.json \
+  --publication-profile-sha256 "$PUBLICATION_SHA256"
+```
+
+과거 프로그램의 근거, 다른 추정 파일·업무·환경·리소스·통화, 견적 만료 이후까지 유효한 증거는 거부한다. 보안 보류 해제 뒤에는 새로 확인하고 서명해야 한다. 콘솔은 현재 추정의 기간·통화·원문 지문을 함께 표시한다. 비용 기반 배치 검토에서도 현재 계획이 확인한 것과 같은 추정 파일을 요구한다.
 
 이 검증의 합격 기준은 같은 조건의 비용 추정 비교다. 청구 실적과 절감 여부, 실행 권한은 각각 별도로 확인한다.
