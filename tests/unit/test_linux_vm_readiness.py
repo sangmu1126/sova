@@ -141,7 +141,8 @@ def test_vm_readiness_pins_real_mtls_peer_and_respects_the_observation_deadline(
             ):
                 assert not LinuxVmReadiness(altered).measure("tenant", "orders", binding)[0]
             assert len(requests) == 1
-            for denied in ("8.8.8.8", "0.0.0.0", "239.0.0.1", "fe80::1%en0", "registered-vm.test"):
+            for denied in ("8.8.8.8", "0.0.0.0", "239.0.0.1", "169.254.169.254", "fe80::1", "fe80::1%en0",
+                           "registered-vm.test"):
                 with pytest.raises(ContractError, match="registered private VM IP"):
                     LinuxVmReadiness(spec | {"approved_address": denied})
             response_kind = "duplicated"

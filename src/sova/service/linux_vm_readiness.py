@@ -7,7 +7,7 @@ replace registry qualification, independent controls, or change approval.
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 import re
 import ssl
@@ -30,6 +30,9 @@ _REPORT = {*_SCOPE, "compute_backend", "profile_digest", "image_id",
 _MAX_AGE = timedelta(seconds=60)
 _READ_SECONDS = 3
 _MAX_BODY = 4096
+_APPROVED_NETWORKS = tuple(ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128",
+))
 
 
 class LinuxVmReadiness:
@@ -61,7 +64,7 @@ class LinuxVmReadiness:
                 address = ip_address(raw) if type(raw) is str and "%" not in raw else None
             except ValueError:
                 address = None
-            if address is None or not address.is_private or address.is_unspecified or address.is_multicast:
+            if address is None or not any(address in network for network in _APPROVED_NETWORKS):
                 raise ContractError("A registered private VM IP is required")
             peer = f"[{address}]" if address.version == 6 else str(address)
             self.url = f"https://{peer}:{self.port}{parts.path}"

@@ -44,7 +44,7 @@ VM의 루프백 HTTP 포트는 같은 VM의 신뢰된 프록시가 받아 사설
 독립 Linux VM용 HAProxy 설정은 [infra/linux-vm/haproxy.cfg](../../infra/linux-vm/haproxy.cfg)에 있다. 샘플은 루프백의 8443 포트에서 작업자 클라이언트 인증서를 요구하며, VM 앱의 루프백 8080 포트로만 요청을 보낸다. 운영 설치는 관리망에 도달할 수 있는 승인된 주소로 한정하고, 대상 APP의 루프백 포트와 TLS 인증서를 등록 값에 맞춘다. 관리용 건강 검사 주소는 기존 사용자의 컷오버 주소와 독립적으로 운영한다.
 
 - VM 프로필의 `versions.oci-image`에는 등록 및 검증한 로컬 OCI 이미지 ID를 기록한다. 새 이미지를 적용하면 프로필과 해당 방향의 증거를 다시 만든다.
-- 실행 파일 버전 2의 해당 방향에만 `target_runtime`을 지정한다. 필드는 `observation_file`, `url`, `ca_file`, `client_cert_file`, `client_key_file`이다. `url`은 등록된 사설 HTTPS 헬스 엔드포인트이고 나머지는 작업자 호스트 절대경로다. 개인 키와 관측 파일은 작업자 소유의 권한 `0600` 파일을 사용한다.
+- 실행 파일 버전 2의 해당 방향에만 `target_runtime`을 지정한다. 필수 필드는 `observation_file`, `url`, `ca_file`, `client_cert_file`, `client_key_file`이다. `url`에는 등록한 사설 HTTPS 주소를, 각 파일에는 작업자 호스트 절대경로를 넣는다. 개인 키와 관측 파일은 작업자 소유의 권한 `0600` 파일을 사용한다. 사설 IP를 `approved_address`에 지정하면 작업자는 그 주소로만 연결하며 TLS 서버 이름과 HTTP Host는 같은 등록 URL로 검증한다. 사설망·Tailscale 주소 범위와 로컬 시험 루프백을 지원한다. 연결부터 본문까지 최대 3초이며 관측의 남은 시간이 더 짧으면 그 시간을 적용한다. [TLS 서버 이름 결속](https://www.encode.io/httpcore/extensions/#sni_hostname)
 - VM의 신뢰된 운영 프로세스가 `sova onprem-vm-inspect`의 JSON을 짧은 주기로 전달한다. 작업자는 60초 이내 관측, 앱·환경·프로필·이미지 일치, 실제 mTLS 응답에 나타난 앱 ID·이미지·출발지 또는 목적지 표지를 확인한다. 관측이 기한을 넘기거나 TLS 연결·응답이 맞지 않으면 판정이 실패한다. 파일은 검증된 운영 경로에서만 원자적으로 교체하며, 로컬 파일의 신뢰는 OS 권한과 전달 경로에 의존한다.
 - 계획은 대상 준비 단계와 쓰기 활성화 의도를 기록하는 플랫폼 단계에 각각 새 측정을 요구한다. 기존 판정·승인·효과 원장이 이 결과를 소비한다. VM 등록이 없는 방향에 VM 계획을 배정하거나, VM 검사 요구가 빠진 계획을 VM 실행 설정으로 실행하면 작업자가 거부한다.
 
@@ -53,6 +53,8 @@ VM의 루프백 HTTP 포트는 같은 VM의 신뢰된 프록시가 받아 사설
 재현에는 사전 반입한 앱·HAProxy 이미지와 전용 Docker 엔진을 사용한다. `SOVA_TEST_LINUX_OCI_SOCKET`, `SOVA_TEST_LINUX_OCI_IMAGE`, `SOVA_TEST_LINUX_EDGE_IMAGE`를 지정하고 `pytest tests/integration/test_linux_vm_runtime_live.py`를 실행한다. 시험에서 사용하는 PostgreSQL 이미지 `postgres:17`도 미리 적재한다.
 
 2026-12-05 후속 검증에서 전체 단위 시험 1,578개와 최종 mTLS 통합을 포함한 시험 32개가 통과했다. 요청 경로의 실제 HTTP와 계획 판정은 정상 동작했다. 시험용 이미지의 Docker 내장 헬스체크는 일부 관측에서 3초 시간 초과로 `unhealthy`였다. Docker 내장 헬스체크 실패 원인의 운영 자격 검증 및 클라우드 컷오버는 남아 있다.
+
+12월 15일 `685f7d2`의 실제 TLS 리스너에서 허용한 사설 주소와 서버 이름, 작업자 인증서가 맞을 때만 준비 상태를 확인했다. 다른 이름·CA·클라이언트 인증서를 거부했고 VM 표지가 중복된 응답은 미확인으로 처리했다. 본문이 천천히 도착하는 경우에는 60초 관측의 남은 시간인 약 0.6초에 읽기를 중단했다. 방향별 카탈로그를 포함한 27개가 통과했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/vm-readiness-deadline.U7UnDZ/pytest.log`의 SHA-256은 `8dc50fc3613d4f9e1a859f67e4217b4b90f3c6357bbcb2e2ba3bab5bb82e5a65`이다.
 
 ## 고정 진입점 전환
 
