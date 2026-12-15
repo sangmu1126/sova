@@ -123,3 +123,24 @@ DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 
 `collect-cloud-audit --azure-token-file <개인 파일>`은 등록한 구독·리소스와 최대 하루의 활동 이력을 읽는다. 등록에는 기존 테넌트·앱·수집기와 환경별 실제 자원 매핑을 사용한다. Azure가 다음 페이지에 토큰만 반환해도 같은 API 버전·시간·리소스·선택 필드를 다시 사용한다. 전체 페이지가 등록 범위에 맞을 때 성공한 관리 활동을 정규화하며, 요청 원문·클레임·실제 경로는 원장에 적지 않는다. 관리 로그 조회의 완전성 판정은 계속 미확인이다. [Azure Activity Log 목록과 페이지 응답](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list?view=rest-monitor-2015-04-01)
 
 `7ce9eb8`의 합성 Azure 응답을 이용한 수집기와 CLI 시험 25개가 통과했다. 같은 고정본의 실제 TLS PostgreSQL에서는 지정 자원으로 등록·적재·중복 방지·별도 테넌트 배제를 확인했다. 핵심 회귀 302개가 통과했고 별도 실행 조건이 필요한 5개를 제외했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-activity-readiness-native/core/run.json`의 SHA-256은 `e4b9bd3b621d7ca7f54280b90f0d22a34436e2d4bef671f9a2c9011930a95061`이다. 이 시험에서 Azure 자원 생성과 실계정 호출은 없었다.
+
+### 감사 원장 보존과 복구 대조
+
+운영 DB에는 `grant_lifecycle_audit_export`로 내보내기 전용 로그인에 테넌트·애플리케이션·만료 시각을 등록한다. 민감한 접속 파일에는 TLS 호스트명 검증을 적용한다. 해당 로그인은 원장 테이블과 다른 앱을 직접 열 수 없다. 내보내기는 종료된 최대 24시간 범위에서 커밋된 기록만 읽는다. 한 번에 4,096행까지 처리하고, 상한을 넘으면 파일을 만들지 않으므로 짧은 시간 범위로 나눠야 한다.
+
+등록에는 `tenant_id`, `application_id`, `stream_id`, `window_start`, `window_end`, `max_rows`, `recipient_file_sha256`을 넣는다. `stream_id`는 해당 내보내기 라벨이다. 수집자와 복구 검증자 사이에 파일의 SHA-256을 별도 경로로 보관한다. 암호화 수신자와 도구 실행 파일도 SHA-256으로 고정한다.
+
+```bash
+sova seal-lifecycle-audit --registration /private/audit-export.json \
+  --registration-sha256 "$AUDIT_REGISTRATION_SHA256" --dsn-file /private/audit-reader.dsn \
+  --recipient-file /private/audit-recipients --age /opt/verified/bin/age \
+  --age-sha256 "$AUDIT_AGE_SHA256" --output /private/audit-sealed.age
+
+sova compare-lifecycle-audit --baseline /private/baseline.json \
+  --baseline-sha256 "$AUDIT_BASELINE_SHA256" --candidate /private/recovered.json \
+  --candidate-sha256 "$AUDIT_RECOVERED_SHA256"
+```
+
+내보내기는 평문 스냅샷을 파일로 만들지 않는다. 복구 검증자는 전용 비공개 작업 공간에서만 보존본을 복호화하고, 고정해 둔 평문 지문과 같은 범위의 후속 스냅샷을 대조한다. 관측한 기록의 누락이나 변경이 있으면 `changed`이고 기존 기록이 0건이면 `empty`다. 늦게 나타난 신규 기록은 별도로 센다. 결과에는 공급자 감사 완전성 `UNKNOWN`과 실행 권한 없음이 포함된다.
+
+`4c4a5e2`로 실제 TLS PostgreSQL과 고정한 age에서 전용 권한 거부, 암호화·복호화, 누락·변경 대조 시험 2개를 통과했다. 실운영 장기 보존 정책과 클라우드별 감사 로그의 완전성은 별도 검증 대상이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/lifecycle-audit-sealed-hybrid.d9TRJ3/results`의 실행 보고서 SHA-256은 `ee9797eb0edc2039d4ee941a2e60db54a0f915f864dcba26d08e88445c9b304a`다. [age 키 형식](https://github.com/FiloSottile/age/blob/main/doc/age.1.ronn)
