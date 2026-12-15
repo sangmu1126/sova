@@ -234,13 +234,20 @@ def main():
             await asyncio.sleep(.012)
         return float(scheduled.read_text())
 
+    marked_fence_acceptance = False
+    marked_source_confirmation = False
+
     def accepted():
-        if (directory / "fenced").exists():
+        nonlocal marked_fence_acceptance
+        if not marked_fence_acceptance and (directory / "fenced").exists():
             (directory / "accepted-while-fenced").touch(exist_ok=True)
+            marked_fence_acceptance = True
 
     def confirmed(report):
-        if report.get("served_by") == "source":
+        nonlocal marked_source_confirmation
+        if not marked_source_confirmation and report.get("served_by") == "source":
             (directory / "source-confirmed").touch(exist_ok=True)
+            marked_source_confirmation = True
 
     outcome = asyncio.run(observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                         synchronize_start=synchronize_start))
