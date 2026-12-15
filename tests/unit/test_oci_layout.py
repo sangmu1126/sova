@@ -60,9 +60,7 @@ def test_oci_identity_refuses_a_symlink_and_an_ambiguous_index(tmp_path, layout)
         image_identity(tmp_path, architecture="arm64")
 
 
-@pytest.mark.parametrize("case", ["registered", "unregistered", "duplicate-architecture", "wrong-variant",
-                                   "artifact", "misdeclared-platform", "different-index"])
-def test_oci_index_binds_every_platform_to_the_registered_child_manifest(tmp_path, layout, case):
+def write_multi_platform_index(tmp_path, layout, case="registered"):
     arm, _, layer = layout
 
     def write(kind, value):
@@ -87,13 +85,21 @@ def test_oci_index_binds_every_platform_to_the_registered_child_manifest(tmp_pat
     if case == "unregistered":
         platforms["amd64"] = "sha256:" + "c" * 64
     index_digest = "sha256:" + "d" * 64 if case == "different-index" else parent["digest"]
+    return index_digest, platforms, amd_config
+
+
+@pytest.mark.parametrize("case", ["registered", "unregistered", "duplicate-architecture", "wrong-variant",
+                                   "artifact", "misdeclared-platform", "different-index"])
+def test_oci_index_binds_every_platform_to_the_registered_child_manifest(tmp_path, layout, case):
+    _, _, layer = layout
+    index_digest, platforms, amd_config = write_multi_platform_index(tmp_path, layout, case)
     if case != "registered":
         with pytest.raises(ContractError):
             image_index_identity(tmp_path, index_digest=index_digest, platforms=platforms)
         return
 
     report = image_index_identity(tmp_path, index_digest=index_digest, platforms=platforms)
-    assert report["index_digest"] == parent["digest"] and report["authorizes_execution"] is False
+    assert report["index_digest"] == index_digest and report["authorizes_execution"] is False
     assert {arch: child["manifest_digest"] for arch, child in report["platforms"].items()} == platforms
     assert report["platforms"]["amd64"]["config_digest"] == amd_config["digest"]
     with pytest.raises(ContractError, match="descriptor"):
@@ -149,7 +155,8 @@ def test_scanner_publication_stays_in_the_original_directory(tmp_path, monkeypat
             security_image_scan.run(args, now)
 
 
-def test_harbor_candidate_cannot_use_the_container_config_as_its_image_digest(tmp_path, layout, now):
+@pytest.mark.parametrize("indexed", [False, True])
+def test_harbor_candidate_cannot_use_the_container_config_as_its_image_digest(tmp_path, layout, now, indexed):
     manifest, config, _ = layout
     registered = now - timedelta(seconds=10)
     finished = now - timedelta(seconds=1)
@@ -165,10 +172,21 @@ def test_harbor_candidate_cannot_use_the_container_config_as_its_image_digest(tm
               "result_bytes": result, "expected_result_digest": hashlib.sha256(result).hexdigest(),
               "patch_bytes": patch, "verified_patch_digest": hashlib.sha256(patch).hexdigest(),
               "registered_at": registered, "now": now}
+    if indexed:
+        index_digest, platforms, _ = write_multi_platform_index(tmp_path, layout)
+        inputs |= {"index_digest": index_digest, "platform_manifests": platforms}
     report = review_exported_harbor_candidate(request, candidate_image_digest=manifest["digest"][7:], **inputs)
     assert report.image_digest == manifest["digest"][7:]
     with pytest.raises(ContractError, match="OCI manifest differs"):
         review_exported_harbor_candidate(request, candidate_image_digest=config["digest"][7:], **inputs)
+    if indexed:
+        assert report.image_architecture == "arm64" and report.image_index_digest == index_digest[7:]
+        assert report.document["image_index_digest"] != report.document["image_digest"]
+        for wrong in (index_digest, platforms["amd64"]):
+            with pytest.raises(ContractError, match="OCI manifest differs"):
+                review_exported_harbor_candidate(request, candidate_image_digest=wrong[7:], **inputs)
+    else:
+        assert "image_index_digest" not in report.document
 
 
 @pytest.mark.parametrize("case", ["good", "finding", "different-layer", "no-stdlib", "different-image", "expired-db"])

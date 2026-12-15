@@ -30,6 +30,8 @@ class SandboxArtifact:
     tests_digest: str
     created_at: datetime
     valid_until: datetime
+    image_architecture: str | None = None
+    image_index_digest: str | None = None
 
     def __post_init__(self):
         identifier(self.request_id)
@@ -45,6 +47,12 @@ class SandboxArtifact:
         object.__setattr__(self, "valid_until", utc(self.valid_until))
         if self.valid_until <= self.created_at:
             raise ContractError("Positive artifact interval required")
+        if (self.image_architecture is None) != (self.image_index_digest is None):
+            raise ContractError("Indexed Harbor image requires both architecture and index digest")
+        if self.image_index_digest is not None:
+            digest(self.image_index_digest)
+            if self.image_architecture not in ("amd64", "arm64") or self.image_index_digest == self.image_digest:
+                raise ContractError("Indexed Harbor candidate must name a distinct Linux image manifest")
 
     @property
     def document(self):
@@ -57,6 +65,8 @@ class SandboxArtifact:
             "tests_digest": self.tests_digest,
             "created_at": self.created_at.isoformat(),
             "valid_until": self.valid_until.isoformat(),
+            **({"image_architecture": self.image_architecture, "image_index_digest": self.image_index_digest}
+               if self.image_index_digest is not None else {}),
         }
 
     @property

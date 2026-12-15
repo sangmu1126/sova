@@ -74,7 +74,8 @@ def setup(postgres_bundle):
     return prepare_patch(postgres_bundle)
 
 
-def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=None, operation_prefix=None):
+def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=None, operation_prefix=None,
+                  indexed=False):
     lifecycle, base_plan, _, _, _ = postgres_bundle
     scope = deployed.scope if deployed is not None else base_plan.steps[0].scope
     origin = datetime.now(UTC) - timedelta(seconds=5)
@@ -98,6 +99,8 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
                 receipt.issued_at - timedelta(seconds=1), receipt.valid_until)
         else:
             candidate = deployed.candidate(sandbox, request.proposal, now=datetime.now(UTC))
+        if indexed:
+            candidate = replace(candidate, image_architecture=profiles()[1].architecture, image_index_digest="9" * 64)
         receipt = replace(receipt, artifacts=(replace(receipt.artifacts[0], provenance_digest=candidate.fingerprint),))
 
     def clock():
@@ -512,6 +515,34 @@ def test_pg_revoked_scan_issuer_blocks_approved_patch_before_provider_call(setup
     with pytest.raises(ContractError, match="revoked"):
         run()
     assert state["calls"] == 0
+
+
+@pytest.mark.parametrize("case", ["approved", "wrong-architecture"])
+def test_harbor_patch_requires_verified_candidate_with_the_indexed_architecture(postgres_bundle, case):
+    from sova.adapters.postgres_registrations import PostgresRegistrations
+
+    state, run, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True, indexed=True)
+    registered = state["harbor_registration"]
+    found = state["read_candidate"]().json()
+    assert found["state"] == "evidence_satisfied" and found["execution_authorized"] is False
+    assert found["image_index_digest"] == registered.artifact.image_index_digest
+    assert found["image_digest"] == registered.artifact.image_digest
+    assert found["image_architecture"] == registered.artifact.image_architecture
+    if case == "approved":
+        run()
+        assert state["calls"] == 1
+    else:
+        wrong = "amd64" if registered.artifact.image_architecture == "arm64" else "arm64"
+        alternate = replace(registered, artifact=replace(registered.artifact, image_architecture=wrong))
+        response = state["publish_candidate"](alternate, 1)
+        assert response.status_code == 422 and "architecture differs" in response.json()["error"]
+        registrations = PostgresRegistrations(lifecycle.connect, tenant_id=registered.sandbox.scope.tenant_id)
+        registrations.register("harbor_patch", alternate.subject_id, alternate.document, expected_revision=1,
+                               registered_by="older-registrar")
+        assert state["read_candidate"]().json()["state"] == "unavailable"
+        with pytest.raises(ContractError, match="architecture differs"):
+            run()
+        assert state["calls"] == 0
 
 
 @pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released",

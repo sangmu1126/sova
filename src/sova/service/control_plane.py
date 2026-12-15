@@ -486,6 +486,7 @@ class ControlPlane:
         tenant = self._require(principal, Role.REGISTRAR)
         registrations = self._registrations(tenant)
         if kind == "harbor_patch":
+            from sova.adapters.harbor_evidence_registry import require_harbor_environment
             from sova.application.harbor_patch_admission import require_rehearsal_binding
             from sova_security.adapters.postgres_modernization import PostgresSecurityArtifacts
             from sova_security.domain.remediation import RehearsalRequest
@@ -504,6 +505,9 @@ class ControlPlane:
                 raise ContractError("Active Harbor candidate requires a current rehearsal")
             if record.active:
                 require_rehearsal_binding(rehearsal, record.sandbox, record.artifact)
+                if record.artifact.image_architecture is not None:
+                    require_harbor_environment(record, registrations.current(
+                        "environment_profile", record.sandbox.scope.environment_id))
         return registrations.register(
             kind, subject_id, document, expected_revision=expected_revision,
             registered_by=principal.subject)
@@ -532,6 +536,9 @@ class ControlPlane:
         frame = {"application_id": application, "candidate_id": subject, "registration_sha256": current.digest,
                  "environment_id": scope.environment_id, "resource_id": scope.resource_id,
                  "image_digest": candidate.artifact.image_digest, "execution_authorized": False}
+        if candidate.artifact.image_index_digest is not None:
+            frame.update(image_index_digest=candidate.artifact.image_index_digest,
+                         image_architecture=candidate.artifact.image_architecture)
         if not candidate.active:
             return frame | {"state": "withdrawn"}
         lifecycle = self._lifecycle(tenant)

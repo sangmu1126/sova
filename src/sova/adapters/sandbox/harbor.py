@@ -7,9 +7,10 @@ No credentials, arbitrary shell commands or uploaded task config are accepted.
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 
-from sova.adapters.sandbox.oci_image import image_identity
+from sova.adapters.sandbox.oci_image import image_identity, image_index_identity
 from sova.domain.contracts import ContractError, canonical_json, digest, utc
 from sova.domain.json_documents import json_document
 from sova.domain.sandbox import SandboxRequest
@@ -138,12 +139,24 @@ def review_harbor_candidate(request, *, task_checksum, result_bytes, expected_re
 
 def review_exported_harbor_candidate(request, *, image_layout, architecture, task_checksum, result_bytes,
                                     expected_result_digest, patch_bytes, verified_patch_digest,
-                                    candidate_image_digest, registered_at, now):
+                                    candidate_image_digest, registered_at, now, index_digest=None,
+                                    platform_manifests=None):
     """Bind a registered image manifest to all of the locally exported OCI bytes."""
     digest(candidate_image_digest)
-    identity = image_identity(image_layout, architecture=architecture)
+    if architecture not in ("amd64", "arm64"):
+        raise ContractError("A supported registered Linux architecture is required")
+    if index_digest is None and platform_manifests is None:
+        identity = image_identity(image_layout, architecture=architecture)
+    else:
+        index = image_index_identity(image_layout, index_digest=index_digest, platforms=platform_manifests)
+        identity = index["platforms"].get(architecture)
+        if identity is None:
+            raise ContractError("The registered target architecture is absent from the OCI index")
     if identity["manifest_digest"] != "sha256:" + candidate_image_digest:
         raise ContractError("OCI manifest differs from the registered Harbor candidate")
-    return review_harbor_candidate(request, task_checksum=task_checksum, result_bytes=result_bytes,
+    artifact = review_harbor_candidate(request, task_checksum=task_checksum, result_bytes=result_bytes,
         expected_result_digest=expected_result_digest, patch_bytes=patch_bytes, verified_patch_digest=verified_patch_digest,
         candidate_image_digest=candidate_image_digest, registered_at=registered_at, now=now)
+    if index_digest is not None:
+        artifact = replace(artifact, image_architecture=architecture, image_index_digest=index_digest[7:])
+    return artifact

@@ -21,6 +21,14 @@ def registered_harbor_candidate(registrations, rehearsal_digest, scope):
     return revision.value if revision is not None else None
 
 
+def require_harbor_environment(candidate, profile):
+    if profile is None or profile.digest != candidate.environment_digest:
+        raise ContractError("Harbor target environment registration is no longer current")
+    architecture = candidate.artifact.image_architecture
+    if architecture is not None and profile.value.architecture != architecture:
+        raise ContractError("Harbor image architecture differs from the registered environment")
+
+
 class HarborEvidenceRegistry:
     def __init__(self, *, registration_for, current_envelope, resolve_trust, clock, hold_snapshot):
         if not all(callable(port) for port in (registration_for, current_envelope, resolve_trust, clock, hold_snapshot)):
@@ -46,8 +54,7 @@ class HarborEvidenceRegistry:
             if candidate is None or not candidate.active:
                 return candidate
             profile = registrations.current("environment_profile", scope.environment_id)
-            if profile is None or profile.digest != candidate.environment_digest:
-                raise ContractError("Harbor target environment registration is no longer current")
+            require_harbor_environment(candidate, profile)
             return candidate
 
         def holds():

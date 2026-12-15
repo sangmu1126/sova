@@ -136,7 +136,9 @@ def _decode_harbor_patch(d):
     _exact(request["scope"], ("tenant_id", "application_id", "environment_id", "resource_id"))
     _exact(d["proposal_scope"], ("tenant_id", "application_id", "environment_id", "resource_id"))
     _exact(artifact, ("request_id", "request_digest", "source_digest", "patch_digest", "image_digest", "tests_digest",
-                      "created_at", "valid_until"))
+                      "created_at", "valid_until"), ("image_architecture", "image_index_digest"))
+    if any(artifact[key] is None for key in ("image_architecture", "image_index_digest") if key in artifact):
+        raise ContractError("Indexed Harbor image identity must be explicit")
     if type(d["issuers"]) is not dict:
         raise ContractError("Exact Harbor verification channels required")
     request = SandboxRequest(**(request | {"scope": ResourceScope(**request["scope"]),
