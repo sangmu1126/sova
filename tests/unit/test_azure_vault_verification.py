@@ -42,20 +42,21 @@ def vault_arm(vault, mode=None):
         assert request.method == "GET" and request.url.host == "management.azure.com"
         assert request.headers["authorization"] == "Bearer " + "a" * 32
         path = request.url.path
+        current_mode = mode() if callable(mode) else mode
         if path == VAULT_ID:
             payload = {"id": path, "type": str(vault.kind), "location": vault.region, "properties": {
-                "enableRbacAuthorization": mode != "access-policy", "enablePurgeProtection": True,
-                "enableSoftDelete": True, "publicNetworkAccess": "Enabled" if mode == "public" else "Disabled",
-                "networkAcls": {"defaultAction": "Deny", "bypass": "AzureServices" if mode == "bypass" else "None"},
+                "enableRbacAuthorization": current_mode != "access-policy", "enablePurgeProtection": True,
+                "enableSoftDelete": True, "publicNetworkAccess": "Enabled" if current_mode == "public" else "Disabled",
+                "networkAcls": {"defaultAction": "Deny", "bypass": "AzureServices" if current_mode == "bypass" else "None"},
             }}
         else:
             assert path == LINK_ID
             payload = {"id": path, "type": "Microsoft.Network/privateEndpoints", "properties": {
                 "provisioningState": "Succeeded", "privateLinkServiceConnections": [{"properties": {
-                    "privateLinkServiceId": VAULT_ID, "groupIds": ["blob" if mode == "group" else "vault"],
+                    "privateLinkServiceId": VAULT_ID, "groupIds": ["blob" if current_mode == "group" else "vault"],
                     "privateLinkServiceConnectionState": {"status": "Approved"},
                 }}], "customDnsConfigs": [{"fqdn": "sovaproof.privatelink.vaultcore.azure.net",
-                                          "ipAddresses": ["10.20.0.7" if mode == "address" else vault.private_endpoint_address]}],
+                                          "ipAddresses": ["10.20.0.7" if current_mode == "address" else vault.private_endpoint_address]}],
             }}
         return httpx.Response(200, stream=httpx.ByteStream(json.dumps(payload).encode()))
     return httpx.MockTransport(get)
@@ -92,7 +93,9 @@ def peer(fixture, now, *, mode=None, payload=None, status=200, transport=None, a
     def verify():
         return verify_azure_vault_secret("auditor", binding, ca_file=ca, comparison_key=KEY,
             authorize=lambda *_: allow(reads), clock=lambda: now, arm_credential=credential(ARM_SCOPE, "a"),
-            vault_credential=credential(VAULT_SCOPE, "b"), inventory_transport=vault_arm(binding.vault, mode),
+            vault_credential=credential(VAULT_SCOPE, "b"), inventory_transport=vault_arm(
+                binding.vault, lambda: "public" if mode == "public-after-read" and "secret" in reads else mode,
+            ),
             vault_transport=transport or httpx.MockTransport(get_secret))
     return verify, reads
 
@@ -100,7 +103,7 @@ def peer(fixture, now, *, mode=None, payload=None, status=200, transport=None, a
 def test_exact_active_version_matches_without_disclosing_value_or_mac(registered_vault, now):
     verify, reads = peer(registered_vault, now)
     report = verify()
-    assert reads == [ARM_SCOPE, VAULT_SCOPE, "secret"]
+    assert reads == [ARM_SCOPE, VAULT_SCOPE, "secret", ARM_SCOPE]
     assert report["assurance"] == "registered_secret_version_match" and report["authorizes_execution"] is False
     assert report["valid_until"] == (now.replace(microsecond=0) + timedelta(seconds=60)).isoformat()
     raw = json.dumps(report, ensure_ascii=False)
@@ -142,6 +145,13 @@ def test_authorization_is_rechecked_after_receiving_the_value(registered_vault, 
     with pytest.raises(ContractError):
         verify()
     assert reads.count("secret") == 1
+
+
+def test_correct_secret_cannot_establish_parity_when_public_access_opens_during_the_read(registered_vault, now):
+    verify, reads = peer(registered_vault, now, mode="public-after-read")
+    with pytest.raises(ContractError, match="Key Vault protection"):
+        verify()
+    assert reads == [ARM_SCOPE, VAULT_SCOPE, "secret", ARM_SCOPE]
 
 
 def test_cli_reads_only_the_pinned_registration_and_comparison_material(registered_vault, monkeypatch, capsys, tmp_path):

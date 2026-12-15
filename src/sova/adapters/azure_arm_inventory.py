@@ -7,6 +7,7 @@ from enum import StrEnum
 import hashlib
 from ipaddress import ip_address
 import re
+from time import monotonic
 from types import SimpleNamespace
 
 from sova.adapters.azure_container_revision import AzureContainerRevision, REVISION_KIND, container_app_route_snapshot, revision_facts
@@ -537,14 +538,16 @@ class AzureArmInventory:
                     child_properties = _resource_properties(settings, identity=identity, kind=kind)
                 return response, account, child_properties
 
-    def collect(self, actor, binding):
+    def collect(self, actor, binding, *, deadline=None):
         import httpx
 
         if not isinstance(binding, AzureArmBinding):
             raise ContractError("Typed Azure ARM registration required")
+        allowance = monotonic() + 12
+        deadline = allowance if deadline is None else min(deadline, allowance)
         require_accept(self.authorize, actor, binding)
         begun = utc(self.clock())
-        if begun >= binding.valid_until:
+        if begun >= binding.valid_until or monotonic() >= deadline:
             raise ContractError("Azure registration expired")
         try:
             token = self.credential.get_token(ARM_SCOPE)
@@ -561,12 +564,14 @@ class AzureArmInventory:
         def reauthorize():
             require_accept(self.authorize, actor, binding)
             now = utc(self.clock())
-            if not start <= now < binding.valid_until or now.timestamp() >= expires:
+            if not start <= now < binding.valid_until or now.timestamp() >= expires or monotonic() >= deadline:
                 raise ContractError("Azure inventory authorization expired during collection")
             return now
 
         try:
-            budget = min(12, expires - start.timestamp(), (binding.valid_until - start).total_seconds())
+            budget = min(deadline - monotonic(), expires - start.timestamp(), (binding.valid_until - start).total_seconds())
+            if budget <= 0:
+                raise ContractError("Azure inventory deadline expired before collection")
             response, account, child = asyncio.run(self._get(binding, credential, budget, reauthorize))
         except (httpx.HTTPError, OSError, UnicodeError):
             raise ContractError("Azure inventory could not be read within the authorized connection") from None

@@ -104,7 +104,7 @@ async def _read_version(binding, token, tls, observed_at, seconds, transport):
 
 def observe_blob_data(actor, binding, operation, *, arm_credential, blob_credential, ca_file, authorize,
                       clock, inventory_transport=None, blob_transport=None):
-    account, started = binding.account, monotonic()
+    account, deadline = binding.account, monotonic() + _REQUEST_SECONDS
     require_accept(authorize, actor, binding)
 
     def authorize_account(subject, supplied):
@@ -115,7 +115,7 @@ def observe_blob_data(actor, binding, operation, *, arm_credential, blob_credent
     inventory = AzureArmInventory(
         credential=arm_credential, authorize=authorize_account, clock=clock, transport=inventory_transport,
     )
-    facts = inventory.collect(actor, account)
+    facts = inventory.collect(actor, account, deadline=deadline)
     declarations = facts["declarations"]
     blobs = declarations["blob_service"]
     if (declarations["public_network_access"] != "Disabled" or declarations["https_only"] is not True
@@ -136,14 +136,14 @@ def observe_blob_data(actor, binding, operation, *, arm_credential, blob_credent
             or type(expires) is not int or not 0 < expires - now.timestamp() <= 5400):
         raise ContractError("Current scoped Azure Blob credential required")
     valid_until = min(account.valid_until, datetime.fromtimestamp(expires, UTC), datetime.fromisoformat(facts["valid_until"]))
-    budget = min(_REQUEST_SECONDS - (monotonic() - started), (valid_until - now).total_seconds())
+    budget = min(deadline - monotonic(), (valid_until - now).total_seconds())
     if budget <= 0 or now < datetime.fromisoformat(facts["observed_at"]):
         raise ContractError("No authorized Azure Blob read window remains")
 
     def require_current():
         require_accept(authorize, actor, binding)
         finish = utc(clock())
-        if not now <= finish < valid_until or monotonic() - started >= _REQUEST_SECONDS:
+        if not now <= finish < valid_until or monotonic() >= deadline:
             raise ContractError("Azure Blob authorization expired during collection")
         return finish
 
@@ -151,7 +151,11 @@ def observe_blob_data(actor, binding, operation, *, arm_credential, blob_credent
         observation = asyncio.run(operation(token, tls, now, budget, blob_transport, require_current))
     except (httpx.HTTPError, OSError):
         raise ContractError("Azure Blob could not be read within the authorized connection") from None
-    return observation, facts, require_current(), valid_until
+    data_at = require_current()
+    recheck = inventory.collect(actor, account, deadline=min(deadline, monotonic() + (valid_until - data_at).total_seconds()))
+    if recheck["declarations"] != declarations or datetime.fromisoformat(recheck["observed_at"]) < data_at:
+        raise ContractError("Azure Blob account protections changed during the data read")
+    return observation, recheck, require_current(), min(valid_until, datetime.fromisoformat(recheck["valid_until"]))
 
 
 def verify_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_file, authorize,

@@ -83,7 +83,7 @@ def verify_azure_vault_secret(actor, binding, *, arm_credential, vault_credentia
                              vault_transport=None):
     if not isinstance(binding, AzureVaultReadBinding) or type(comparison_key) is not bytes or len(comparison_key) != 32:
         raise ContractError("Typed Key Vault registration and private comparison key required")
-    vault, started = binding.vault, monotonic()
+    vault, deadline = binding.vault, monotonic() + _TIME_BUDGET
     require_accept(authorize, actor, binding)
 
     def authorize_vault(subject, supplied):
@@ -91,8 +91,9 @@ def verify_azure_vault_secret(actor, binding, *, arm_credential, vault_credentia
             raise ContractError("Azure ARM read is outside the registered vault")
         require_accept(authorize, subject, binding)
 
-    facts = AzureArmInventory(credential=arm_credential, authorize=authorize_vault, clock=clock,
-                              transport=inventory_transport).collect(actor, vault)
+    inventory = AzureArmInventory(credential=arm_credential, authorize=authorize_vault, clock=clock,
+                                  transport=inventory_transport)
+    facts = inventory.collect(actor, vault, deadline=deadline)
     declarations = facts["declarations"]
     if (declarations["public_network_access"] != "Disabled" or declarations["data_plane_rbac"] is not True
             or declarations["network_default_action"] != "Deny" or declarations["trusted_service_bypass"] != "None"
@@ -112,7 +113,7 @@ def verify_azure_vault_secret(actor, binding, *, arm_credential, vault_credentia
             or type(expires) is not int or not 0 < expires - now.timestamp() <= 5400):
         raise ContractError("Current scoped Key Vault credential required")
     cutoff = min(vault.valid_until, datetime.fromtimestamp(expires, UTC), datetime.fromisoformat(facts["valid_until"]))
-    budget = min(_TIME_BUDGET - (monotonic() - started), (cutoff - now).total_seconds())
+    budget = min(deadline - monotonic(), (cutoff - now).total_seconds())
     if budget <= 0 or now < datetime.fromisoformat(facts["observed_at"]):
         raise ContractError("No authorized Key Vault read window remains")
     try:
@@ -120,20 +121,27 @@ def verify_azure_vault_secret(actor, binding, *, arm_credential, vault_credentia
     except (httpx.HTTPError, OSError, UnicodeError):
         raise ContractError("Key Vault could not be read within the authorized connection") from None
     require_accept(authorize, actor, binding)
-    observed = utc(clock())
-    if not now <= observed < cutoff or monotonic() - started >= _TIME_BUDGET:
+    data_at = utc(clock())
+    if not now <= data_at < cutoff or monotonic() >= deadline:
         raise ContractError("Key Vault authorization expired during collection")
     begin, end = attributes.get("nbf", 0), attributes.get("exp")
     if (attributes.get("enabled") is not True or type(begin) is not int or type(end) is not int
-            or not 0 <= begin <= now.timestamp() <= observed.timestamp() < end <= 253402300799):
+            or not 0 <= begin <= now.timestamp() <= data_at.timestamp() < end <= 253402300799):
         raise ContractError("Registered Key Vault version is outside its active lifetime")
     if not 0 < len(value) <= _MAX_SECRET_BYTES or not hmac.compare_digest(
             hmac.digest(comparison_key, _DOMAIN + value, "sha256").hex(), binding.expected_hmac_sha256):
         raise ContractError("Registered Key Vault value does not match the private comparison")
+    cutoff = min(cutoff, datetime.fromtimestamp(end, UTC))
+    recheck = inventory.collect(actor, vault, deadline=min(deadline, monotonic() + (cutoff - data_at).total_seconds()))
+    require_accept(authorize, actor, binding)
+    observed = utc(clock())
+    if (recheck["declarations"] != declarations or not data_at <= datetime.fromisoformat(recheck["observed_at"]) <= observed
+            or not observed < cutoff or monotonic() >= deadline):
+        raise ContractError("Key Vault protection or version validity changed during collection")
     result = {"version": 1, "source": "azure_key_vault", "assurance": "registered_secret_version_match",
               "scope": {"tenant_id": vault.scope.tenant_id, "application_id": vault.scope.application_id,
                         "environment_id": vault.scope.environment_id, "resource_id": vault.resource_id},
               "observed_at": observed.isoformat(), "valid_until": min(cutoff, observed + timedelta(minutes=10),
-              datetime.fromtimestamp(end, UTC)).isoformat(), "version_identity_sha256": binding.version_identity_sha256,
-              "arm_observation_sha256": facts["observation_sha256"], "authorizes_execution": False}
+              datetime.fromisoformat(recheck["valid_until"])).isoformat(), "version_identity_sha256": binding.version_identity_sha256,
+              "arm_observation_sha256": recheck["observation_sha256"], "authorizes_execution": False}
     return result | {"observation_sha256": hashlib.sha256(canonical_json(result).encode()).hexdigest()}

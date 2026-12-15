@@ -68,9 +68,11 @@ def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True, listi
         assert request.headers["authorization"] == "Bearer " + "a" * 32
         path = request.url.path
         if path == arm.resource_id:
+            exposure_changed = mode == "public-after-read" and "blob" in reads
             payload = {"type": str(arm.kind), "location": "eastus", "properties": {
                 "allowSharedKeyAccess": mode == "shared-key", "allowBlobPublicAccess": False, "isHnsEnabled": False,
-                "minimumTlsVersion": "TLS1_2", "supportsHttpsTrafficOnly": True, "publicNetworkAccess": "Disabled",
+                "minimumTlsVersion": "TLS1_2", "supportsHttpsTrafficOnly": True,
+                "publicNetworkAccess": "Enabled" if exposure_changed else "Disabled",
             }}
         elif path == arm.blob_service_id:
             payload = {"type": "Microsoft.Storage/storageAccounts/blobServices",
@@ -149,7 +151,7 @@ def test_private_blob_inventory_walks_the_same_prefix_and_preserves_old_versions
 
     verify, reads, tokens = collect(registered_blob, now, listing=reply)
     manifest = verify()
-    assert pages == ["", "m+=/"] and reads.count("blob") == 2 and tokens == [ARM_SCOPE, BLOB_SCOPE]
+    assert pages == ["", "m+=/"] and reads.count("blob") == 2 and tokens == [ARM_SCOPE, BLOB_SCOPE, ARM_SCOPE]
     assert [row["current"] for row in manifest["versions"]] == [False, True]
     assert manifest["versions"][0]["etag"] == '"0xBEEF"'
     assert manifest["versions_sha256"] == sha256(canonical_json({"versions": manifest["versions"]}).encode()).hexdigest()
@@ -224,8 +226,9 @@ def test_private_version_evidence_proves_bytes_and_uses_separate_credentials(reg
     verify, reads, tokens = collect(registered_blob, now)
     report = verify()
     binding, _ = registered_blob
-    assert reads == [_ACCOUNT_ID, _LINK_ID, binding.account.blob_service_id, "blob"]
-    assert tokens == [ARM_SCOPE, BLOB_SCOPE]
+    arm_reads = [_ACCOUNT_ID, _LINK_ID, binding.account.blob_service_id]
+    assert reads == [*arm_reads, "blob", *arm_reads]
+    assert tokens == [ARM_SCOPE, BLOB_SCOPE, ARM_SCOPE]
     assert report["scope"]["resource_id"] == _ACCOUNT_ID
     assert report["content_sha256"] == sha256(_CONTENT).hexdigest() and report["size"] == len(_CONTENT)
     assert not report["authorizes_execution"]
@@ -257,6 +260,13 @@ def test_registration_revocation_disallows_a_read_even_after_arm_succeeds(regist
     with pytest.raises(ContractError):
         verify()
     assert len(reads) == 3 and tokens == [ARM_SCOPE]
+
+
+def test_correct_blob_bytes_cannot_establish_parity_when_public_access_opens_during_the_read(registered_blob, now):
+    verify, reads, tokens = collect(registered_blob, now, mode="public-after-read")
+    with pytest.raises(ContractError, match="Azure Blob account protections changed"):
+        verify()
+    assert reads.count("blob") == 1 and tokens == [ARM_SCOPE, BLOB_SCOPE, ARM_SCOPE]
 
 
 def test_cli_requires_exact_registration_digest_and_safe_blob_path(registered_blob, tmp_path, monkeypatch, capsys):
