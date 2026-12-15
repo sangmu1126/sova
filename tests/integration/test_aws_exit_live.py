@@ -97,7 +97,7 @@ def test_leaving_aws_completely_is_measured_dependency_by_dependency(
     b, kc = cloud_business, keycloak_target
     target_probes = OidcProbes(client_id=CLIENT)
     compute = EcsServiceCompute("ecs-source-compute", ecs=ecs_app["ecs"], ec2=ecs_app["ec2"],
-                                cluster=ecs_app["cluster"], service=ecs_app["service"])
+                                **ecs_app["identity"])
     old = compute.endpoints()
     assert len(old) == 1 and answers(old[0], ecs_app["token"])
     # The name clients use points at the source application on ECS.

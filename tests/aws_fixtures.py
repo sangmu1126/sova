@@ -177,14 +177,16 @@ def ecs_app(aws):
                         " && exec httpd -f -p 80 -h /www"]}],
     )["taskDefinition"]["taskDefinitionArn"]
     try:
-        ecs.create_service(
+        registered = ecs.create_service(
             cluster=cluster, serviceName=service, taskDefinition=definition, desiredCount=1,
             launchType="FARGATE", tags=ecs_tags(aws), propagateTags="SERVICE",
             networkConfiguration={"awsvpcConfiguration": {
-                "subnets": subnets, "securityGroups": [group], "assignPublicIp": "ENABLED"}})
+                "subnets": subnets, "securityGroups": [group], "assignPublicIp": "ENABLED"}})["service"]
         ecs.get_waiter("services_stable").wait(cluster=cluster, services=[service],
                                                WaiterConfig={"Delay": 10, "MaxAttempts": 60})
-        yield {"ecs": ecs, "ec2": ec2, "cluster": cluster, "service": service, "token": token}
+        yield {"ecs": ecs, "ec2": ec2, "token": token, "identity": {
+            "cluster_arn": registered["clusterArn"], "service_arn": registered["serviceArn"],
+            "created_at": registered["createdAt"]}}
     finally:
         ecs.update_service(cluster=cluster, service=service, desiredCount=0)
         ecs.delete_service(cluster=cluster, service=service, force=True)

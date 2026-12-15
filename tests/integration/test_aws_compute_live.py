@@ -46,7 +46,7 @@ def test_leaving_aws_data_and_compute_is_measured_drill_by_drill(
         x["record"].reason, x["record"].held_from, x["observed"].get("uncertain"),
         x["observed"].get("failed"))
     compute = EcsServiceCompute("ecs-source-compute", ecs=ecs_app["ecs"], ec2=ecs_app["ec2"],
-                                cluster=ecs_app["cluster"], service=ecs_app["service"])
+                                **ecs_app["identity"])
     old = compute.endpoints()
     assert len(old) == 1 and answers(old[0], ecs_app["token"])  # the source app serves
 
