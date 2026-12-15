@@ -15,7 +15,9 @@ def specimen(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "infra/personal-journey"))
     module = importlib.import_module("environment_backend")
     now = datetime.now(UTC)
-    config = json.dumps({"rootfs": {"diff_ids": ["sha256:" + "a" * 64]}}).encode()
+    platform = {"os": "linux", "architecture": "arm64", "user": "10001:10001"}
+    config = json.dumps({"os": platform["os"], "architecture": platform["architecture"],
+                         "config": {"User": platform["user"]}, "rootfs": {"diff_ids": ["sha256:" + "a" * 64]}}).encode()
     config_digest = "sha256:" + hashlib.sha256(config).hexdigest()
     manifest = json.dumps({"schemaVersion": 2, "config": {"digest": config_digest}}).encode()
     manifest_digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
@@ -38,7 +40,7 @@ def specimen(tmp_path, monkeypatch):
                "suppression_used": False, "vulnerability_db": {"UpdatedAt": (now - timedelta(hours=1)).isoformat(),
                "NextUpdate": (now + timedelta(hours=1)).isoformat()}}
     (tmp_path / "scan-summary.json").write_text(json.dumps(summary))
-    image = {"kind": "proxy", "manifest_digest": manifest_digest, "config_digest": config_digest,
+    image = {"kind": "proxy", **platform, "manifest_digest": manifest_digest, "config_digest": config_digest,
              "archive_sha256": hashlib.sha256((tmp_path / "canary.oci.tar").read_bytes()).hexdigest()}
     (tmp_path / "image.json").write_text(json.dumps(image))
     monkeypatch.setattr(module, "PROXY_DIGEST", manifest_digest)
@@ -53,7 +55,7 @@ def test_exact_manifest_config_archive_and_fresh_report_are_bound(specimen):
 @pytest.mark.parametrize("change", [
     "stale_db", "stale_scan", "report_predates_db", "suppressed", "report_changed", "archive_changed",
     "manifest_changed", "different_proxy", "findings", "unrecognized_severity", "empty_results",
-    "empty_packages", "scanner_error", "cross_kind", "incomplete_summary",
+    "empty_packages", "scanner_error", "cross_kind", "incomplete_summary", "wrong_architecture", "missing_os",
 ])
 def test_bad_or_stale_evidence_is_never_replaced_with_an_old_pass(specimen, change):
     module, path, now = specimen
@@ -79,6 +81,13 @@ def test_bad_or_stale_evidence_is_never_replaced_with_an_old_pass(specimen, chan
     elif change == "cross_kind":
         image = json.loads((path / "image.json").read_text())
         image["kind"] = "app"
+        (path / "image.json").write_text(json.dumps(image))
+    elif change in ("wrong_architecture", "missing_os"):
+        image = json.loads((path / "image.json").read_text())
+        if change == "wrong_architecture":
+            image["architecture"] = "amd64"
+        else:
+            del image["os"]
         (path / "image.json").write_text(json.dumps(image))
     elif change == "incomplete_summary":
         del summary["counts"]["UNKNOWN"]

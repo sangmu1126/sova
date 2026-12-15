@@ -29,10 +29,10 @@ _REQUIRED_PACKAGE_GROUPS = {
 
 
 def _declared_platform(image):
-    kind = image["kind"]
+    kind = image.get("kind")
     user = "70:70" if kind in ("db", "postgres") else "10001:10001"
-    if (kind not in _REQUIRED_PACKAGE_GROUPS or image["os"] != "linux"
-            or image["architecture"] not in ("arm64", "amd64") or image["user"] != user):
+    if (type(kind) is not str or kind not in _REQUIRED_PACKAGE_GROUPS or image.get("os") != "linux"
+            or image.get("architecture") not in ("arm64", "amd64") or image.get("user") != user):
         raise ValueError("A supported Linux platform and explicit non-root image user are required")
     return image["os"], image["architecture"], user
 
