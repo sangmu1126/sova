@@ -41,7 +41,7 @@ def test_cognito_accounts_move_to_keycloak_with_groups_but_without_passwords(cog
                                                                           keycloak_target):
     status, evidence = migrate(cognito, keycloak_target)
     assert status == EffectStatus.APPLIED, evidence
-    assert evidence["source_accounts"] == 3 and evidence["federated_accounts"] == []
+    assert evidence["source_accounts"] == 3 and evidence["federated_accounts"] == 0
     tokens, error = cognito_login(cognito, "alice", cognito["passwords"]["alice"])
     assert error is None
     probes = OidcProbes(client_id=cognito["client"])
@@ -85,7 +85,7 @@ def test_an_account_disabled_in_cognito_is_disabled_at_the_next_sync(cognito, ke
     cognito["idp"].admin_disable_user(UserPoolId=cognito["pool"], Username="bob")
     observation = adapter.readback(command(adapter), datetime.now(UTC))
     assert observation.status == EffectStatus.UNKNOWN
-    assert observation.evidence["mismatched"] == ["bob"]
+    assert observation.evidence["mismatched"] == 1
     assert migrate(cognito, keycloak_target)[0] == EffectStatus.APPLIED
     assert keycloak_target["server"].find(keycloak_target["realm"], "bob")["enabled"] is False
 
@@ -98,5 +98,5 @@ def test_a_group_change_in_cognito_after_migration_reads_back_unknown(cognito, k
                                                 GroupName="support")
     observation = adapter.readback(command(adapter), datetime.now(UTC))
     assert observation.status == EffectStatus.UNKNOWN
-    assert observation.evidence["mismatched"] == ["bob"]
+    assert observation.evidence["mismatched"] == 1
     assert migrate(cognito, keycloak_target)[0] == EffectStatus.APPLIED

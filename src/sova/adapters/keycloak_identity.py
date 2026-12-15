@@ -30,6 +30,8 @@ and keeps the readback unconfirmed, for a federation plan to handle.
 ``max_users`` bounds every listing.
 """
 
+import re
+
 import httpx
 
 from sova.adapters.evidence_bounds import bounded
@@ -38,6 +40,14 @@ from sova.domain.contracts import ContractError, EffectObservation, EffectStatus
 ACTIONS = frozenset({"migrate_identities"})
 SUBJECT = "sova_source_subject"
 _PAGE = 100
+_GROUP_BOUND = 4096
+_RESOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,255}")
+
+
+def _resource_id(value):
+    if type(value) is not str or not _RESOURCE_ID.fullmatch(value):
+        raise ContractError("Invalid Keycloak resource identity")
+    return value
 
 
 class KeycloakAdmin:
@@ -60,7 +70,11 @@ class KeycloakAdmin:
 
     def session(self):
         client = httpx.Client(timeout=self.timeout)
-        client.headers["Authorization"] = "Bearer " + self._token(client)
+        try:
+            client.headers["Authorization"] = "Bearer " + self._token(client)
+        except BaseException:
+            client.close()
+            raise
         return _Realm(client, f"{self.base}/admin/realms/{self.realm}")
 
 
@@ -85,22 +99,39 @@ class _Realm:
         return response
 
     def users(self, bound):
-        users, first = [], 0
+        return self._inventory("/users", bound, briefRepresentation="false")
+
+    def _inventory(self, path, bound, **params):
+        rows, seen = [], set()
         while True:
-            page = self.get("/users", first=first, max=_PAGE, briefRepresentation="false")
-            users += page
-            if len(users) > bound:
+            page = self.get(path, first=len(rows), max=_PAGE, **params)
+            if type(page) is not list or len(page) > _PAGE or any(type(row) is not dict for row in page):
+                raise ContractError("Invalid Keycloak inventory page")
+            if len(rows) + len(page) > bound:
                 raise AccountBoundExceeded
+            for row in page:
+                row_id = _resource_id(row.get("id"))
+                if row_id in seen:
+                    raise ContractError("Repeated Keycloak inventory identity")
+                seen.add(row_id)
+            rows.extend(page)
             if len(page) < _PAGE:
-                return users
-            first += _PAGE
+                return rows
+
+    def _group_paths(self, path):
+        groups = {}
+        for group in self._inventory(path, _GROUP_BOUND, briefRepresentation="true"):
+            name = group.get("path")
+            if type(name) is not str or not name.startswith("/") or name in groups:
+                raise ContractError("Missing or duplicated Keycloak group path")
+            groups[name] = group["id"]
+        return groups
 
     def groups_of(self, user_id):
-        return sorted(g["path"] for g in self.get(f"/users/{user_id}/groups"))
+        return sorted(self._group_paths(f"/users/{_resource_id(user_id)}/groups"))
 
     def top_groups(self):
-        return {g["path"]: g["id"] for g in self.get("/groups", briefRepresentation="true",
-                                                       max=1000)}
+        return self._group_paths("/groups")
 
     def profile(self):
         return self.get("/users/profile")
@@ -130,7 +161,22 @@ class KeycloakDirectory:
 
 def _subject(user):
     values = (user.get("attributes") or {}).get(SUBJECT) or []
-    return values[0] if len(values) == 1 else None
+    if type(values) is not list or len(values) > 1 or any(type(value) is not str or not value for value in values):
+        raise ContractError("Target user has an invalid source identity claim")
+    return values[0] if values else None
+
+
+def subject_attribute_admin_only(profile):
+    items = profile.get("attributes") if type(profile) is dict else None
+    if type(items) is not list or any(type(item) is not dict for item in items):
+        return False
+    attributes = [item for item in items if item.get("name") == SUBJECT]
+    if len(attributes) != 1:
+        return False
+    attribute = attributes[0]
+    permissions = attribute.get("permissions") or {}
+    return (type(permissions) is dict and permissions.get("edit") == ["admin"] and permissions.get("view") == ["admin"]
+            and not attribute.get("multivalued", False))
 
 
 class KeycloakIdentityMigration:
@@ -174,8 +220,19 @@ class KeycloakIdentityMigration:
                 "enabled": user["enabled"], "emailVerified": user.get("emailVerified", False),
                 "groups": groups}
 
-    def _snapshot(self):
+    def _source_accounts(self):
         accounts = self.source.accounts(self.max_users)
+        if type(accounts) is not list or len(accounts) > self.max_users:
+            raise AccountBoundExceeded
+        for field in ("subject", "username"):
+            values = [account.get(field) if type(account) is dict else None for account in accounts]
+            if (any(type(value) is not str or not value or value != value.strip() for value in values)
+                    or len(set(values)) != len(values)):
+                raise ContractError("Invalid or repeated source account identity")
+        return accounts
+
+    def _snapshot(self):
+        accounts = self._source_accounts()
         source = {a["subject"]: self._wanted(a, a["groups"]) for a in accounts}
         federated = sorted(a["username"] for a in accounts if a["federated"])
         with self.target.session() as tgt:
@@ -186,13 +243,7 @@ class KeycloakIdentityMigration:
         return source, target, profile, federated
 
     def _protected(self, profile):
-        for attribute in profile.get("attributes", ()):
-            if attribute.get("name") == SUBJECT:
-                permissions = attribute.get("permissions") or {}
-                return (permissions.get("edit") == ["admin"]
-                        and permissions.get("view") == ["admin"]
-                        and not attribute.get("multivalued", False))
-        return False
+        return subject_attribute_admin_only(profile)
 
     def _check(self):
         source, target, profile, federated = self._snapshot()
@@ -228,10 +279,10 @@ class KeycloakIdentityMigration:
         return holds, {
             "source_accounts": len(source), "mapped": len(claims),
             "subject_attribute_admin_only": protected,
-            "duplicate_subjects": len(duplicates), "unmapped": unmapped[:20],
-            "mismatched": mismatched[:20], "nested_groups": nested[:20],
-            "active_orphans": orphans[:20], "username_conflicts": conflicts[:20],
-            "federated_accounts": federated[:20]}
+            "duplicate_subjects": len(duplicates), "unmapped": len(unmapped),
+            "mismatched": len(mismatched), "nested_groups": len(nested),
+            "active_orphans": len(orphans), "username_conflicts": len(conflicts),
+            "federated_accounts": len(federated)}
 
     # -- migration -------------------------------------------------------------
     def _ensure_protected_attribute(self, tgt):
@@ -243,13 +294,19 @@ class KeycloakIdentityMigration:
         tgt.send("PUT", "/users/profile", {**profile, "attributes": attributes})
 
     def _migrate(self):
-        source = self.source.accounts(self.max_users)
+        source = self._source_accounts()
         with self.target.session() as tgt:
-            self._ensure_protected_attribute(tgt)
             target = tgt.users(self.max_users)
-            by_subject = {_subject(u): u for u in target if _subject(u)}
+            by_subject = {}
+            for user in target:
+                subject = _subject(user)
+                if subject is not None:
+                    if subject in by_subject:
+                        raise ContractError("Multiple target users claim one source identity")
+                    by_subject[subject] = user
             by_name = {u["username"]: u for u in target}
             groups = tgt.top_groups()
+            self._ensure_protected_attribute(tgt)
             for user in source:
                 wanted_groups = user["groups"]
                 if user["federated"] or any(g.count("/") > 1 for g in wanted_groups):

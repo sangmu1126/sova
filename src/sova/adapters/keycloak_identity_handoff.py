@@ -207,7 +207,7 @@ class KeycloakIdentityHandoff:
             pending = self.source.pending(session, self.max_users)
         holds = (holds and not pending and not detail["identity_providers"]
                  and not detail["user_federation"])
-        return holds, {**detail, "pending_profile_actions": pending[:20]}
+        return holds, {**detail, "pending_profile_actions": len(pending)}
 
     # -- actions ---------------------------------------------------------------
     def _stage_target(self):

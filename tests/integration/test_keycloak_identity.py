@@ -116,7 +116,7 @@ def test_migration_is_idempotent_and_readback_reads_both_realms(world):
     world.s["source"].call(  # someone changes the source after the migration
         "DELETE", f"/{world.realm}/users/{world.source_ids['bob']}/groups/{groups['/support']}")
     status, evidence = world.status()
-    assert status == EffectStatus.UNKNOWN and evidence["mismatched"] == ["bob"]
+    assert status == EffectStatus.UNKNOWN and evidence["mismatched"] == 1
     world.migrate()
     assert world.status()[0] == EffectStatus.APPLIED
 
@@ -144,7 +144,7 @@ def test_an_existing_target_account_is_never_merged(world):
     world.s["target"].user(world.realm, "alice", "someone-elses-password")
     world.migrate()
     status, evidence = world.status()
-    assert status == EffectStatus.UNKNOWN and evidence["username_conflicts"] == ["alice"]
+    assert status == EffectStatus.UNKNOWN and evidence["username_conflicts"] == 1
     assert SUBJECT not in (world.target_user("alice").get("attributes") or {})
 
 
@@ -152,7 +152,7 @@ def test_an_account_removed_at_the_source_is_disabled_at_the_target(world):
     world.migrate()
     world.s["source"].call("DELETE", f"/{world.realm}/users/{world.source_ids['bob']}")
     status, evidence = world.status()
-    assert status == EffectStatus.UNKNOWN and evidence["active_orphans"] == ["bob"]
+    assert status == EffectStatus.UNKNOWN and evidence["active_orphans"] == 1
     world.migrate()
     assert world.status()[0] == EffectStatus.APPLIED
     assert world.target_user("bob")["enabled"] is False
@@ -231,10 +231,29 @@ def test_independent_mapping_probes_agree_then_catch_a_second_claim_and_a_state_
     world.s["target"].call("PUT", f"/{world.realm}/users/{impostor}", {
         **mallory, "attributes": {SUBJECT: alice["attributes"][SUBJECT]}})
     passed, observation = probes.subject_mapping_unique()
-    assert not passed and observation["claimed_twice"] == ["alice"]
+    assert not passed and observation["claimed_twice"] == 1
+    assert "alice" not in repr(observation) and "mallory" not in repr(observation)
+    with pytest.raises(ContractError, match="Multiple target users"):
+        world.migrate()
     world.s["target"].call("DELETE", f"/{world.realm}/users/{impostor}")
     # The target account drifts from the source.
     world.s["target"].call("PUT", f"/{world.realm}/users/{alice['id']}",
                            {**alice, "enabled": False})
     passed, observation = probes.account_state_parity()
-    assert not passed and observation["differing"] == ["alice"]
+    assert not passed and observation["differing"] == 1
+    assert "alice" not in repr(observation)
+    world.s["target"].call("DELETE", f"/{world.realm}/users/{alice['id']}")
+    passed, observation = probes.account_state_parity()
+    assert not passed and observation["incomplete"] == 1 and observation["compared"] >= 1
+
+
+def test_keycloak_observes_a_second_membership_page(world):
+    server = world.s["source"]
+    alice = server.find(world.realm, "alice")
+    for index in range(101):
+        response = server.call("POST", f"/{world.realm}/groups", {"name": f"page-test-{index:03}"})
+        group = response.headers["Location"].rstrip("/").rsplit("/", 1)[1]
+        server.call("PUT", f"/{world.realm}/users/{alice['id']}/groups/{group}")
+    with world.admin("source").session() as realm:
+        assert len(realm.groups_of(alice["id"])) > 100
+        assert {f"/page-test-{index:03}" for index in range(101)} <= set(realm.groups_of(alice["id"]))

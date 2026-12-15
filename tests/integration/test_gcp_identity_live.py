@@ -48,7 +48,7 @@ def test_accounts_move_to_keycloak_with_groups_but_without_passwords(idp_tenant,
                                                                      keycloak_target):
     status, evidence = migrate(idp_tenant, keycloak_target)
     assert status == EffectStatus.APPLIED, evidence
-    assert evidence["source_accounts"] == 3 and evidence["federated_accounts"] == []
+    assert evidence["source_accounts"] == 3 and evidence["federated_accounts"] == 0
     tokens, error = idp_login(idp_tenant, "alice@example.test", idp_tenant["passwords"]["alice"])
     assert error is None, error
     issuer = idp_tenant["directory"].issuer
@@ -96,7 +96,7 @@ def test_a_change_at_the_source_after_migration_reads_back_unknown(idp_tenant, k
         "localId": idp_tenant["uids"]["bob"], "disableUser": True})
     observation = adapter.readback(command(adapter), datetime.now(UTC))
     assert observation.status == EffectStatus.UNKNOWN
-    assert observation.evidence["mismatched"] == ["bob@example.test"]
+    assert observation.evidence["mismatched"] == 1
     assert migrate(idp_tenant, keycloak_target)[0] == EffectStatus.APPLIED
     assert keycloak_target["server"].find(keycloak_target["realm"],
                                           "bob@example.test")["enabled"] is False
