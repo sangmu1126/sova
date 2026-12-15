@@ -1159,6 +1159,7 @@ def main(argv=None):
                 browser_verified = (shown["pkce"] is True and shown["detail_status"] == 200
                                     and shown["phase"] == "before_activation" and 1 <= shown["evidence_count"] <= 256
                                     and shown["authorizes_execution"] is False and shown["receipt_visible"] is True
+                                    and shown["mobile_receipt_wraps"] is True
                                     and screenshot.is_file())
                 report["gate_history_browser_sha256"] = sha256(browser.read_bytes()).hexdigest()
                 if browser_verified:

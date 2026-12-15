@@ -50,9 +50,12 @@ try {
   await detail.getByText("목적지 활성화 전", { exact: true }).waitFor();
   await detail.getByText(config.receipt, { exact: true }).waitFor();
   await detail.screenshot({ path: join(config.directory, "recorded-gate.png") });
+  await page.setViewportSize({ width: 390, height: 820 });
+  const wraps = await detail.evaluate((region) => region.scrollWidth <= region.clientWidth + 1);
+  if (!wraps) throw new Error("The gate history extends beyond its mobile container");
   if (browserErrors) throw new Error("Browser error while rendering gate history");
   console.log(JSON.stringify({ pkce, detail_status: response.status(), phase: receipt.phase,
-    evidence_count: receipt.evidence_count, receipt_visible: true, authorizes_execution: false }));
+    evidence_count: receipt.evidence_count, receipt_visible: true, mobile_receipt_wraps: true, authorizes_execution: false }));
 } catch {
   await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
   process.exitCode = 1;

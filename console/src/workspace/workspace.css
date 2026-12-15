@@ -61,6 +61,15 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.workspace-gate-history {
+  margin: 16px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workspace-gate-history span {
+  display: block;
+  margin: 3px 0 8px;
+}
 .workspace-trust-binding {
   display: grid;
   gap: 12px;

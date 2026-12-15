@@ -1094,7 +1094,7 @@ export function WorkspaceApp() {
                     </p>
                   )}
                   {!!detail.recorded_gate_checks?.length && (
-                    <details>
+                    <details className="workspace-gate-history">
                       <summary>이전에 사용한 검증 근거</summary>
                       <ul>
                         {detail.recorded_gate_checks.map((check) => (
@@ -1108,7 +1108,9 @@ export function WorkspaceApp() {
                             {new Date(check.verified_at).toLocaleString(
                               "ko-KR",
                             )}{" "}
-                            · 영수증 <code>{check.receipt_sha256}</code>
+                            <span>
+                              영수증 <code>{check.receipt_sha256}</code>
+                            </span>
                           </li>
                         ))}
                       </ul>
