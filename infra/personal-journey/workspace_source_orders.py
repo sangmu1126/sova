@@ -1,5 +1,8 @@
 """Prepare the same isolated order database on either owned cloud peer."""
 
+import os
+import stat
+
 import psycopg
 from psycopg import sql
 
@@ -8,6 +11,18 @@ from sova.qualification.order_schema import SCHEMA
 
 DATABASES = {"source": "source_orders", "target": "target_orders"}
 ROLE = "orders_user"
+
+
+def retire_workspace_access_key(path):
+    """Remove only the private SSH key created in this run's directory."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return True
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise RuntimeError("Unexpected private workspace SSH key ownership")
+    path.unlink()
+    return True
 
 
 def prepare_workspace_orders(config, side="source"):

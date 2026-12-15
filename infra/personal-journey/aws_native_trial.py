@@ -15,7 +15,7 @@ from uuid import uuid4
 from aws_direct_trial import ACCOUNT, REGION, AWSPeer
 from gcp_rke2_canary import TENANT, TrialConfig, reserve
 from gcp_trial_source import save
-from workspace_source_orders import DATABASES, ROLE as TRIAL_ROLE, prepare_workspace_orders
+from workspace_source_orders import DATABASES, ROLE as TRIAL_ROLE, prepare_workspace_orders, retire_workspace_access_key
 
 SCOPE = "aws-native-linux-vm"
 
@@ -108,6 +108,7 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
                 signal.signal(sig, signal.SIG_IGN)
             try:
                 _reconcile(peer, record)
+                record["local_access_key_absent"] = retire_workspace_access_key(peer.key)
             finally:
                 record["completed_at"] = datetime.now(UTC).isoformat()
                 save(record_file, record)

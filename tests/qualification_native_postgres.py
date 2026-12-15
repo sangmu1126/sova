@@ -924,7 +924,9 @@ def main(argv=None):
         report["cloud_resources_created"] = any(receipt["provisioning_started"] for receipt in cloud_receipts.values())
         for side, (provider, _) in clouds.items():
             cleanup_key = f"{provider}_cleanup_verified"
-            report[cleanup_key] = cloud_receipts.get(side, {}).get(cleanup_key) is True
+            receipt = cloud_receipts.get(side, {})
+            report[cleanup_key] = receipt.get(cleanup_key) is True
+            report[f"{provider}_access_key_absent"] = receipt.get("local_access_key_absent") is True
         result_file = output / "results.xml"
         test_fields = ("tests", "skipped", "failures", "errors")
         counts = dict.fromkeys(test_fields, 0)
@@ -939,7 +941,8 @@ def main(argv=None):
                             and counts["tests"] > counts["skipped"] and not (counts["failures"] or counts["errors"])
                             and report["database_files_removed"] and stopped == transport_denials
                             and set(stopped) == expected_local and all(stopped.values())
-                            and all(report[f"{provider}_cleanup_verified"] for provider in providers))
+                            and all(report[f"{provider}_cleanup_verified"] and report[f"{provider}_access_key_absent"]
+                                    for provider in providers))
         if identity_owner and report["passed"]:
             if args.suite == "journey":
                 case = f"workspace-user-journey-{args.journey_case}"
@@ -1273,6 +1276,7 @@ def main(argv=None):
             if receipt is not None:
                 report["cloud_resources_created"] |= receipt.get("provisioning_started") is True
                 report[cleanup_key] = receipt.get(cleanup_key) is True
+                report[f"{provider}_access_key_absent"] = receipt.get("local_access_key_absent") is True
             else:
                 report[cleanup_key] = False
         if identity_owner:

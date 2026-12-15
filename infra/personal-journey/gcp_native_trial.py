@@ -13,7 +13,7 @@ from gcp_rke2_canary import TENANT, TrialConfig, gce
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_aws_gcp import GCE_IMAGE
 from sova.adapters.kubernetes.https import private_text
-from workspace_source_orders import DATABASES, ROLE, prepare_workspace_orders
+from workspace_source_orders import DATABASES, ROLE, prepare_workspace_orders, retire_workspace_access_key
 
 
 SCOPE = "gcp-native-linux-vm"
@@ -73,6 +73,7 @@ def gcp_order_source(directory, *, run, tenant, token, side="source"):
             signal.signal(sig, signal.SIG_IGN)
         try:
             _reconcile(peer, record)
+            record["local_access_key_absent"] = retire_workspace_access_key(directory / "source-ssh")
         finally:
             record["completed_at"] = datetime.now(UTC).isoformat()
             save(path, record)
