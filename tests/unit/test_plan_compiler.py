@@ -289,6 +289,16 @@ def test_native_vm_plan_requires_measured_runtime_before_activation(world, index
         vm = replace(vm, versions=(*vm.versions, ("oci-manifest", manifest)))
     proof = replace(world["qualification"], target_profile_digest=vm.fingerprint)
     world["sign"](proof)
+    harbor = world["contract"].document
+    harbor["spec"]["security"]["program_gate_required"] = True
+    policy = {"rehearsal_sha256": "c" * 64, "registration_sha256": "d" * 64, "image_sha256": "f" * 64}
+    harbor["spec"]["operations"]["harbor_runtime_evidence"] = policy
+    mismatched = ServiceContract.from_document(harbor)
+    snapshot = replace(world["snapshot"], contract_digest=mismatched.fingerprint)
+    world["sign"](mismatched)
+    world["sign"](snapshot)
+    invalid = compile_(world, target=vm, qualification=proof, contract=mismatched, snapshot=snapshot)
+    assert "HARBOR_RUNTIME_IMAGE_CONFLICT" in codes(invalid)
     result = compile_(world, target=vm, qualification=proof)
     assert result["status"] == "COMPILED", result["blockers"]
     plan = result["plan"]

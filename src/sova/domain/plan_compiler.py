@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 
+from sova.domain import harbor_runtime_evidence
 from sova.domain.capability_catalog import (
     CapabilityManifest,
     EnvironmentProfile,
@@ -433,6 +434,10 @@ def compile_revision(
             or target.architecture not in {"arm64", "amd64"}
         ):
             blockers.append(_blocker("C4", "LINUX_VM_TARGET_MANIFEST_BINDING_INVALID"))
+        harbor = spec["operations"].get(harbor_runtime_evidence.POLICY_FIELD)
+        if (harbor is not None and (failback is None or program_reference is not None)
+                and (manifest_digest or image) != "sha256:" + harbor["image_sha256"]):
+            blockers.append(_blocker("C4", "HARBOR_RUNTIME_IMAGE_CONFLICT", environment=target.profile_id))
 
     # C4: decidable constraints. Unreconcilable external effects cannot be
     # executed unattended (§14.3, §17.4); they need a remediation first.
