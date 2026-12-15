@@ -60,6 +60,24 @@ class PostgresAIDispatch:
                  endpoint.deployment_revision, output_tokens),
             )
 
+    def current_dispatch_time(self, scope, *, request_id, endpoint, policy):
+        if endpoint.scope != scope or policy.scope != scope:
+            raise ContractError("AI dispatch authorization crosses its reserved scope")
+        with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout TO '2s'")
+            row = conn.execute("""SELECT reserved_at,clock_timestamp()
+                FROM sova_control.ai_text_dispatches
+                WHERE tenant_id=%s AND application_id=%s AND request_id=%s AND environment_id=%s
+                  AND endpoint_id=%s AND policy_digest=%s AND deployment_revision=%s""",
+                (scope.tenant_id, scope.application_id, request_id, scope.environment_id, endpoint.endpoint_id,
+                 policy.fingerprint, endpoint.deployment_revision)).fetchone()
+        if row is None:
+            raise ContractError("Control database cannot verify the AI dispatch reservation")
+        reserved, current = map(utc, row)
+        if not max(reserved, policy.issued_at, endpoint.observed_at) <= current < min(policy.valid_until, endpoint.valid_until):
+            raise ContractError("Control database reports expired or future AI authorization")
+        return current
+
     def record_validated(self, scope, *, request_id, endpoint, policy):
         if endpoint.scope != scope:
             raise ContractError("AI response validation crosses request scope")

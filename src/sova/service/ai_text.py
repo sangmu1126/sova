@@ -181,7 +181,13 @@ class HostedTextAI:
 
             def authorize_dispatch():
                 read_current()
-                current = utc(self.clock())
+                try:
+                    database_time = self.ledger.current_dispatch_time(
+                        scope, request_id=request_id, endpoint=endpoint, policy=binding.policy,
+                    )
+                except (PostgresError, OSError):
+                    raise ContractError("Control database cannot verify AI dispatch authorization") from None
+                current = max(utc(self.clock()), database_time)
                 if not binding.policy.issued_at <= current < binding.policy.valid_until:
                     raise ContractError("AI policy expired before send")
                 return current

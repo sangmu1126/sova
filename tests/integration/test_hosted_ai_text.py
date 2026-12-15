@@ -24,7 +24,7 @@ from sova.adapters.kubernetes.https import private_text
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, OPENAI_SCOPE
 from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
 from sova.domain.ai_residency import DataPhase
-from sova.domain.contracts import ResourceScope, canonical_json
+from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 from sova.ports.plans import RepositoryConflict
 from sova.service.ai_text import HostedTextAI
 from sova.service.api import create_app
@@ -97,6 +97,42 @@ def test_expiring_bedrock_policy_keeps_one_reservation_without_sending_text(post
                           headers={"authorization": "audit"})
         assert receipt.status_code == 200
         assert receipt.json()["state"] == "reserved" and receipt.json()["validated_at"] is None
+
+
+@pytest.mark.parametrize("expiring", ["policy", "facts"])
+def test_slow_gateway_clock_cannot_send_after_control_database_expiry(postgres_database, tmp_path, now, expiring):
+    dsn, role = postgres_database
+    tenant = "slow-clock-" + expiring
+    local_clock = now - timedelta(seconds=30)
+    sent = []
+
+    class ProtocolFixture:
+        def converse(self, **request):
+            sent.append(request["modelId"])
+            return {"stopReason": "end_turn", "usage": {"outputTokens": 2},
+                    "output": {"message": {"role": "assistant", "content": [{"text": "synthetic"}]}}}
+
+    doc = route_document({"model_arn": "arn:aws:bedrock:ap-northeast-2::foundation-model/amazon.nova-lite-v1:0",
+                          "profile_models": [], "max_tokens": 16}, local_clock,
+                         deployment_sha256="b" * 64, evidence_sha256="a" * 64, provider="bedrock", tenant=tenant)
+    route = doc["routes"][0]
+    route["policy"]["rules"][str(DataPhase.PROCESSING)] = ["ap-northeast-2"]
+    route[expiring]["valid_until"] = (local_clock + timedelta(seconds=20)).isoformat()
+    registration = tmp_path / "approved-route.json"
+    registration.touch(mode=0o600)
+    registration.write_text(json.dumps(doc))
+    ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
+    hosted = HostedTextAI(str(registration), ledger=ledger, clock=lambda: local_clock,
+                          client_factory=lambda *_: nullcontext(ProtocolFixture()))
+    principal = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
+    scope = ResourceScope(tenant, APP, ENV, ROUTE)
+    route_ref = hosted.describe(principal, scope)
+    intent = {"request_id": "known-expired", "text": "synthetic",
+              **{key: route_ref[key] for key in ("policy_digest", "deployment_revision")}}
+    with pytest.raises(ContractError, match="Control database.*AI"):
+        hosted.complete(principal, scope, intent)
+    assert not sent
+    assert ledger.read_receipt(scope, intent["request_id"])["state"] == "reserved"
 
 
 @pytest.fixture
