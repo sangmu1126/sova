@@ -122,14 +122,21 @@ def _billing(raw, scope, run_id):
     if not 1 <= (last - first).days <= 7 or last > utc(datetime.fromisoformat(raw["observed_at"])).date() + timedelta(days=1):
         raise ContractError("Expected a bounded billing interval")
 
-    _keys(raw["providers"], "aws gcp")
     sources = {"aws": "aws_cost_explorer", "gcp": "gcp_bigquery_export"}
+    if raw["version"] == 2:
+        if type(raw["providers"]) is not dict or set(raw["providers"]) not in ({"azure"}, {"aws", "gcp", "azure"}):
+            raise ContractError("Azure billing must be a complete provider record")
+        sources["azure"] = "azure_cost_management"
+        sources = {provider: sources[provider] for provider in raw["providers"]}
+    else:
+        _keys(raw["providers"], "aws gcp")
     reasons = {
         "aws": {"allocation_tag_not_active", "billing_data_unavailable", "billing_interval_incomplete",
                 "estimated_zero_not_verified", "zero_without_tag_attribution", "billing_query_unavailable"},
         "gcp": {"no_visible_export_dataset", "export_binding_required", "export_visibility_unavailable",
                 "export_no_matching_rows", "export_currency_or_scope_unverified", "estimated_zero_not_verified",
                 "billing_interval_incomplete"},
+        "azure": {"azure_billing_no_matching_charges", "estimated_zero_not_verified"},
     }
     rows = {}
     for provider, source in sources.items():
@@ -142,7 +149,9 @@ def _billing(raw, scope, run_id):
             if amount is not None or currency is not None or reason not in reasons[provider]:
                 raise ContractError("Unavailable billing amount must remain unknown")
         elif status == "provisional" or (provider == "aws" and status == "reported"):
-            if (reason is not None or currency != "USD" or type(amount) is not str
+            valid_currency = (type(currency) is str and re.fullmatch(r"[A-Z]{3}", currency)
+                              if provider == "azure" else currency == "USD")
+            if (reason is not None or not valid_currency or type(amount) is not str
                     or not re.fullmatch(r"-?[0-9]{1,19}(?:\.[0-9]{1,18})?", amount)
                     or abs(Decimal(amount)) > Decimal("1e18")
                     or (status == "provisional" and Decimal(amount) == 0)):
@@ -169,7 +178,7 @@ def read_cross_cloud(spec, scope, now, load):
         if path is not None:
             try:
                 raw, record_digest = load(path)
-                versions = (1, 2) if kind == "public_compute" else (1,)
+                versions = (1, 2) if kind in {"public_compute", "billing"} else (1,)
                 if type(raw["version"]) is not int or raw["version"] not in versions:
                     raise ContractError("Unsupported direct-cloud record")
                 body = reader(raw)

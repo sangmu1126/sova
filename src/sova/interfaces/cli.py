@@ -98,6 +98,9 @@ def main(argv=None):
     azure = commands.add_parser("discover-azure-arm", help="Read one pinned Azure ARM resource's declared settings")
     for option in ("registration", "registration-sha256", "access-token-file"):
         azure.add_argument("--" + option, required=True)
+    azure_cost = commands.add_parser("observe-azure-cost", help="Read daily costs attributed to one registered Azure resource")
+    for option in ("registration", "registration-sha256", "access-token-file"):
+        azure_cost.add_argument("--" + option, required=True)
     blob = commands.add_parser("observe-azure-blob", help="Read and hash one registered Azure Blob version over Private Link")
     for option in ("registration", "registration-sha256", "arm-token-file", "blob-token-file", "ca-file"):
         blob.add_argument("--" + option, required=True)
@@ -140,6 +143,12 @@ def main(argv=None):
 
             print(json.dumps(collect_registered_azure(args.registration, args.registration_sha256, args.access_token_file),
                              ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "observe-azure-cost":
+            from sova.interfaces.azure_cost import collect_registered_azure_cost
+
+            print(json.dumps(collect_registered_azure_cost(args.registration, args.registration_sha256,
+                                                          args.access_token_file), sort_keys=True))
             return 0
         if args.command == "observe-azure-blob":
             from sova.interfaces.azure_blob_verification import observe_registered_blob
