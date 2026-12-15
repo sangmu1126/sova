@@ -668,6 +668,15 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
     state, run, _, journal, _, lease, _ = prepare_patch(
         (lifecycle, *postgres_bundle[1:]), deployed=deployment, scan_source=deployment, harbor=real_harbor,
     )
+    candidate_checks = None
+    if real_harbor:
+        response = state["read_candidate"]()
+        assert response.status_code == 200
+        evidence = response.json()
+        assert evidence["state"] == "evidence_satisfied" and evidence["execution_authorized"] is False
+        assert evidence["image_digest"] == deployment.new_digest
+        assert len(evidence["results"]) == 3 and all(row["result"] == "pass" for row in evidence["results"])
+        candidate_checks = evidence["results"]
     with pytest.raises(RecordNotFound, match="Approval not found"):
         run("denied-approval")
     assert deployment.kube("-n", deployment.namespace, "get", "deployment", "api",
@@ -724,6 +733,8 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         result["database_integrity"] = {"orders": 2, "work_items": 2, "receipts": 2}
         if real_harbor:
             result["harbor_trial_sha256"] = deployment.trial_digest
+            result["harbor_candidate_readback_checks"] = candidate_checks
+            result["harbor_candidate_readback_granted_execution"] = False
             result["harbor_registered_candidate_applied"] = True
     path.write_text(json.dumps(result, indent=2) + "\n")
 
