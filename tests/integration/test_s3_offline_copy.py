@@ -8,10 +8,11 @@ cannot succeed: an allowed writer is told the object does not exist, a denied
 one is refused, and nothing is ever written. No cloud resource is touched.
 """
 
+from datetime import UTC, datetime
 import hashlib
 import json
 
-from adapter_conformance import HandoffAdapterConformance, SEQUENCES, apply, readback
+from adapter_conformance import HandoffAdapterConformance, SEQUENCES, apply, command, readback
 from botocore.exceptions import ClientError
 import pytest
 from s3_world import LARGE, S3World, canonical
@@ -74,6 +75,37 @@ def test_objects_removed_on_the_source_are_removed_on_the_target(world):
         world.root["target"].head_object(Bucket=world.buckets["target"],
                                          Key="orders/0003.json")
     assert world.content("source") == world.content("target")
+
+
+def test_object_difference_evidence_keeps_filenames_private(world):
+    adapter = world.adapter()
+    run(world, "copy_content")
+    key = "fixtures/avoid-publishing-customer-filenames.txt"
+    world.root["source"].put_object(Bucket=world.buckets["source"], Key=key, Body=b"fixture")
+    result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
+    assert result.status == EffectStatus.UNKNOWN
+    assert result.evidence["differing"] == 1
+    assert result.evidence["sha256"]["source"] != result.evidence["sha256"]["target"]
+    assert key not in result.evidence_json and "first_differing" not in result.evidence
+
+
+def test_repeated_objects_across_pages_do_not_establish_inventory_equality(world, monkeypatch):
+    adapter = world.adapter()
+    run(world, "copy_content")
+    assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+    client = adapter.sides["source"][0]
+    pager = client.get_paginator
+
+    class RepeatedResults:
+        def paginate(self, **params):
+            local, = pager("list_objects_v2").paginate(**params)
+            yield local
+            yield {"Contents": local["Contents"][:1]}
+
+    monkeypatch.setattr(client, "get_paginator", lambda name: RepeatedResults() if name == "list_objects_v2" else pager(name))
+    result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
+    assert result.status == EffectStatus.UNKNOWN
+    assert result.evidence["reason"] == "object inventory incomplete or ambiguous"
 
 
 def test_a_destination_without_object_tags_is_not_modified(world, monkeypatch):

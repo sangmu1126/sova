@@ -60,6 +60,10 @@ class _TooMany(ContractError):
     """More objects than this adapter is bounded to read."""
 
 
+class _UncertainInventory(ContractError):
+    """A page has duplicated, missing or malformed object identity."""
+
+
 def _code(error):
     return error.response.get("Error", {}).get("Code", "")
 
@@ -113,6 +117,8 @@ class S3OfflineCopyAdapter:
         except _TooMany:
             holds, detail = False, {"reason": "object bound exceeded",
                                     "max_objects": self.max_objects}
+        except _UncertainInventory:
+            holds, detail = False, {"reason": "object inventory incomplete or ambiguous"}
         return EffectObservation(
             command.scope, command.fingerprint,
             EffectStatus.APPLIED if holds else EffectStatus.UNKNOWN, now,
@@ -155,14 +161,20 @@ class S3OfflineCopyAdapter:
         return config.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled", "Disabled")
 
     def _keys(self, side):
-        keys = []
+        keys = set()
         pages = self._client(side).get_paginator("list_objects_v2").paginate(
             Bucket=self._bucket(side))
-        for page in pages:
-            keys += [o["Key"] for o in page.get("Contents", ())]
-            if len(keys) > self.max_objects:
-                raise _TooMany
-        return keys
+        for index, page in enumerate(pages, start=1):
+            if index > 1024 or type(page) is not dict or type(page.get("Contents", [])) is not list:
+                raise _UncertainInventory("Object listing shape or page count differs")
+            for row in page.get("Contents", []):
+                key = row.get("Key") if type(row) is dict else None
+                if type(key) is not str or not key or key in keys:
+                    raise _UncertainInventory("Object listing does not identify each object once")
+                keys.add(key)
+                if len(keys) > self.max_objects:
+                    raise _TooMany
+        return sorted(keys)
 
     def _object(self, side, key):
         client, bucket = self._client(side), self._bucket(side)
@@ -230,12 +242,12 @@ class S3OfflineCopyAdapter:
                            "target_present": target is not None}
         source = {key: item.fingerprint for key, item in source.items()}
         target = {key: item.fingerprint for key, item in target.items()}
-        differing = sorted(k for k in set(source) | set(target) if source.get(k) != target.get(k))
+        differing = sum(source.get(key) != target.get(key) for key in set(source) | set(target))
         digest = {side: hashlib.sha256(canonical_json(
             {"objects": inventory}, limit=1 << 30).encode()).hexdigest()
             for side, inventory in (("source", source), ("target", target))}
         return not differing, {"objects": [len(source), len(target)], "sha256": digest,
-                               "differing": len(differing), "first_differing": differing[:20]}
+                               "differing": differing}
 
     # -- actions ---------------------------------------------------------------
     def _stage_target(self):
