@@ -173,3 +173,11 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 계정이 HTTPS만 허용하고 공개 접근·공유 키를 막으며, 버전 관리와 지정 Blob Private Endpoint가 확인되면 해당 사설 IP에 연결한다. TLS는 계정의 Blob 호스트 이름으로 검증한다. 이미 등록한 버전과 ETag에만 GET을 보내고, 최대 64 MiB의 실제 바이트를 해시와 크기로 대조한다. 권한이 회수되거나 토큰이 만료된 경우 결과를 발급하지 않는다. 결과에는 계정·버전 식별 해시와 콘텐츠 해시를 담으며 본문과 토큰은 담지 않는다.
 
 `ee3fe10`에서 합성 ARM 응답과 실제 로컬 HTTPS 시험을 70개 통과했다. 실제 TLS 서버에서 버전과 ETag를 보내 원본과 같은 바이트를 읽었고, 다른 CA와 호스트명에는 요청을 보내지 않았다. SHA-256은 `34b89b19e75206e479cca77c27634863e14d18f8f6ba3dc7ef5ede5440e2e3fd`이며 원문은 `local-dev-records/sova-dec15-next.dGIJIc/azure-blob-qualified/results.xml`이다. Azure 실제 버전 접근, 전체 객체 목록의 일치, 복사·쓰기 차단·복구는 각각 인수가 필요하다.
+
+### 등록한 Key Vault 시크릿 버전의 일치 확인
+
+`observe-azure-vault-secret`은 `vault` 하위 서비스로 승인된 Private Endpoint를 ARM에서 확인한 뒤 한 시크릿 버전만 읽는다. 공개 접근 차단, 데이터 평면 RBAC, 기본 네트워크 거부, 신뢰 서비스 예외 차단, 소프트 삭제와 완전 삭제 방지가 확인돼야 데이터 요청을 보낸다. 등록 주소에 연결하더라도 TLS는 `vault.azure.net`의 등록 호스트 이름으로 검증한다. [Key Vault 시크릿 읽기](https://learn.microsoft.com/en-us/rest/api/keyvault/secrets/get-secret/get-secret?view=rest-keyvault-secrets-7.4) · [Key Vault Private Link DNS](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns)
+
+비공개 등록의 `arm`에는 Key Vault와 Private Endpoint를 넣고, 최상위에는 `version: 1`, `secret`, `version_id`, `expected_hmac_sha256`, `ca_sha256`을 둔다. `--arm-token-file`과 `--vault-token-file`을 분리한다. 데이터 읽기는 등록 시크릿으로 한정한 Entra 역할을 사용한다. 독립 증거 생산자가 만든 32바이트 비교 키를 `--comparison-key-file`로 전달한다. 파일은 소유자만 읽을 수 있는 64자리 소문자 16진수다. 등록의 HMAC은 `sova.azure.key-vault.value.v1` 뒤에 NUL 한 바이트와 원본 UTF-8 값을 붙인 데이터로 계산한다. 시크릿이나 비교 키를 인자로 넘기거나 결과에 넣지 않는다.
+
+응답의 버전·호스트·활성 여부·만료 시각을 대조하고 25KiB 안에서만 값을 비교한다. 일반 SHA-256이나 HMAC 결과를 내보내지 않는다. `d4ccffa`에서 Azure 합성 응답 90개를 통과했다. 별도 루프백 TLS 시험에서는 맞는 CA와 호스트에서만 HTTP 요청 한 건을 보냈고, 다른 CA와 호스트에는 요청을 보내지 않았다. 두 보고서 SHA-256은 `c0f289a9bb13fc441f27985cedf93e79b279bdd98c601c78ed41cdaaa9ac2321`, `3ce78d97ad311d2264895b1495256835a0dd58990a69bc949490e355be0400d8`이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/vault-private-tls`에 있다. Azure 실제 접근·권한 회수·시크릿 회전은 운영 인수에서 확인한다.
