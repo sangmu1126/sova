@@ -214,7 +214,16 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None):
     except (ContractError, ValueError, OSError):
         context = None
     collected = asyncio.run(_collect(spec, context, bindings, started, clock, transport))
-    expires = min([started + timedelta(seconds=20), *(end for _, end in collected if end is not None)])
+    finished = utc(clock())
+    latest_view = started + timedelta(seconds=20)
+    expires, workloads = latest_view, []
+    for row, deadline in collected:
+        if deadline is not None and not started <= finished < min(deadline, latest_view):
+            row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
+                         "alerts": {"evaluation": "unverified", "active": []}}
+        elif deadline is not None:
+            expires = min(expires, deadline)
+        workloads.append(row)
     return {"source": "prometheus_sampled_http", "authorizes_execution": False,
             "observed_at": started.isoformat(), "valid_until": expires.isoformat(),
-            "workloads": [row for row, _ in collected]}
+            "workloads": workloads}

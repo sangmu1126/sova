@@ -160,3 +160,35 @@ def test_both_environments_share_one_query_time_and_an_unverified_peer_cannot_hi
     assert report["workloads"][0]["alerts"] == {"evaluation": "unverified", "active": []}
     assert report["workloads"][1]["counts"] == [{"http_status": 200, "sampled_count": 1}]
     assert report["valid_until"] == (NOW + timedelta(seconds=12)).isoformat()
+
+
+def test_expiring_one_placement_during_the_peer_query_clears_only_its_metrics(monkeypatch):
+    from sova.service import prometheus_samples
+
+    monkeypatch.setattr(prometheus_samples, "check_metrics_backend", lambda _: None)
+    monkeypatch.setattr(prometheus_samples, "_context", lambda _: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    target = replace(SCOPE, environment_id="target")
+    now = [NOW]
+    source_dispatched = asyncio.Event()
+
+    async def backend(request):
+        query = request.url.params["query"]
+        row = sample()
+        if 'sova_environment_id="source"' in query:
+            source_dispatched.set()
+        else:
+            assert 'sova_environment_id="target"' in query
+            await source_dispatched.wait()
+            await asyncio.sleep(0)
+            row["metric"]["sova_environment_id"] = "target"
+            now[0] += timedelta(seconds=2)
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector(row)).encode()))
+
+    report = read_prometheus_samples({"origin": "https://metrics.invalid"}, {
+        SCOPE: (REVISION, NOW + timedelta(seconds=1)), target: (REVISION, NOW + timedelta(seconds=12)),
+    }, clock=lambda: now[0], transport=httpx.MockTransport(backend))
+    source, destination = report["workloads"]
+    assert source["status"] == "expired" and source["counts"] == []
+    assert source["alerts"] == {"evaluation": "unverified", "active": []}
+    assert destination["status"] == "observed" and destination["counts"] == [{"http_status": 200, "sampled_count": 1}]
+    assert report["valid_until"] == (NOW + timedelta(seconds=12)).isoformat()
