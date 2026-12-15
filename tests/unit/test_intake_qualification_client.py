@@ -5,7 +5,31 @@ import json
 
 import httpx
 
-from qualification_intake_client import poll_status_batches
+from qualification_intake_client import launch_offered_slots, poll_status_batches
+
+
+def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending():
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        release = asyncio.Event()
+        rows = []
+        start = loop.time() + .01
+        slots = range(1, 7, 2)
+
+        async def submit(number, due, awake):
+            rows.append((number, due, awake, loop.time()))
+            if number == 1:
+                await release.wait()
+            elif number == 5:
+                release.set()
+
+        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+            await launch_offered_slots(group, submit, slots, start=start, interval=.01)
+        assert [row[0] for row in rows] == list(slots)
+        assert all(due == start + number * .01 and due <= awake <= launched
+                   for number, due, awake, launched in rows)
+
+    asyncio.run(exercise())
 
 
 def test_batch_counts_one_dispatched_request_if_its_first_waiter_cancels():

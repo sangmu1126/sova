@@ -36,6 +36,39 @@ def retry_delay(response, default):
     return min(4, max(1, int(value))) if value.isascii() and value.isdecimal() and len(value) <= 2 else default
 
 
+async def launch_offered_slots(tasks, submit, slots, *, start, interval):
+    """Offer each registered slot on one absolute timer, independent of completions."""
+    loop = asyncio.get_running_loop()
+    numbers = iter(slots)
+    first = next(numbers, None)
+    if first is None:
+        return
+    offered = loop.create_future()
+
+    def offer(number, due):
+        nonlocal timer
+        if offered.done():
+            return
+        awake = loop.time()
+        if awake < due:
+            timer = loop.call_at(due, offer, number, due)
+            return
+        tasks.create_task(submit(number, due, awake))
+        following = next(numbers, None)
+        if following is None:
+            offered.set_result(None)
+        else:
+            next_due = start + interval * following
+            timer = loop.call_at(next_due, offer, following, next_due)
+
+    first_due = start + interval * first
+    timer = loop.call_at(first_due, offer, first, first_due)
+    try:
+        await offered
+    finally:
+        timer.cancel()
+
+
 async def poll_status_batches(queue, reader, entry, headers, on_request):
     while True:
         group = [await queue.get()]
@@ -97,7 +130,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             queue.put_nowait((key, order, future))
             return await future
 
-        async def user_order(number, offered_at):
+        async def user_order(number, offered_at, awake):
             started = loop.time()
             key = f"cutover-{number:03d}"
             statuses, refused = [], []
@@ -141,6 +174,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "offered_slot": number,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
                 "launch_delay_ms": elapsed_ms(offered_at, started),
+                "scheduler_wake_delay_ms": elapsed_ms(offered_at, awake),
+                "wake_to_launch_ms": elapsed_ms(awake, started),
                 "first_upload_delay_ms": elapsed_ms(offered_at, first_sent_at),
                 "first_upload_from_launch_ms": elapsed_ms(started, first_sent_at),
                 "first_upload_tcp_started": tcp_at is not None,
@@ -203,8 +238,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         start = await synchronize_start() if synchronize_start is not None else loop.time()
         final = {}
 
-        async def complete_order(number, offered_at):
-            key, result = await user_order(number, offered_at)
+        async def complete_order(number, offered_at, awake):
+            key, result = await user_order(number, offered_at, awake)
             if result is not None:
                 final[key] = result
 
@@ -213,10 +248,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         ) if batch_status else None
         try:
             async with asyncio.TaskGroup() as tasks:
-                for number in range(shard, count, client_count):
-                    offered_at = start + interval * number
-                    await asyncio.sleep(max(0, offered_at - loop.time()))
-                    tasks.create_task(complete_order(number, offered_at))
+                await launch_offered_slots(tasks, complete_order, range(shard, count, client_count),
+                                           start=start, interval=interval)
         finally:
             if batcher is not None:
                 batcher.cancel()

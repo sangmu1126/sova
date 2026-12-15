@@ -981,6 +981,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     stages = {}
     for name, field, keys in (
         ("scheduled_to_launch", "launch_delay_ms", timings),
+        ("scheduled_to_wake", "scheduler_wake_delay_ms", timings),
+        ("wake_to_launch", "wake_to_launch_ms", timings),
         ("launch_to_first_upload", "first_upload_from_launch_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
@@ -1006,6 +1008,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if outcome != "in_interval" and len(missed_uploads) < 32:
             missed_uploads.append({field: timing[field] for field in (
                 "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
+                "scheduler_wake_delay_ms", "wake_to_launch_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms",
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome})
