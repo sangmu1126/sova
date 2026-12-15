@@ -186,12 +186,10 @@ class HostedTextAI:
                 daily_token_limit=daily_token_limit, unresolved_limit=unresolved_limit,
                 input_bytes=len(payload.encode("utf-8")), daily_input_byte_limit=daily_input_byte_limit)
 
-            def authorize_dispatch():
+            def check_dispatch(check):
                 read_current()
                 try:
-                    database_time = self.ledger.current_dispatch_time(
-                        scope, request_id=request_id, endpoint=endpoint, policy=binding.policy,
-                    )
+                    database_time = check(scope, request_id=request_id, endpoint=endpoint, policy=binding.policy)
                 except (PostgresError, OSError):
                     raise ContractError("Control database cannot verify AI dispatch authorization") from None
                 current = max(utc(self.clock()), database_time)
@@ -199,19 +197,25 @@ class HostedTextAI:
                     raise ContractError("AI policy expired before send")
                 return current
 
+            def authorize_dispatch():
+                return check_dispatch(self.ledger.current_dispatch_time)
+
+            def authorize_send():
+                return check_dispatch(self.ledger.begin_provider_attempt)
+
             policy_valid_until = binding.policy.valid_until
             if isinstance(binding.transport, BedrockTextRoute):
                 return binding.transport.invoke(endpoint, payload, client_factory=self.client_factory,
-                                                clock=authorize_dispatch, policy_valid_until=policy_valid_until)
+                    clock=authorize_dispatch, policy_valid_until=policy_valid_until, authorize_send=authorize_send)
             if isinstance(binding.transport, VertexGeminiTextRoute):
                 return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch, transport=self.gemini_transport,
-                                                policy_valid_until=policy_valid_until)
+                    policy_valid_until=policy_valid_until, authorize_send=authorize_send)
             if isinstance(binding.transport, AzureOpenAITextRoute):
                 return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch,
                     inventory_transport=self.azure_inventory_transport, inference_transport=self.azure_inference_transport,
-                    policy_valid_until=policy_valid_until)
+                    policy_valid_until=policy_valid_until, authorize_send=authorize_send)
             return binding.transport.invoke(endpoint, payload, clock=authorize_dispatch,
-                                            policy_valid_until=policy_valid_until)
+                                            policy_valid_until=policy_valid_until, authorize_send=authorize_send)
 
         gateway = AIGateway(
             policy_provider=lambda *_: binding.policy, endpoint_provider=lambda *_: binding.endpoint,

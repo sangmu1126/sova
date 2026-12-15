@@ -71,6 +71,48 @@ def test_ai_reservation_timestamp_matches_the_daily_budget_calculation(postgres_
             owner.execute("ALTER TABLE sova_control.ai_text_dispatches ALTER COLUMN reserved_at SET DEFAULT clock_timestamp()")
 
 
+def test_provider_send_authorization_is_single_use_and_bound_to_the_reservation(postgres_database, now):
+    from sova.service.ai_text import _binding
+
+    dsn, role = postgres_database
+    tenant = "tenant-ai-send-authority"
+    ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
+    transport = {"model_arn": "arn:aws:bedrock:ap-northeast-2::foundation-model/amazon.nova-lite-v1:0",
+                 "profile_models": [], "max_tokens": 16}
+    registration = route_document(transport, now, deployment_sha256="b" * 64,
+                                  evidence_sha256="a" * 64, provider="bedrock", tenant=tenant)["routes"][0]
+    registered = _binding(registration)
+    scope = registered.endpoint.scope
+    same_request = {"request_id": "one-provider-attempt", "endpoint": registered.endpoint, "policy": registered.policy}
+    ledger.reserve(scope, daily_limit=2, **same_request)
+
+    other_route = _binding(registration | {"environment_id": "other-environment"})
+    with pytest.raises(ContractError, match="lacks current authorization"):
+        ledger.begin_provider_attempt(other_route.endpoint.scope, request_id=same_request["request_id"],
+                                      endpoint=other_route.endpoint, policy=other_route.policy)
+
+    ready = Event()
+
+    def authorize():
+        assert ready.wait(5)
+        try:
+            return ledger.begin_provider_attempt(scope, **same_request)
+        except ContractError as error:
+            assert "already recorded" in str(error)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = [executor.submit(authorize) for _ in range(2)]
+        ready.set()
+        timestamps = [value for future in attempts if (value := future.result(timeout=5)) is not None]
+    assert len(timestamps) == 1
+    receipt = ledger.read_receipt(scope, same_request["request_id"])
+    assert receipt["provider_attempt_authorized_at"] == timestamps[0].isoformat()
+    assert receipt["state"] == "reserved" and receipt["delivery_confirmed"] is False
+    with pytest.raises(RepositoryConflict, match="already reserved"):
+        ledger.reserve(scope, daily_limit=2, **same_request)
+
+
 def route_document(transport, now, *, deployment_sha256, evidence_sha256, provider="vllm", tenant=TENANT):
     rules = {str(phase): ["fixture-zone"] for phase in DataPhase}
     return {"daily_dispatch_limit": 2, "routes": [{
@@ -125,6 +167,7 @@ def test_expiring_bedrock_policy_keeps_one_reservation_without_sending_text(post
                           headers={"authorization": "audit"})
         assert receipt.status_code == 200
         assert receipt.json()["state"] == "reserved" and receipt.json()["validated_at"] is None
+        assert receipt.json()["provider_attempt_authorized_at"] is None
 
 
 @pytest.mark.parametrize("expiring", ["policy", "facts"])
@@ -278,6 +321,7 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         receipt = api.get(receipt_url, params=first_id, headers=auditor)
         assert receipt.status_code == 200 and receipt.headers["cache-control"] == "no-store"
         assert receipt.json()["state"] == "validated" and receipt.json()["validated_at"] == validated_at
+        assert receipt.json()["provider_attempt_authorized_at"] < validated_at
         assert receipt.json()["delivery_confirmed"] is False and "합성" not in receipt.text
         assert receipt.json()["reserved_output_tokens"] == 32
         assert receipt.json()["policy_digest"] == first["policy_digest"]
@@ -298,6 +342,7 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         unresolved = api.get(receipt_url, params={"request_id": "case-uncertain"}, headers=auditor)
         assert unresolved.status_code == 200 and unresolved.json()["state"] == "reserved"
         assert unresolved.json()["validated_at"] is None and unresolved.json()["delivery_confirmed"] is False
+        assert unresolved.json()["provider_attempt_authorized_at"] is not None
         assert len(calls) == 2
         doc["daily_dispatch_limit"] = 4
         doc["dispatch_budget"] = {"daily_output_tokens": 96, "unresolved_requests": 1}

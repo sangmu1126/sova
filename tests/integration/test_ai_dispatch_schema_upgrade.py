@@ -78,6 +78,7 @@ def test_ai_dispatch_upgrade_preserves_receipts_replay_and_budgets(monkeypatch):
     assert validated["state"] == "validated" and unresolved["state"] == "reserved"
     assert validated["reserved_output_tokens"] is None and unresolved["reserved_output_tokens"] is None
     assert validated["reserved_input_bytes"] is None and unresolved["reserved_input_bytes"] is None
+    assert validated["provider_attempt_authorized_at"] is None and unresolved["provider_attempt_authorized_at"] is None
     assert ledger.read_receipt(alternate, "legacy-validated") is None
     assert ledger.read_receipt(other_scope, "legacy-validated") is None
 

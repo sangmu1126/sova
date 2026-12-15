@@ -105,6 +105,35 @@ class PostgresAIDispatch:
             raise ContractError("Control database reports expired or future AI authorization")
         return current
 
+    def begin_provider_attempt(self, scope, *, request_id, endpoint, policy):
+        """Authorize one possible provider send. A committed mark is not a delivery receipt."""
+        if endpoint.scope != scope or policy.scope != scope:
+            raise ContractError("AI provider attempt crosses its reserved scope")
+        not_before = max(utc(endpoint.observed_at), utc(policy.issued_at))
+        not_after = min(utc(endpoint.valid_until), utc(policy.valid_until))
+        with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout TO '2s'")
+            self._require_current_protection(conn, scope, policy, endpoint)
+            row = conn.execute(
+                """WITH checked_at AS MATERIALIZED (SELECT clock_timestamp() AS at)
+                   INSERT INTO sova_control.ai_provider_attempts
+                       (tenant_id,application_id,request_id,authorized_at)
+                   SELECT d.tenant_id,d.application_id,d.request_id,t.at
+                   FROM sova_control.ai_text_dispatches d CROSS JOIN checked_at t
+                   WHERE (d.tenant_id,d.application_id,d.request_id)=(%s,%s,%s)
+                     AND d.environment_id=%s AND d.endpoint_id=%s
+                     AND d.policy_digest=%s AND d.deployment_revision=%s
+                     AND d.reserved_at<=t.at AND %s<=t.at AND t.at<%s
+                     AND NOT EXISTS (SELECT 1 FROM sova_control.ai_text_validations v
+                         WHERE (v.tenant_id,v.application_id,v.request_id)=(d.tenant_id,d.application_id,d.request_id))
+                   ON CONFLICT DO NOTHING RETURNING authorized_at""",
+                (scope.tenant_id, scope.application_id, request_id, scope.environment_id, endpoint.endpoint_id,
+                 policy.fingerprint, endpoint.deployment_revision, not_before, not_after),
+            ).fetchone()
+            if row is None:
+                raise ContractError("AI provider attempt is already recorded or lacks current authorization")
+        return utc(row[0])
+
     def record_validated(self, scope, *, request_id, endpoint, policy):
         if endpoint.scope != scope:
             raise ContractError("AI response validation crosses request scope")
@@ -136,21 +165,23 @@ class PostgresAIDispatch:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
             row = conn.execute(
                 """SELECT d.reserved_at, v.validated_at, d.policy_digest, d.deployment_revision, d.reserved_output_tokens,
-                          d.reserved_input_bytes,
+                          d.reserved_input_bytes, attempt.authorized_at,
                           clock_timestamp()
                    FROM sova_control.ai_text_dispatches d LEFT JOIN sova_control.ai_text_validations v
                      USING (tenant_id, application_id, request_id)
+                   LEFT JOIN sova_control.ai_provider_attempts attempt USING (tenant_id, application_id, request_id)
                    WHERE d.tenant_id=%s AND d.application_id=%s AND d.request_id=%s
                      AND d.environment_id=%s AND d.endpoint_id=%s""",
                 (scope.tenant_id, scope.application_id, request, scope.environment_id, scope.resource_id),
             ).fetchone()
         if row is None:
             return None
-        reserved, validated, policy, deployment, output_tokens, input_bytes, now = row
-        if not utc(reserved) <= (utc(validated) if validated is not None else utc(reserved)) <= utc(now):
+        reserved, validated, policy, deployment, output_tokens, input_bytes, attempted, now = row
+        if not utc(reserved) <= utc(attempted or reserved) <= utc(validated or now) <= utc(now):
             raise ContractError("Invalid persisted AI receipt timestamps")
         return {"request_id": request, "environment_id": scope.environment_id, "endpoint_id": scope.resource_id,
                 "reserved_at": reserved.isoformat(), "validated_at": validated.isoformat() if validated else None,
                 "policy_digest": digest(policy), "deployment_revision": digest(deployment),
                 "reserved_output_tokens": output_tokens, "reserved_input_bytes": input_bytes,
+                "provider_attempt_authorized_at": attempted.isoformat() if attempted else None,
                 "state": "validated" if validated else "reserved", "delivery_confirmed": False}

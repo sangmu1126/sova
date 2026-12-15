@@ -109,7 +109,7 @@ class BedrockTextRoute:
                 or len(self.profile_models) != len(set(self.profile_models))):
             raise ContractError("Exact AWS regional model or approved inference profile required")
 
-    def invoke(self, endpoint, payload, *, client_factory, clock, policy_valid_until=None):
+    def invoke(self, endpoint, payload, *, client_factory, clock, policy_valid_until=None, authorize_send=None):
         expected_models = self.profile_models or (self.model_arn,)
         regions = {_FOUNDATION.fullmatch(model)[1] for model in expected_models}
         processing = next(rule.locations for rule in endpoint.rules if rule.phase is DataPhase.PROCESSING)
@@ -126,7 +126,7 @@ class BedrockTextRoute:
                     raise ContractError("Bedrock inference profile destinations changed")
             _bedrock_dispatch_window(endpoint, clock, policy_valid_until)
             with client_factory("bedrock-runtime", region) as runtime:
-                _bedrock_dispatch_window(endpoint, clock, policy_valid_until)
+                _bedrock_dispatch_window(endpoint, authorize_send or clock, policy_valid_until)
                 response = runtime.converse(
                     modelId=self.model_arn, messages=[{"role": "user", "content": [{"text": payload}]}],
                     inferenceConfig={"maxTokens": self.max_tokens},
@@ -185,7 +185,7 @@ class VLLMTextRoute:
             raise ContractError("Registered local model HTTPS authority and model required")
         object.__setattr__(self, "network_address", checked_private_address(parts.hostname, self.network_address))
 
-    def invoke(self, endpoint, payload, *, clock, policy_valid_until=None):
+    def invoke(self, endpoint, payload, *, clock, policy_valid_until=None, authorize_send=None):
         import httpx
 
         if endpoint.provider != self.provider:
@@ -195,10 +195,10 @@ class VLLMTextRoute:
             token = private_text(self.token_file, limit=4096).strip()
             if not re.fullmatch(r"[!-~]{32,4096}", token):
                 raise ContractError("Scoped local model credential required")
-            current = _require_current(endpoint, clock)
-            budget = _response_budget(current, endpoint.valid_until, policy_valid_until)
             parts = urlsplit(self.origin)
             connect = address_origin(parts, self.network_address)
+            current = _require_current(endpoint, authorize_send or clock)
+            budget = _response_budget(current, endpoint.valid_until, policy_valid_until)
             output = asyncio.run(_bounded_post(connect + "/v1/chat/completions", {
                 "model": self.model, "stream": False, "n": 1, "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": payload}],
@@ -237,7 +237,7 @@ class VertexGeminiTextRoute:
                 or any(not Path(path).is_absolute() for path in (self.ca_file, self.token_file))):
             raise ContractError("Jurisdictional first-party Gemini text endpoint required")
 
-    def invoke(self, endpoint, payload, *, clock, transport=None, policy_valid_until=None):
+    def invoke(self, endpoint, payload, *, clock, transport=None, policy_valid_until=None, authorize_send=None):
         import httpx
 
         processing = next(rule.locations for rule in endpoint.rules if rule.phase is DataPhase.PROCESSING)
@@ -256,9 +256,11 @@ class VertexGeminiTextRoute:
             if not timedelta(0) < expires - current <= timedelta(hours=1):
                 raise ContractError("Current short-lived Gemini credential required")
             deadline = min(expires, endpoint.valid_until)
-            budget = _response_budget(current, deadline, policy_valid_until)
             target = (f"https://{_VERTEX_HOSTS[self.jurisdiction]}/v1/projects/{self.project_id}"
                       f"/locations/{self.jurisdiction}/publishers/google/models/{self.model}:generateContent")
+            if authorize_send is not None:
+                current = _require_current(endpoint, authorize_send)
+            budget = _response_budget(current, deadline, policy_valid_until)
             response = asyncio.run(_bounded_post(target, {
                 "contents": [{"role": "user", "parts": [{"text": payload}]}],
                 "generationConfig": {"candidateCount": 1, "maxOutputTokens": self.max_tokens},

@@ -45,7 +45,8 @@ class AzureOpenAITextRoute:
                     for value in (self.arm_token_file, self.inference_token_file, self.ca_file))):
             raise ContractError("A registered Azure geography and separate credentials are required")
 
-    def invoke(self, endpoint, payload, *, clock, inventory_transport=None, inference_transport=None, policy_valid_until=None):
+    def invoke(self, endpoint, payload, *, clock, inventory_transport=None, inference_transport=None,
+               policy_valid_until=None, authorize_send=None):
         import httpx
 
         started = monotonic()
@@ -76,15 +77,19 @@ class AzureOpenAITextRoute:
                 raise ContractError("Azure model inventory differs from the registered private deployment")
             credential = AzureFileCredential(self.inference_token_file, OPENAI_SCOPE).get_token(OPENAI_SCOPE)
             tls = registered_tls(self.ca_file, self.ca_sha256)
+            parts = urlsplit(origin)
+            connected = address_origin(parts, bound.private_endpoint_address)
             current = _require_current(endpoint, clock)
             expires = datetime.fromtimestamp(credential.expires_on, UTC)
             token_lifetime = (expires - current).total_seconds()
             deadline = min(expires, endpoint.valid_until, bound.valid_until)
-            budget = min(15 - (monotonic() - started), _response_budget(current, deadline, policy_valid_until))
-            if not 0 < token_lifetime <= 5400 or budget <= 0:
+            if not 0 < token_lifetime <= 5400:
                 raise ContractError("Current short-lived Azure inference credential required")
-            parts = urlsplit(origin)
-            connected = address_origin(parts, bound.private_endpoint_address)
+            if authorize_send is not None:
+                current = _require_current(endpoint, authorize_send)
+            budget = min(15 - (monotonic() - started), _response_budget(current, deadline, policy_valid_until))
+            if budget <= 0:
+                raise ContractError("Current short-lived Azure inference credential required")
             response = asyncio.run(_bounded_post(connected + "/openai/v1/chat/completions", {
                 "model": bound.name, "stream": False, "store": False, "n": 1,
                 "max_completion_tokens": self.max_tokens, "messages": [{"role": "user", "content": payload}],
