@@ -34,16 +34,19 @@ from test_order_intake import intake_roles as intake_roles
 from test_service_control_plane import feeds_complete, register_everything, request_of
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import observation_text
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
+from sova.adapters.postgres_registrations import PostgresRegistrations
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError, ResourceScope
+from sova.domain.change_impact import PlanReevaluationRequired
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, MigrationArea, MigrationProgramReference,
                                            ProgramRequirement, bind_program_observation, program_run_digest, six_area_program)
@@ -57,6 +60,7 @@ from sova.service.api import create_app
 from sova.service.control_plane import ControlPlane, Principal, Role, Settings
 from sova.service.operational_reads import OperationalReadModels
 from sova.service.postgres_execution import postgres_factory
+from sova.service.program_observation import require_handoff_program_gate
 from sova.service.quiescence import KubernetesWorkerQuiescence
 from sova.service.worker import AdapterCatalog, Execution, HandoffWorker
 
@@ -508,9 +512,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     assert report()["reason"] == "evidence_missing"
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, VerificationResult.PASS))
-    target = h["world"]["target"]
-    h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target.profile_id,
-                        encode(replace(target, architecture="arm64", revision=target.revision + 1)), expected_revision=1)
+    target_profile = h["world"]["target"]
+    h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target_profile.profile_id,
+                        encode(replace(target_profile, architecture="arm64", revision=target_profile.revision + 1)),
+                        expected_revision=1)
     drifted = report()
     assert drifted["status"] == "incomplete" and drifted["reason"] == "environment_profiles_changed"
     assert drifted["phase_receipts"] is None
@@ -526,10 +531,18 @@ def test_program_rejects_superseded_environment_before_target_writes(postgres_da
     publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
     h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target.profile_id,
                         encode(replace(target, architecture="arm64", revision=target.revision + 1)), expected_revision=1)
-    with pytest.raises(ProtectionBlocked, match="Current environment profiles differ"):
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    catalogs = PostgresRegistrations(h["connect"], tenant_id=h["tenant"])
+    with lifecycle.transaction() as conn:
+        compiled, = conn.execute("SELECT compiled_digest FROM sova_control.program_handoff_bindings WHERE application_id=%s",
+                                 (h["app"],)).fetchone()
+    approved = PostgresCompiledPlans(h["connect"], tenant_id=h["tenant"]).load(compiled)
+    with pytest.raises(ContractError, match="Current environment profiles differ"):
+        require_handoff_program_gate(lifecycle, catalogs, json.loads(approved.canonical), Gate.PREFLIGHT,
+                                     worker_issuer=h["signer"].issuer_id)
+    with pytest.raises(PlanReevaluationRequired, match="PLAN_INPUT_SUPERSEDED:environment_profile"):
         operator.drive(h["tenant"], h["app"], h["unit"])
     assert h["route"].get() == business["names"]["src"]
-    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     with lifecycle.transaction() as conn:
         assert conn.execute("""SELECT count(*) FROM sova_control.effects
             WHERE application_id=%s AND command_document->>'action' IN ('activate_target','commit_route')""",
