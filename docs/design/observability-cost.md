@@ -247,6 +247,8 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 
 `f762ba9`에서는 관측 저장 트랜잭션 시작 시 전용 DB 로그인과 행 수준 보안을 다시 확인한다. 이미 등록한 운영 로그인에 `BYPASSRLS`를 부여한 경우 기존 DB 검사에서 거부했고, 다른 역할의 멤버십을 부여한 경우 추가한 관측 검사에서 거부했다. 멤버십을 회수한 뒤에는 같은 범위의 관측을 정상 조회했다. 실제 TLS PostgreSQL 시험 157개와 단위 시험 2,005개가 통과했고 별도 조건부 시험 5개는 미실행이다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/telemetry-drift-retest.Extyl2`, 실제 DB 보고서 SHA-256은 `b81138c3fbec162970f8927a18a5191c01f5add6d39c3f83b88d8fbfed1551e9`다.
 
+`c84a769`부터 수집기가 여러 환경을 읽는 사이 첫 관측이 만료되면 마지막 응답 직전에 그 관측의 가용성·장애 계수를 제거한다. 같은 응답에서 유효한 다른 환경의 관측은 유지한다. 고정한 `9723ac7`에서 실제 Collector·Prometheus 시험 두 개, Alertmanager의 DB·첨부 장애 전달과 복구 시험 두 개, 핵심 TLS PostgreSQL 회귀 291개가 통과했다. 별도 조건 시험 다섯 개는 미실행이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/current-native-regression`이며 각각 `collector`, `alert-delivery`, `core` 보고서 SHA-256은 `43502de54ddbe3a6b0f6e569573bc3a8269e0ce16d01f14261c4a27a0eb0d9e3`, `c2ffd6652b5a4ec5946b074e9b4aefacb01dcc9728f8e90d1113935990859751`, `bf5756d9215353d37f22a0d34cf6d9551085b4227533e760151ff11d6753e654`다.
+
 ### 개인 AWS 전환·복귀 시험 비용 추정
 
 회수까지 확인한 개인 AWS 시험의 440초 전체 구간에 서울 리전 Linux `t3.small` 한 대, `gp3` 12 GiB, 공인 IPv4 한 개의 공개 단가를 적용했다. 서울의 시간당 인스턴스 요금 0.026 USD와 IPv4 0.005 USD, `gp3`의 GB-월 단가 0.0912 USD를 사용했다. 스토리지 환산에는 월 720시간을 가정했다. 추정 금액은 **0.00397468 USD**다. 적용 시점·상품·단위·원문 SHA-256을 고정했다. 회수 미확인, 다른 OS, 중복·미래·구간 단가, 다른 단위는 계산을 거부했다. [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html)

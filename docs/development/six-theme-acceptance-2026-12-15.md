@@ -52,3 +52,5 @@ PostgreSQL 복사에는 원본의 단일 스냅샷, 외래 키를 보존하는 �
 `c4fe0f7`의 실제 TLS PostgreSQL 핵심 회귀에서는 280개가 통과했고 별도 실행 조건이 필요한 시험 5개는 제외됐다. `46bf46d`의 125ms 주문 시험에서는 720건이 모두 예정 구간 안에 전송됐고 최초 접수·최종 주문·금액·영수증을 대조했다. 쓰기 정지 594.11ms, 최장 최초 전송 시간 84.14ms, 최장 영수증 조회 3.117초였다. 두 시험 모두 고정 소스가 바뀌지 않았고 전용 DB를 제거했다. 원문은 같은 기록 폴더의 `release-native-postgres.0UCC88/core/run.json`과 `release-order-125ms.51W5a1/results/run.json`이다. SHA-256은 각각 `e374c2c00a7de5491a26c45052953adb0cc15f67c526f5033ca546bc3420ad90`, `9efeddf740959d092cc5f74861a1b653d1a0a81b40c9a8d011924b32de2ea733`이다.
 
 실행 원문, 종료 상태, 명령 결과의 지문은 각 검증 문서에서 연결한다. 개인 환경의 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`에 있다.
+
+별도 고정본 `c4150e8`의 실제 TLS PostgreSQL에서 인계 후 독립성 검증을 `PASS → 보안 보류 → 보류 해제 직후 UNKNOWN → 새 증거로 PASS` 순서로 확인했다. 조회 도중 새로운 보류가 등록되면 판정을 내보내지 않았다. 독립성 32개, 동일 계획 검증 다섯 개를 통과했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/independence-after-hold`에 있고 보고서 SHA-256은 `16aa957fa0439e91365d4610661ea953b0ecb050cbb84d1197cb1a4906824e4d`, `7ae2e8346310b6e5d2550e870fde39c3bf3e2fa7cb7df597943b8eee938418de`다.

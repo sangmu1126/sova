@@ -53,6 +53,10 @@ WebSocket·메모리 상태·장기 세션은 별도 프로필이다. 재접속�
 
 전용 TLS PostgreSQL에서 정지 명령 응답과 활성화 직전 검사를 각각 6.1초 지연시켰다. 기존 코드는 두 경우 모두 목적지 활성화 호출을 보냈다. 수정본의 두 경우에서 목적지 활성화 호출은 0건이었고 원본 경로를 유지했다. 정지와 원장 조회 시험 네 건, 동일 실행의 독립 주문 확인 시험 네 건이 통과했다. 보고서 원문은 `local-dev-records/sova-dec15-next.dGIJIc/cutover-budget-retest`이며 두 SHA-256은 `ac06271f50a81bf374db6d5bdee73e362dae76f4fef1cbb4c572c3974bf1e88d`, `d3d28ba63c1311a473d641cc0a0fa8b536387275391bd993077c54a30582e35a`다. 전용 DB를 회수했다.
 
+`4f636c0`부터 안정화 결정에도 제어 DB의 정지 발송 시각과 실제 활성화 또는 진입점 전환 확인 시각을 사용한다. 실제 TLS PostgreSQL에서 활성화 확인 저장을 5.1초 지연시켰다. 앞선 버전은 인계 완료를 기록했다. 수정본은 목적지가 계속 유일한 쓰기 대상인 상태에서 `FAILBACK_REQUIRED`를 기록했다. 전환 시간 시험 다섯 개와 독립 주문 증거 시험 다섯 개를 통과했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/stabilization-budget/{old,current,program}`이고 보완 뒤 보고서 SHA-256은 `8335e8e655895ef5e713656ccba69b31ac35c1f0cf69747a1b4de9afce4d120c`, `4197707aa4a8dfa0dd0a70ff06001289f10bf666da703dd66dc7543d44abe29e`다.
+
+`6a3d3a2`에서는 HAProxy 라우팅 파일을 잠근 실제 디렉터리 안에서만 교체한다. 경로가 다른 디렉터리로 바뀌면 그 파일에 쓰지 않는다. Runtime 소켓 요청 전체에 같은 2초 상한을 적용한다. 로컬 Chromium·Keycloak·HAProxy와 별도 TLS PostgreSQL에서 이전, 실행 결과 불명, 별도 승인 복귀를 모두 다시 확인했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/haproxy-verified`에 있고 세 보고서 SHA-256은 `d6be6a34167693969d9ac3e9f43bc7cbd388373b43c78ec0c2dd29a97554912d`, `d3e50c797e17d9c0b1fb6dfec58aadcbe9581ac5975d23ae47652973f9b1542f`, `d424c89a48f9f77fd70de2fa36ec3dd853637d816105297af9cf8408d23c6c5c`다.
+
 ### 실제 주문 부하와 쓰기 정지 상한
 
 `1ca57b1`에서 시험 결과는 주문 확정·데이터 일치와 부하 목표를 따로 기록한다. 제어 DB 원장의 정지 발송부터 경로 확정까지의 상한을 정수 밀리초로 올림해 평가한다. 어댑터의 응답 간 소요 시간은 진단용이다. 같은 계획의 다른 실행 ID에는 원장 조회 근거를 반환하지 않는다. 부하 생성기·업무 처리기 뒤에서도 제어 DB에는 제어 역할로 다시 연결하는 것을 확인했다.
@@ -95,6 +99,10 @@ AWS ECS에서는 서비스가 중지 목표를 보고하더라도 나열된 모�
 Cloud Run에서는 수동 확장 수가 명시적으로 0이고 성공 조건과 현재 세대의 반영을 확인해야 한다. 설정이나 실제 읽기 응답에 태그 리비전이 있으면 확장 0 뒤에도 해당 주소에서 앱이 남을 수 있어 중지로 판정하지 않는다. 변경 시 리소스 ETag가 없으면 중지 요청을 보내지 않는다. [Cloud Run 수동 확장](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)
 
 두 공급자 합성 API 응답 시험 50개에서 조회 누락, 중지 반영 중 재가동, 태그 우회 경로, 세대 및 ETag 누락을 확인했다. 적용 기준을 강화한 이후의 실제 클라우드 실행은 별도 수락 시험이다.
+
+`0f74dba`의 ECS는 등록된 클러스터 ARN, 서비스 ARN, 생성 시각을 실행 전과 중지 확인 때 대조한다. 작업 상세에도 같은 클러스터와 서비스 그룹이 있어야 한다. ECS의 `UpdateService`에는 생성 시각 조건이 없으므로 중지 창에 같은 이름의 재생성과 외부 스케일 변경을 통제해야 한다. [ECS 서비스 필드](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Service.html) · [ECS UpdateService](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html)
+
+`d6a35b1`의 Cloud Run은 등록된 전체 이름과 서비스 UID를 다시 확인한다. 숫자 프로젝트 이름이 응답에 쓰이는 경우 미리 확인해 등록한 프로젝트 번호도 허용한다. 다른 리전, 다른 프로젝트, 같은 이름으로 재생성한 서비스, 다중 리전 서비스는 이 단일 리전 경로에서 처리하지 않는다. 두 어댑터를 포함한 합성 API 시험 65개를 통과했고 실제 AWS·GCP 재검증 11개는 실행하지 않았다. [Cloud Run 서비스 필드](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services)
 
 ## 전환 단계의 완료 저장
 
