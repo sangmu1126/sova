@@ -176,3 +176,21 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 Harbor에서 내보낸 이미지가 OCI 인덱스이면, 독립 검증 경로가 정확한 인덱스와 등록한 모든 Linux manifest를 대조한다. 후보 산출물에는 인덱스, 선택한 아키텍처, 실행할 개별 이미지의 digest가 들어간다. 검증자 서명과 배포 승인은 이 산출물의 digest를 사용한다. 현재 환경 프로필의 CPU와 후보 이미지가 다르면 후보 등록·조회·승인에서 거부한다. [OCI 인덱스 규격](https://specs.opencontainers.org/image-spec/image-index/?v=v1.1.1)
 
 `cf0adbb`에서 등록 API, 실제 TLS PostgreSQL, 기존 패치 승인 경로를 연결한 시험 10개가 통과했다. 다른 아키텍처 후보를 등록에서 거부했다. 같은 후보가 이전 저장 경로를 통해 등록돼 있어도 조회에 최신 증거를 표시하지 않았고 실행 호출은 0건이었다. 시험 DB는 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/harbor-indexed-proof-native.ggOZ4G/results/run.json`의 SHA-256은 `fbb18db5f36d0280b4de9bacf0143a91041ef3dde8d5be66463064fa4bc99d67`다. 이 시험의 Harbor 서명은 통제된 입력이고, 실제 이미지 반입과 아키텍처 실행은 [Linux VM 검증](onprem-runtime-adapters.md#여러-cpu-아키텍처를-제공하는-oci-이미지)에 기록했다.
+
+### 이전 계획에 등록한 Harbor 후보와 실행 이미지 대조
+
+Harbor를 사용하는 이전 계약에는 `spec.operations.harbor_runtime_evidence`로 리허설·후보 등록·실행 이미지의 SHA-256을 각각 등록할 수 있다. ARM64와 AMD64를 함께 담은 이미지는 목적지에서 실제 실행되는 아키텍처의 manifest 지문을 쓴다. Linux VM의 장착 이미지가 등록 지문과 다르면 계획을 컴파일할 수 없다.
+
+배포 권한과 분리된 검증자는 목적지 앱에서 실행 중인 이미지를 관측한다. 비공개 관측 파일에는 버전 `1`, 프로그램·계약 지문, 실행 정보, 목적지 환경·리소스 ID, Harbor 후보 등록 지문, 실행 이미지 지문, 관측 시각, 유효 기한을 기록한다. 간단한 예는 `program_sha256`, `contract_sha256`, `run`, `environment_id`, `resource_id`, `registration_sha256`, `image_sha256`, `observed_at`, `valid_until`을 담는다. 유효 기한은 Harbor 검증 기한 안에 둔다.
+
+```bash
+python -m sova.qualification sign-harbor-runtime-observation \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --runtime-report /private/runtime.json \
+  --runtime-report-sha256 "$REPORT_SHA256" --key-file /private/runtime.ed25519 \
+  --issuer "$VERIFIER_ISSUER" --key-id "$VERIFIER_KEY" --output /private/signed-runtime.json
+```
+
+검증자는 기존 이전 관측 API로 서명과 근거를 제출한다. 게이트는 계속 활성인 후보·리허설, 현재 독립 검사, 서명 유효 기간을 함께 확인한다. 최신 검사가 `UNKNOWN`이면 새 제출을 거부하고 이전 `PASS`의 화면 표시를 거둔다. 실행은 계획 승인과 별도 실행 권한으로 통제한다.
+
+`d28425f`의 실제 로컬 TLS PostgreSQL에서 관련 시험 12개가 통과했다. 시험용 signed Harbor 후보의 manifest와 실행 관측을 연결하고, OCI 인덱스 지문으로 오인한 서명·다른 등록 지문·새로운 `UNKNOWN`을 거부했다. 별도 콘솔 시험 174개가 통과했다. 프로그램에 사용한 이미지 관측값은 통제된 입력이다. 시험 DB를 정리했으며 실행 보고서 `local-dev-records/sova-dec16.2lR2SZ/harbor-policy-native/run.json`의 SHA-256은 `6a817b9fd03aea24a2cfa7ba9b4770095ae2f9f33b417cc98a3b344749027d19`다.
