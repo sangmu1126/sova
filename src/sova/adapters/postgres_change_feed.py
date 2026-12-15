@@ -27,6 +27,24 @@ def _row(event):
             event.subject, event.digest, event.observed_at, cause[0], cause[1])
 
 
+class PostgresExternalChangeObserver:
+    """Append provider observations with a login that cannot read or advance the feed."""
+
+    def __init__(self, connect):
+        if not callable(connect):
+            raise ContractError("External observation connection required")
+        self.connect = connect
+
+    def record(self, event, *, collector_id):
+        if not isinstance(event, ChangeEvent) or event.digest is not None or event.cause is not None:
+            raise ContractError("Provider observation cannot carry command or artifact authority")
+        identifier(collector_id, "collector_id", limit=160)
+        with self.connect() as conn:
+            return conn.execute("SELECT sova_change_observation.record(%s,%s,%s,%s,%s,%s,%s,%s)",
+                                (event.tenant_id, event.application_id, event.environment_id, event.subject,
+                                 collector_id, event.event_id, str(event.kind), event.observed_at)).fetchone()[0]
+
+
 class PostgresChangeFeed:
     def __init__(self, connect, *, tenant_id):
         self.connect = connect

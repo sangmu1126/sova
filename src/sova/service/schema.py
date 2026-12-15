@@ -20,7 +20,7 @@ from importlib.resources import files
 from psycopg import sql
 
 from sova.adapters.sql_resources import migration_sql
-from sova.domain.contracts import ContractError, identifier
+from sova.domain.contracts import ContractError, identifier, utc
 
 LOCK = 0x50FA_0001
 MIGRATIONS = (
@@ -63,6 +63,7 @@ MIGRATIONS = (
     "postgres_ai_dispatch_environment_v1.sql",
     "postgres_program_handoff_bindings_v1.sql",
     "postgres_ai_dispatch_budget_v1.sql",
+    "postgres_external_change_observers_v1.sql",
 )
 # (table, columns) the runtime role may UPDATE; None means the whole row.
 RUNTIME_UPDATES = (
@@ -161,6 +162,38 @@ def grant_recovery_settlement_observer(conn, role):
             sova_control.evidence_observations TO {}""").format(who))
         conn.execute(sql.SQL("GRANT INSERT ON sova_control.signed_security_evidence, "
                              "sova_control.evidence_observations TO {}").format(who))
+
+
+def grant_external_change_observer(conn, role, *, tenant_id, application_id, environment_id,
+                                   resource_uid, collector_id, provider, expires_at):
+    """Bind a dedicated audit login to one append-only provider observation scope."""
+    identifier(role, "role", limit=63)
+    if len(role.encode()) > 63 or provider not in ("aws", "gcp"):
+        raise ContractError("A supported provider and dedicated observation login are required")
+    binding = (identifier(tenant_id, "tenant_id"), identifier(application_id, "application_id"),
+               identifier(environment_id, "environment_id"), identifier(resource_uid, "resource_uid"),
+               identifier(collector_id, "collector_id", limit=160), provider, utc(expires_at))
+    who = sql.Identifier(role)
+    with conn.transaction():
+        login = conn.execute("""SELECT oid FROM pg_roles AS role WHERE rolname=%s
+            AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole
+            AND NOT rolcreatedb AND NOT rolreplication
+            AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=role.oid)
+            AND NOT has_schema_privilege(role.oid, 'sova_control', 'USAGE')""", (role,)).fetchone()
+        if login is None:
+            raise ContractError("Dedicated external observation login required")
+        row = conn.execute("""INSERT INTO sova_change_observation.bindings
+            (role_id,tenant_id,application_id,environment_id,resource_uid,collector_id,provider,expires_at)
+            SELECT %s,%s,%s,%s,%s,%s,%s,%s
+            WHERE %s > statement_timestamp() AND %s <= statement_timestamp() + interval '30 days'
+            ON CONFLICT (role_id,tenant_id,application_id,environment_id,resource_uid,collector_id,provider)
+            DO UPDATE SET expires_at=EXCLUDED.expires_at RETURNING 1""",
+            (login[0], *binding, binding[-1], binding[-1])).fetchone()
+        if row is None:
+            raise ContractError("Observation binding must expire within 30 days")
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sova_change_observation TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_change_observation.record("
+                             "text, text, text, text, text, text, text, timestamptz) TO {}").format(who))
 
 
 def grant_workload_telemetry(conn, role, *, tenant_id, ingest=False, expire=False):
