@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from shutil import copyfile
 import ssl
+from subprocess import TimeoutExpired
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -47,19 +48,35 @@ def approved_build(receipt, repo):
     return build["manifest_digest"], sha256(raw).hexdigest()
 
 
+def require_loaded_app(digest):
+    if not _HASH.fullmatch(digest):
+        raise ValueError("An exact local order app manifest is required")
+    try:
+        inspected = _docker("image", "inspect", digest, check=False)
+    except (OSError, TimeoutExpired):
+        raise ValueError("The local Docker order app could not be checked") from None
+    if inspected.returncode:
+        raise ValueError("The exact Linux order app image must be loaded in local Docker")
+    try:
+        image, = json.loads(inspected.stdout)
+        observed = (image["Id"], image["Os"], image["Architecture"], image["Config"]["User"])
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("The local order app image metadata could not be verified") from None
+    if observed != (digest, "linux", "arm64", "10001:10001"):
+        raise ValueError("The local order app does not match the exact non-root ARM64 manifest")
+
+
 def start_linux_app(handoff, scope, token, root, stack, *, identity):
     from qualification_runtime import private_file
 
     network, digest = identity["network"], identity["manifest_digest"]
     if not _NETWORK.fullmatch(network) or not _HASH.fullmatch(digest):
         raise ValueError("A run-owned network and an exact local image are required")
+    require_loaded_app(digest)
     route, = json.loads(_docker("network", "inspect", network).stdout)
-    image, = json.loads(_docker("image", "inspect", digest).stdout)
     if (route["Labels"].get(_LABEL) != network or route["Options"].get(
-            "com.docker.network.bridge.enable_ip_masquerade") != "false"
-            or (image["Id"], image["Os"], image["Architecture"], image["Config"]["User"])
-            != (digest, "linux", "arm64", "10001:10001")):
-        raise ValueError("The owned target network or loaded OCI image does not match")
+            "com.docker.network.bridge.enable_ip_masquerade") != "false"):
+        raise ValueError("The owned target network does not match")
 
     root.mkdir(mode=0o700)
     certificates(root)

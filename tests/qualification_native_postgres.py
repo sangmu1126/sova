@@ -320,10 +320,11 @@ def main(argv=None):
     if args.journey_linux_app_build:
         if not linux_db:
             parser.error("A Linux app requires the dedicated Linux target database")
-        from qualification_workspace_linux_app import approved_build
+        from qualification_workspace_linux_app import approved_build, require_loaded_app
 
         try:
             manifest, receipt = approved_build(args.journey_linux_app_build, repo)
+            require_loaded_app(manifest)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         linux_app = {"manifest_digest": manifest, "build_receipt_sha256": receipt}

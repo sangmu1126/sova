@@ -1,13 +1,39 @@
 import json
+from subprocess import CompletedProcess
 
 import pytest
 import qualification_postgres
+import qualification_workspace_linux_app as linux_app
 
 
 OWNER = "workspace-journey-" + "1" * 32
 NAME = "sova-journey-oidc-" + "2" * 32
 CONTAINER = "a" * 64
 NETWORK = "b" * 64
+
+
+@pytest.mark.parametrize("result,error", [
+    (None, "must be loaded"),
+    ({"Id": "sha256:" + "d" * 64}, "exact non-root ARM64 manifest"),
+    ({"Architecture": "amd64"}, "exact non-root ARM64 manifest"),
+    ({"Config": {"User": "root"}}, "exact non-root ARM64 manifest"),
+    ({}, None),
+])
+def test_local_app_preflight_checks_the_exact_cache_before_any_browser_cloud_run(monkeypatch, result, error):
+    digest = "sha256:" + "c" * 64
+    metadata = {"Id": digest, "Os": "linux", "Architecture": "arm64", "Config": {"User": "10001:10001"}}
+
+    def inspect(*args, check=True):
+        assert args == ("image", "inspect", digest) and check is False
+        return (CompletedProcess(args, 1, "") if result is None else
+                CompletedProcess(args, 0, json.dumps([metadata | result])))
+
+    monkeypatch.setattr(linux_app, "_docker", inspect)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            linux_app.require_loaded_app(digest)
+    else:
+        linux_app.require_loaded_app(digest)
 
 
 @pytest.mark.parametrize("case", ["removed", "different-container", "occupied-network"])
