@@ -244,7 +244,8 @@ def main(argv=None):
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--profile", choices=("moderate", "high", "double-rate"), default="high")
     parser.add_argument("--suite",
-                        choices=("intake", "intake-status", "authority", "journey", "history", "ai-upgrade", "ai-model",
+                        choices=("intake", "intake-status", "authority", "journey", "history", "service-runtime",
+                                 "ai-upgrade", "ai-model",
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
@@ -481,6 +482,8 @@ def main(argv=None):
                 suite_env["SOVA_TEST_LOCAL_MODEL_MULTILINGUAL"] = "1"
     elif args.suite == "core":
         tests, selector, suite_timeout = CORE_TESTS, None, 480
+    elif args.suite == "service-runtime":
+        tests, selector, suite_timeout = ("tests/integration/test_service_runtime_journey.py",), None, 420
     elif args.suite == "program":
         tests = ("tests/integration/test_native_program_observation.py", "tests/integration/test_service_worker.py")
         selector = ("test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence "
@@ -587,6 +590,12 @@ def main(argv=None):
         "qualification_intake_client.py", "handoff_drive.py",
     )]
     sources.extend(repo / test for test in tests)
+    if args.suite == "service-runtime":
+        sources.extend(repo / path for path in (
+            "tests/qualification_runtime.py", "tests/qualification_service.py", "tests/oidc_fixture.py",
+            "tests/integration/test_order_http_handoff.py", "tests/integration/test_order_service_journey.py",
+            "src/sova/service/auth.py", "src/sova/service/main.py", "src/sova/adapters/oidc_signing_keys.py",
+        ))
     if args.suite == "core":
         sources.extend(repo / "tests" / name for name in (
             "adapter_conformance.py", "postgres_business.py", "postgres_fixtures.py",
