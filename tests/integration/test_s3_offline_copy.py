@@ -77,6 +77,50 @@ def test_objects_removed_on_the_source_are_removed_on_the_target(world):
     assert world.content("source") == world.content("target")
 
 
+@pytest.mark.parametrize("action", ["start_sync", "copy_content", "apply_final_changes"])
+def test_copy_refuses_a_target_whose_application_can_write_again(world, action):
+    if action == "start_sync":
+        apply(world.adapter(), "stage_target")
+    else:
+        run(world, "fence_source_writes")
+    target, bucket = world.root["target"], world.buckets["target"]
+    target.put_object(Bucket=bucket, Key="fixtures/target-kept.txt", Body=b"accepted target content")
+    prior = world.content("target")
+    world.side("target")[2].open_writer("app")
+    assert world.can_write("target", "app")
+    with pytest.raises(ContractError, match="Destination object write fence"):
+        apply(world.adapter(), action)
+    assert world.content("target") == prior
+
+
+@pytest.mark.parametrize("action", ["copy_content", "apply_final_changes"])
+def test_final_copy_refuses_a_source_that_can_write_again(world, action):
+    run(world, "fence_source_writes", "snapshot-cdc" if action == "apply_final_changes" else "offline-copy")
+    prior = world.content("target")
+    world.reopen_source()
+    world.business_write(99)
+    assert world.can_write("source", "app")
+    with pytest.raises(ContractError, match="Source object write fence"):
+        apply(world.adapter(), action)
+    assert world.content("target") == prior
+
+
+def test_final_copy_preserves_an_unfinished_destination_upload(world):
+    run(world, "fence_source_writes", "snapshot-cdc")
+    client, bucket = world.root["target"], world.buckets["target"]
+    key = "fixtures/destination-pending.bin"
+    upload_id = client.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
+    prior = world.content("target")
+    try:
+        with pytest.raises(ContractError, match="Destination object uploads are still in progress"):
+            apply(world.adapter(), "apply_final_changes")
+        assert world.content("target") == prior
+        assert any(row["UploadId"] == upload_id for row in
+                   client.list_multipart_uploads(Bucket=bucket)["Uploads"])
+    finally:
+        client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+
+
 def test_object_difference_evidence_keeps_filenames_private(world):
     adapter = world.adapter()
     run(world, "copy_content")
@@ -153,7 +197,7 @@ def test_object_versions_must_account_for_the_actual_current_objects(world, monk
 def test_a_destination_without_object_tags_is_not_modified(world, monkeypatch):
     adapter = world.adapter()
     target, bucket = adapter.sides["target"][:2]
-    apply(adapter, "stage_target")
+    run(world, "fence_source_writes")
     original = b"registered target canary"
     target.put_object(Bucket=bucket, Key="target-existing.txt", Body=original)
     monkeypatch.setattr(target, "supports_object_tags", False, raising=False)
@@ -286,7 +330,7 @@ def test_copy_cannot_upload_new_content_with_a_previous_objects_tags(s3_stores, 
         original = initial['Body'].read()
     finally:
         initial['Body'].close()
-    apply(adapter, 'stage_target')
+    run(world, 'fence_source_writes')
     fetch = source.get_object
     requests = []
 
@@ -346,7 +390,7 @@ def test_unsupported_shapes_are_refused(s3_stores):
 
 def test_more_objects_than_the_bound_read_back_unknown_and_refuse_to_copy(s3_stores):
     world = S3World(s3_stores)
-    apply(world.adapter(), "stage_target")
+    run(world, "fence_source_writes")
 
     bounded = S3OfflineCopyAdapter(
         "s3-offline-copy", source=world.side("source"), target=world.side("target"),

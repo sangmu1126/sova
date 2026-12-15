@@ -325,7 +325,7 @@ class S3OfflineCopyAdapter:
         return staged and not uploads, {**detail, "pending_upload_count": uploads}
 
     def _start_sync(self):
-        self._copy()
+        self._copy(require_source_fence=False)
         tags = [t for t in self._sync_tags() if t["Key"] != SYNC_TAG]
         self._client("target").put_bucket_tagging(
             Bucket=self._bucket("target"),
@@ -352,8 +352,16 @@ class S3OfflineCopyAdapter:
         return all(denied.values()) and not uploads, {
             "source_writers_fenced": denied, "pending_upload_count": uploads}
 
-    def _copy(self):
+    def _copy(self, *, require_source_fence):
         self._require_ordinary_copy()
+        if require_source_fence:
+            fenced, _ = self._check_fence_source_writes()
+            if not fenced:
+                raise ContractError("Source object write fence could not be confirmed before copy")
+        if not all(self._access("target").denied(self.writers).values()):
+            raise ContractError("Destination object write fence could not be confirmed before copy")
+        if self._uploads("target"):
+            raise ContractError("Destination object uploads are still in progress")
         source, target = self._inventory("source"), self._inventory("target")
         if source is None or target is None:
             raise ContractError("Both buckets must exist to copy")
@@ -392,13 +400,13 @@ class S3OfflineCopyAdapter:
             client.delete_object(Bucket=bucket, Key=key)
 
     def _copy_content(self):
-        self._copy()
+        self._copy(require_source_fence=True)
 
     def _check_copy_content(self):
         return self._compare()
 
     def _apply_final_changes(self):
-        self._copy()
+        self._copy(require_source_fence=True)
 
     def _check_apply_final_changes(self):
         return self._compare()
