@@ -66,8 +66,8 @@ scrape_configs:
   - job_name: sova-order-intake
     scheme: https
     metrics_path: /metrics
-    scrape_interval: 15s
-    scrape_timeout: 8s
+    scrape_interval: 5s
+    scrape_timeout: 4s
     sample_limit: 8
     body_size_limit: 16KB
     follow_redirects: false
@@ -78,9 +78,16 @@ scrape_configs:
       min_version: TLS12
     static_configs:
       - targets: ["queue-observer.internal:9444"]
+        labels:
+          sova_tenant_id: "registered-tenant"
+          sova_application_id: "orders-service"
+          sova_environment_id: "target"
+          sova_order_run_id: "registered-run"
 ```
 
 수집기 인증서를 발급하는 전용 CA는 다른 애플리케이션의 접근 인증에 쓰지 않는다. 관측 프로세스에 새 인증서·키·CA를 배치한 뒤 프로세스를 다시 시작한다. 한 관측 주소는 하나의 고정 실행에 연결하며 HTTP 요청에서 실행이나 테넌트를 선택할 수 없다. 계측에는 주문 ID, 고객, 금액, 영수증이 없다. [Prometheus TLS 수집 설정](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#tls_config)
+
+감사 조회 화면에서 대기를 표시하려면 해당 앱의 운영 읽기 등록에 `order_intake`와 `prometheus_backend`를 넣는다. `order_intake`는 `environment_id`, `run_id`, UTC `valid_until`, `max_age_seconds` 네 필드를 사용한다. 네 가지 수집 레이블은 앱 등록과 실행의 값으로 지정한다. 한 실행을 가리키는 활성 수집 대상을 하나만 둔다. 운영 읽기 모델은 등록된 사설 조회 주소와 별도 클라이언트 인증서를 사용하고 15초 안에 수집된 한 시점의 표본만 표시한다. `max_age_seconds`는 DB 관측 시각의 허용 나이이며 2~120초 범위에서 수집 간격과 요청 시간을 고려해 지정한다. 수집이 끊기거나 DB 조회 권한이 회수되면 대기 건수 대신 미확인을 표시한다.
 
 ## 수집·조회 리스너 분리
 

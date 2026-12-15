@@ -287,6 +287,14 @@ def check_order_queue(spec):
     return utc(datetime.fromisoformat(spec["valid_until"]))
 
 
+def _queue_query(labels):
+    scoped = "{" + label_matchers(labels) + "}"
+    identity = ",".join(("__name__", _TIME_LABEL, "instance", *labels))
+    return f" or on ({identity}) ".join(
+        _currently_sampled(name + scoped, name, _QUEUE_SCRAPE_SECONDS) for name in sorted(_QUEUE_METRICS)
+    )
+
+
 def _queue_values(raw, labels, started, max_age):
     values, scrape_times, instances = {}, {}, set()
     for row in _rows(raw):
@@ -328,8 +336,7 @@ def read_order_queue(spec, queue, key, *, clock, transport=None):
         return basic | {"state": "expired"}
     labels = {"job": "sova-order-intake", "sova_tenant_id": key[0], "sova_application_id": key[1],
               "sova_environment_id": queue["environment_id"], "sova_order_run_id": queue["run_id"]}
-    scoped = "{" + label_matchers(labels) + "}"
-    query = " or ".join(_currently_sampled(name + scoped, name, _QUEUE_SCRAPE_SECONDS) for name in sorted(_QUEUE_METRICS))
+    query = _queue_query(labels)
 
     async def collect():
         check_metrics_backend(spec)

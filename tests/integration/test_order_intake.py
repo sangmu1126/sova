@@ -30,6 +30,7 @@ from fastapi import FastAPI, Response
 
 from handoff_drive import local_budgets
 from handoff_support import admitted_handoff
+from oidc_fixture import AUDIENCE, ISSUER, Issuer
 from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
 from qualification_intake_client import observe_intake
@@ -52,6 +53,9 @@ from sova.qualification.order_intake import (
 )
 from sova.qualification.order_intake_worker import OrderIntakeDispatcher
 from sova.qualification.requests import OrderIntent
+from sova.service.api import create_app
+from sova.service.auth import BearerAuthenticator
+from sova.service.control_plane import ControlPlane, Principal, Role
 from sova.service.operational_reads import OperationalReadModels
 
 
@@ -234,7 +238,7 @@ def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, post
 
 
 def test_queue_observer_https_scrapes_require_identity_and_current_database_access(intake_roles, postgres_database, tmp_path):
-    tenant, run = "queue-scrape-tenant", uuid4().hex
+    tenant, run = "queue-scrape-" + uuid4().hex, uuid4().hex
     intake, _ = intake_roles(tenant, run)
     _, observer = intake_roles(tenant, run, observe_only=True)
     foreign, _ = intake_roles(tenant, uuid4().hex)
@@ -293,23 +297,42 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                     with client(identity) as refused, pytest.raises(httpx.TransportError):
                         refused.get(origin + "/metrics")
                 if image:
-                    labels = {"sova_tenant_id": tenant, "sova_application_id": "orders",
+                    document = example_service_contract().document
+                    document["metadata"]["tenant_id"] = tenant
+                    app = document["metadata"]["id"]
+                    dsn, role = postgres_database
+                    clock = lambda: datetime.now(UTC)  # noqa: E731
+                    plane = ControlPlane(lambda: psycopg.connect(dsn, user=role), settings=None, clock=clock)
+                    plane.register(Principal("queue-registrar", tenant, frozenset({Role.REGISTRAR})), "service_contract",
+                                   app, document, expected_revision=0)
+                    labels = {"sova_tenant_id": tenant, "sova_application_id": app,
                               "sova_environment_id": "local", "sova_order_run_id": run}
                     expect_sample, backend, scrape_evidence = resources.enter_context(
                         queue_prometheus(tmp_path, image, certificate, port, labels))
                     expect_sample("up", "1")
                     expect_sample("sova_order_intake_accepted_orders", "1")
                     scrape_evidence["registered_queue_scraped"] = True
-                    registration = {"tenant_id": tenant, "application_id": "orders", "health": None, "cost": None,
+                    registration = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
                                     "prometheus_backend": backend, "order_intake": {
                                         "environment_id": "local", "run_id": run, "max_age_seconds": 5,
                                         "valid_until": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
                                     }}
                     models = OperationalReadModels([registration])
-                    observed = models.read(tenant, "orders")["order_intake"]
+                    issuer = Issuer()
+                    authenticator = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+                    control = resources.enter_context(TestClient(create_app(plane, authenticator, operational_reads=models)))
+                    route = f"/v1/tenants/{tenant}/applications/{app}/operational-observations"
+
+                    def observe_queue():
+                        response = control.get(route, headers=issuer.token(tenant, "auditor"))
+                        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+                        return response.json()["order_intake"]
+
+                    assert control.get(route, headers=issuer.token(tenant, "registrar")).status_code == 403
+                    assert control.get(route, headers=issuer.token("foreign-tenant", "auditor")).status_code == 403
+                    observed = observe_queue()
                     assert observed["state"] == "observed" and observed["accepted_orders"] == 1
                     assert observed["review_orders"] == observed["confirmed_orders"] == 0
-                    assert "order_intake" not in models.read("other", "orders")
                     assert not observed["authorizes_execution"] and run not in json.dumps(observed)
                     scrape_evidence["scoped_queue_readback"] = True
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
@@ -320,7 +343,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 if scrape_evidence is not None:
                     expect_sample("up", "0")
                     expect_sample("sova_order_intake_accepted_orders", None)
-                    revoked = models.read(tenant, "orders")["order_intake"]
+                    revoked = observe_queue()
                     assert revoked == {"environment_id": "local", "state": "unavailable",
                                        "source": "prometheus_order_intake", "authorizes_execution": False}
                     scrape_evidence["revocation_marked_unavailable_and_old_samples_hidden"] = True
@@ -330,7 +353,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 if scrape_evidence is not None:
                     expect_sample("up", "1")
                     expect_sample("sova_order_intake_accepted_orders", "1")
-                    assert models.read(tenant, "orders")["order_intake"]["accepted_orders"] == 1
+                    assert observe_queue()["accepted_orders"] == 1
                     scrape_evidence["rebound_role_scraped"] = True
         finally:
             if process.poll() is None:
