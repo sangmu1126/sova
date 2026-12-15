@@ -399,6 +399,13 @@ def main(argv=None):
         tests = ("tests/integration/test_order_intake.py",)
         selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
                     "or pooled_intake_checks or gateway_readiness or queue_observer")
+        if args.alert_runtime:
+            binding = json.loads(args.alert_runtime.read_text())
+            image = binding.get("prometheus", "") if type(binding) is dict else ""
+            if (os.environ.get("DOCKER_CONTEXT") != "desktop-linux"
+                    or type(image) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)):
+                parser.error("Order scrape qualification requires the pinned local Docker Desktop Prometheus image")
+            suite_env = {"DOCKER_CONTEXT": "desktop-linux", "SOVA_TEST_INTAKE_PROMETHEUS_IMAGE": image}
     elif args.suite == "consultation":
         tests, selector = ("tests/integration/test_consultation_workload.py",
                            "tests/integration/test_consultation_management.py"), None
@@ -744,7 +751,9 @@ def main(argv=None):
             "adapter_conformance.py", "postgres_fixtures.py", "integration/test_order_intake.py",
         ))
     if args.suite == "intake-status":
-        sources.extend(repo / "tests" / path for path in ("qualification_postgres.py", "postgres_fixtures.py"))
+        sources.extend(repo / "tests" / path for path in (
+            "qualification_postgres.py", "postgres_fixtures.py", "integration/order_prometheus_scrape.py",
+        ))
     if args.suite in ("attachment-rotation", "attachment-browser"):
         report["openbao_sha256"] = args.openbao_sha256
         sources.extend(repo / path for path in (
@@ -1042,6 +1051,18 @@ def main(argv=None):
             report["passed"] = (browser_verified and identity["run_id"].startswith("sova-journey-oidc-")
                                 and identity.get("authorization_form_ready") is True
                                 and identity["container_removed"] and identity["network_removed"])
+        if args.suite == "intake-status" and "SOVA_TEST_INTAKE_PROMETHEUS_IMAGE" in suite_env and report["passed"]:
+            scrape = output / "queue-prometheus.json"
+            if scrape.is_file():
+                result = json.loads(scrape.read_text())
+                report["queue_prometheus_sha256"] = sha256(scrape.read_bytes()).hexdigest()
+                report["passed"] = (result.get("backend_image") == suite_env["SOVA_TEST_INTAKE_PROMETHEUS_IMAGE"]
+                                    and all(result.get(key) is True for key in (
+                                        "registered_queue_scraped", "revocation_marked_unavailable_and_old_samples_hidden",
+                                        "rebound_role_scraped", "observer_stopped", "container_removed",
+                                    )))
+            else:
+                report["passed"] = False
         if args.suite == "program" and report["passed"]:
             client_report = output / "independent-program-client-report.json"
             observation = json.loads((output / "independent-program-client-observation.json").read_text())

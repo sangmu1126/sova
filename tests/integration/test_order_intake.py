@@ -29,6 +29,7 @@ from fastapi import FastAPI, Response
 
 from handoff_drive import local_budgets
 from handoff_support import admitted_handoff
+from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
 from qualification_intake_client import observe_intake
 from qualification_orders import application, serve, serve_intake_gateway
@@ -242,7 +243,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
     certificate, unrelated = tmp_path / "scrape-tls", tmp_path / "unrelated-tls"
     for directory in (certificate, unrelated):
         directory.mkdir(mode=0o700)
-        certificates(directory)
+        certificates(directory, peer_hostname="host.docker.internal")
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
@@ -253,6 +254,8 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                "--client-ca-file", str(certificate / "ca.pem")]
     log = tmp_path / "order-scrape.log"
     log.touch(mode=0o600)
+    image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
+    scrape_evidence = None
 
     def client(identity=None):
         context = ssl.create_default_context(cafile=str(certificate / "ca.pem"))
@@ -263,7 +266,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
     with log.open("wb") as target:
         process = subprocess.Popen(command, stdout=target, stderr=subprocess.STDOUT)
         try:
-            with client(certificate) as allowed:
+            with client(certificate) as allowed, ExitStack() as resources:
                 deadline = time.monotonic() + 10
                 while True:
                     try:
@@ -284,14 +287,27 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 for identity in (None, unrelated):
                     with client(identity) as refused, pytest.raises(httpx.TransportError):
                         refused.get(origin + "/metrics")
+                if image:
+                    expect_sample, scrape_evidence = resources.enter_context(queue_prometheus(tmp_path, image, certificate, port))
+                    expect_sample("up", "1")
+                    expect_sample("sova_order_intake_accepted_orders", "1")
+                    scrape_evidence["registered_queue_scraped"] = True
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
                     admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer,))
                 lost = allowed.get(origin + "/metrics")
                 assert lost.status_code == 503 and lost.content == b""
                 assert lost.headers["cache-control"] == "no-store"
+                if scrape_evidence is not None:
+                    expect_sample("up", "0")
+                    expect_sample("sova_order_intake_accepted_orders", None)
+                    scrape_evidence["revocation_marked_unavailable_and_old_samples_hidden"] = True
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
                     bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False, observe_only=True)
                 assert allowed.get(origin + "/metrics").status_code == 200
+                if scrape_evidence is not None:
+                    expect_sample("up", "1")
+                    expect_sample("sova_order_intake_accepted_orders", "1")
+                    scrape_evidence["rebound_role_scraped"] = True
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -302,6 +318,8 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 process.wait(timeout=5)
                 pytest.fail("The owned queue observation process did not stop")
     assert process.returncode in (0, -signal.SIGTERM)
+    if scrape_evidence is not None:
+        record_queue_prometheus(scrape_evidence | {"observer_stopped": True, "container_removed": True})
 
 
 def test_role_binding_preserves_the_case_of_registered_logins(intake_roles):
