@@ -249,7 +249,15 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
         def shorten_harbor_trust():
             deadline = clock() + timedelta(seconds=20)
             publish_harbor_trust(2, replace(trust, valid_until=deadline))
-            return deadline
+
+            def renew():
+                issued_at = clock()
+                for proof in proofs:
+                    refreshed = replace(proof, evidence_id=proof.evidence_id + "-renewed",
+                                        observed_at=issued_at, valid_until=deadline)
+                    persisted.save_envelope(signer.sign(refreshed, issued_at=issued_at))
+
+            return deadline, renew
 
         state["shorten_harbor_trust"] = shorten_harbor_trust
         registry = HarborEvidenceRegistry.from_postgres(lifecycle.connect, tenant_id=scope.tenant_id,
@@ -512,7 +520,12 @@ def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(
     state, run, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True)
     current, publish = state["harbor_registration"], state["publish_candidate"]
     if change == "trust-window":
-        deadline = state["shorten_harbor_trust"]()
+        deadline, renew = state["shorten_harbor_trust"]()
+        assert state["read_candidate"]().json()["state"] == "unavailable"
+        with pytest.raises(ContractError, match="outlive verifier trust"):
+            run()
+        assert state["calls"] == 0
+        renew()
         response = state["read_candidate"]()
         assert response.status_code == 200 and response.json()["state"] == "evidence_satisfied"
         assert datetime.fromisoformat(response.json()["valid_until"]) == deadline < current.artifact.valid_until
