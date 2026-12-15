@@ -45,4 +45,8 @@ PostgreSQL 복사에는 원본의 단일 스냅샷, 외래 키를 보존하는 �
 
 이번 작업의 개인 AWS·GCP 컴퓨팅 시험 기록 가운데 실제 자원 생성을 시작한 경우를 7건씩 다시 조회했다. 관련 VM·디스크·네트워크·전용 접속 엔드포인트·임시 EC2 Instance Connect 서비스 역할이 남지 않았다. 점검 대상은 이번 실행에 등록된 컴퓨팅 자원이다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/owned-compute-scope-readback.aXOQHY/report.json`의 SHA-256은 `6bf9df828ee7a8b70779e4cde0e91ea8279f727e035159996fc31fac609c99e1`이다.
 
+별도 읽기 전용 점검에서는 이번 시험 기록에 있는 개인 S3 버킷 5개와 Cloud Storage 버킷 8개, 전용 GCP 서비스 계정 3개가 모두 사라진 것을 확인했다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/owned-storage-final-readback.rSBzhb/report.json`의 SHA-256은 `382ce5f1f72e96dca543abe5a575cf6113a67f0faad2f64dcd9174bc5b6ca239`이다.
+
+`f36ed46` 고정본에서 Python 회귀 2,379개, 콘솔 시험 133개, 콘솔 타입 검사·빌드·서식 검사를 통과했다. Python에는 FastAPI 테스트 클라이언트 전환 관련 경고 한 건이 있다. 개별 실제 DB 시험과 고객 운영 자격은 위 항목별 기록을 따른다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`의 `release-regression-python.HyDPlq/pytest.log`와 `release-regression-console.CNt9Mi/test.log`다. SHA-256은 각각 `a673e0b5b933ba59527a06197ebf71829ca531b5f68c89ab22fbce8185bc2037`, `07c00ded463ece5b6ce2bc9a33a5e19af57c05e70afc59601950348ed2927218`이다.
+
 실행 원문, 종료 상태, 명령 결과의 지문은 각 검증 문서에서 연결한다. 개인 환경의 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`에 있다.
