@@ -83,7 +83,7 @@ class HarborEvidenceRegistry:
         if not registration.active:
             return None
         issuers = dict(registration.issuers)
-        evidence, trusts = [], {}
+        evidence, envelopes, trusts = [], {}, {}
 
         def current_trust(issuer, key):
             pair = (issuer, key)
@@ -108,9 +108,16 @@ class HarborEvidenceRegistry:
             if released_at is not None and record.observed_at <= released_at:
                 return None
             evidence.append(verifier.verify(envelope, expected_record=record, now=self.clock()))
+            envelopes[test.obligation_id, issuer] = envelope
         if self.registration_for(rehearsal_digest, scope) != registration or self.hold_snapshot() != hold_state:
             return None
         if any(self.resolve_trust(*pair) != seen for pair, seen in trusts.items()):
+            return None
+        try:
+            if any(self.current_envelope(scope, obligation_id=obligation, issuer_id=issuer) != seen
+                   for (obligation, issuer), seen in envelopes.items()):
+                return None
+        except RecordNotFound:
             return None
         trust_until = min(trust.valid_until for trust in trusts.values())
         if utc(self.clock()) >= trust_until:

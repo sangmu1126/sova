@@ -612,6 +612,33 @@ def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(
         assert state["calls"] == 1
 
 
+def test_harbor_patch_requires_verified_candidate_when_new_scan_arrives_during_read(postgres_bundle):
+    state, run, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True)
+    registration = state["harbor_registration"]
+    scope = registration.sandbox.scope
+    signer, records = state["harbor_signed_inputs"]
+    previous = records[0]
+    assert state["read_candidate"]().json()["state"] == "evidence_satisfied"
+    repository = PostgresSignedEvidence(lifecycle.connect, tenant_id=scope.tenant_id)
+    registry = HarborEvidenceRegistry.from_postgres(lifecycle.connect, tenant_id=scope.tenant_id,
+        application_id=scope.application_id, clock=lambda: datetime.now(UTC))
+
+    def current(candidate_scope, *, obligation_id, issuer_id):
+        old = repository.current_envelope(candidate_scope, obligation_id=obligation_id, issuer_id=issuer_id)
+        if old.evidence == previous:
+            stamp = previous.observed_at + timedelta(microseconds=1)
+            newer = replace(previous, evidence_id=previous.evidence_id + "-recheck", observed_at=stamp, result=R.UNKNOWN)
+            repository.save_envelope(signer.sign(newer, issued_at=stamp))
+        return old
+
+    registry.current_envelope = current
+    assert registry.lookup(registration.rehearsal_digest, scope) is None
+    assert state["read_candidate"]().json()["state"] == "blocked"
+    with pytest.raises(ContractError, match="Harbor"):
+        run()
+    assert state["calls"] == 0
+
+
 def test_live_harbor_kubernetes_manifest_survives_the_stored_patch_approval(
         postgres_bundle, postgres_database, request):
     root = os.environ.get("SOVA_TEST_LOCAL_HARBOR_RUNTIME")
