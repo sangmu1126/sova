@@ -111,3 +111,9 @@ DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 
 기준·수정 시험 XML과 DB 갱신 결과는 `local-dev-records/sova-dec15-production-BxRjzDff`의 `audit-binding-expiry-baseline.ikeRLF/results.xml`, `audit-binding-expiry-verified.HbSN6A/results.xml`, `audit-expiry-db-upgrade.g6lKci/report.json`에 있다. SHA-256은 각각 `85c7d613a9518c8d3a6c69cb04043afafb7ead39b0e61239d9f5c5c698ae70c5`, `d6910b98034d6aa60355335d5e3c50aaa58a287fb1a97f65f9e66f26c40fe17b`, `3355f86a26fcaeeb501e5853fa3b164d33cf6e1d5e7d96b1b25da9ca22b00e78`이다.
 
 `9e939f5`의 실제 두 공급자 조회에서도 같은 8건을 적재했고 각 공급자에서 재실행 결과는 추가 0건이었다. 시험 등록 파일이 다른 사용자에게 읽힐 수 있는 권한이면 명령이 등록 단계에서 거부됐다. 파일을 `0600`으로 만든 재실행에서는 양쪽 서비스 조회와 범위 제한을 통과했다. 실제 컴퓨팅이나 버킷을 새로 만들지 않았고 시험 DB는 제거했다. 원문 `final-cloud-audit-private-reg.yKYi90/report.json`의 SHA-256은 `2b4bf74f2e28a53c2e7f0fd0846a7ef7e87bb560bc53bbe88fa1337e8ac8b3a3`다.
+
+### 독립 발급자와 브라우저 세션 재검증
+
+`dce40f9`에서 가입 대상 발급자의 Discovery·키 주소·서명 키의 결속과 허용된 발급자 주소의 범위를 다시 확인한다. 등록한 두 독립 Keycloak과 TLS 접점의 `d4ccffa` 시험 12개가 통과했다. 개인 Google 프로젝트에는 실제 발급 서명을 추가 요청하지 않았다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/oidc-independent`에 있다. 시험 XML과 전용 자원 회수 보고서의 SHA-256은 각각 `72af19e45dd35a4d6491998ba9d7e27b2b49d55f8fa05b90888518506a4426af`, `913507cf5993d812bf4419505e54ae7d1c3477aba720bd245ae3ef29b6806ace`다.
+
+`3a2399d`의 Chromium·Keycloak·HAProxy·독립 TLS PostgreSQL 시험에서는 정상 이전, 검증 근거가 불분명할 때의 중단, 별도 승인으로 복귀를 다시 확인했다. 브라우저 시험을 확장하면서 누락한 기존 시험 생성자의 테넌트 인자를 복구한 뒤 세 시험이 통과했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/issuer-browser-retry`의 세 실행 SHA-256은 `12cc720fe130950168d335a733552b90f3f25e49550e24378f3ab89214691d1a`, `2d6570baeb84dfc0a31c5fee7dd9fba3523f6187814b306819c440833794203b`, `1887b9bfa3ad0f7949e8dae541980a85579c7422cf8b576e2608551ffb656326`이다.

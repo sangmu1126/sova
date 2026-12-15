@@ -154,3 +154,9 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 여섯 설정 차이를 넣은 모의 Pod 응답에서 기존 코드가 준비 완료를 반환했다. 수정 뒤 여섯 경우 모두 설정 불일치로 기록했다. 별도 실제 kind·TLS PostgreSQL과 오프라인 스캔에서 승인된 정상 주문 앱 패치와 주문을 다시 확인했다. 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/patch-runtime/assets/qualification/run.json`이며 SHA-256은 `6fb2c2ded91679d28df1cc546112e5e6f6eb6041f0784554c860925b1555a8fa`다. 전용 클러스터와 DB를 회수했다.
 
 `bd2699c`는 Deployment 조회 뒤 ReplicaSet 또는 Pod가 바뀌면 이전 자식 객체의 준비 완료를 사용하지 않는다. 정상 결과를 반환하기 전에 각 객체의 UID와 `resourceVersion`을 다시 읽는다. 두 변경을 주입한 회귀와 실제 kind의 주문 앱 교체를 통과했다. 전용 Kubernetes 컨테이너와 TLS DB를 회수했다. 실행 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/patch-runtime-retest/assets/qualification/run.json`이고 SHA-256은 `f4ea749b815870af0fb234b758125ead3a3d9dc070244ed99605b2657d705bff`다.
+
+### 등록한 Harbor 후보의 현재 증거 조회
+
+`72081e3`은 감사자·승인자가 해당 앱의 후보 등록과 서명된 검증 근거를 읽게 한다. 현재 대상 환경의 구성, 등록 리비전, 독립 검증자의 유효한 신뢰, 보안 보류와 해제 시점을 함께 확인한다. `e631a81`의 콘솔은 이미지 digest와 원본·테스트 일치, 발신 제한, 독립 검증 결과를 표시한다. 실제 실행에는 별도 승인과 실행 직전 확인이 필요하다.
+
+`72081e3`의 독립 TLS PostgreSQL 시험 6개에서 정상 근거 조회와 후보 철회, 이미지 digest 변경, 서명자 폐기, 환경 변경, 보안 보류 해제 전 근거 거부를 확인했다. 운영자와 다른 테넌트의 조회를 거부했고 새 근거가 필요한 경우 실행 호출은 없었다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/harbor-current-proof/evidence/run.json`, SHA-256은 `fd19ccc70fb7bdbecf29433a122b5765f1615f104da9e677cc633e2b97f5d2d2`다. 시험 DB를 제거했으며 근거 입력에는 통제된 시험 자료를 사용했다.
