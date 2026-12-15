@@ -15,6 +15,7 @@ export type OrderQueueFrame = ObservationScope &
     | { state: "unavailable" | "expired" }
     | {
         state: "observed";
+        query_route?: "fallback";
         observed_at: string;
         valid_until: string;
         accepted_orders: number;
@@ -38,7 +39,11 @@ export function checkOrderQueue(raw: unknown): OrderQueueFrame {
       throw new Error("유효하지 않은 주문 지표가 포함됐습니다.");
     return frame;
   }
-  if (frame.state !== "observed" || Object.keys(frame).length !== 10)
+  if (
+    frame.state !== "observed" ||
+    (frame.query_route !== undefined && frame.query_route !== "fallback") ||
+    Object.keys(frame).length !== (frame.query_route === "fallback" ? 11 : 10)
+  )
     throw new Error("주문 지표 상태를 확인하지 못했습니다.");
   const observed = Date.parse(frame.observed_at);
   const expiry = Date.parse(frame.valid_until);
@@ -73,6 +78,7 @@ export function OrderQueue({
       <p>환경 {data.environment_id}</p>
       {current ? (
         <>
+          {data.query_route === "fallback" && <p>대체 저장소 조회</p>}
           <table className="workspace-observations-table">
             <thead>
               <tr>

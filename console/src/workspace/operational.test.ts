@@ -28,17 +28,20 @@ it("keeps order queue counts out of expired and unverified views", () => {
     ...scope,
     ...counts,
     state: "observed",
+    query_route: "fallback",
     observed_at: new Date(at).toISOString(),
     valid_until: new Date(at + 5000).toISOString(),
   });
   expect(
     renderToStaticMarkup(createElement(OrderQueue, { data: valid, tick: at })),
-  ).toContain("31건");
+  ).toContain("대체 저장소 조회");
   const expired = renderToStaticMarkup(
     createElement(OrderQueue, { data: valid, tick: at + 5000 }),
   );
   expect(expired).toContain("유효 기간 만료");
   expect(expired).not.toContain("31건");
+  expect(expired).not.toContain("대체 저장소 조회");
+  expect(() => checkOrderQueue({ ...valid, query_route: "unknown" })).toThrow();
   expect(() =>
     checkOrderQueue({ ...scope, ...counts, state: "unavailable" }),
   ).toThrow();
@@ -57,6 +60,7 @@ it("projects registered Prometheus counters and hides them after expiry", () => 
         resource_id: "gateway",
         deployment_digest: "a".repeat(64),
         status: "observed",
+        query_route: "fallback",
         counts: [{ http_status: 200, sampled_count: 1 }],
         alerts: {
           evaluation: "observed",
@@ -78,6 +82,10 @@ it("projects registered Prometheus counters and hides them after expiry", () => 
   expect(afterExpiry).toContain("유효 기간 만료");
   expect(afterExpiry).not.toContain("200 · 1건");
   expect(afterExpiry).not.toContain("HTTP 5xx 증가");
+  expect(afterExpiry).not.toContain("대체 저장소 조회");
+  expect(
+    renderToStaticMarkup(createElement(PrometheusSamples, { data, tick: at })),
+  ).toContain("대체 저장소 조회");
   expect(
     renderToStaticMarkup(createElement(PrometheusSamples, { data, tick: at })),
   ).toContain("상태 확인 HTTP 5xx 증가 · 발생");

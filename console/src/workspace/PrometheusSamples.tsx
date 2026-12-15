@@ -9,6 +9,7 @@ type Workload = {
   resource_id: string;
   deployment_digest: string;
   status: "observed" | "empty" | "expired" | "unavailable";
+  query_route?: "fallback";
   counts: { http_status: number; sampled_count: number }[];
   alerts?: {
     evaluation: "observed" | "unverified";
@@ -52,6 +53,9 @@ export function checkPrometheusSamples(raw: unknown): PrometheusSamplesFrame {
         !row.resource_id ||
         !/^[a-f0-9]{64}$/.test(row.deployment_digest) ||
         !["observed", "empty", "expired", "unavailable"].includes(row.status) ||
+        (row.query_route !== undefined &&
+          (row.query_route !== "fallback" ||
+            !["observed", "empty"].includes(row.status))) ||
         !Array.isArray(row.counts) ||
         row.counts.length > 16 ||
         (row.alerts !== undefined && !validAlerts(row.alerts)) ||
@@ -132,6 +136,9 @@ export function PrometheusSamples({
                     : row.status === "empty"
                       ? "유효한 표본 없음"
                       : "조회 미확인"}
+                {current && row.query_route === "fallback" && (
+                  <div>대체 저장소 조회</div>
+                )}
               </td>
               <td>
                 {!current || row.status === "expired"
