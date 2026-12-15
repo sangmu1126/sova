@@ -193,4 +193,6 @@ python -m sova.qualification sign-harbor-runtime-observation \
 
 검증자는 기존 이전 관측 API로 서명과 근거를 제출한다. 게이트는 계속 활성인 후보·리허설, 현재 독립 검사, 서명 유효 기간을 함께 확인한다. 최신 검사가 `UNKNOWN`이면 새 제출을 거부하고 이전 `PASS`의 화면 표시를 거둔다. 실행은 계획 승인과 별도 실행 권한으로 통제한다.
 
+`sign-harbor-kubernetes-runtime`은 별도 검증자의 Kubernetes 수집 결과를 같은 관측 형식으로 서명한다. 루트에 `version`, `program_sha256`, `contract_sha256`, `run`, `snapshot`을 넣고 파일과 SHA-256을 각각 `--runtime-snapshot`, `--runtime-snapshot-sha256`에 전달한다. 수집 결과의 배포·Pod 준비 상태, 목적지 리소스, 관측 시각, Pod가 실행 중인 manifest를 검사한다. 준비 중인 배포, 이미지가 섞인 배포, 다른 실행의 수집 결과는 거부한다.
+
 `d28425f`의 실제 로컬 TLS PostgreSQL에서 관련 시험 12개가 통과했다. 시험용 signed Harbor 후보의 manifest와 실행 관측을 연결하고, OCI 인덱스 지문으로 오인한 서명·다른 등록 지문·새로운 `UNKNOWN`을 거부했다. 별도 콘솔 시험 174개가 통과했다. 프로그램에 사용한 이미지 관측값은 통제된 입력이다. 시험 DB를 정리했으며 실행 보고서 `local-dev-records/sova-dec16.2lR2SZ/harbor-policy-native/run.json`의 SHA-256은 `6a817b9fd03aea24a2cfa7ba9b4770095ae2f9f33b417cc98a3b344749027d19`다.

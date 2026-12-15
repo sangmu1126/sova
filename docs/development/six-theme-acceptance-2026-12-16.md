@@ -4,11 +4,11 @@
 
 | 테마 | 확인한 범위 | 운영에서 확인할 사항 |
 | --- | --- | --- |
-| 무중단 이전 | 로컬 TLS PostgreSQL 세 대와 Linux 발행기 네 개에서 250ms 간격 주문 3,600건을 두 고정본에서 한 번씩 시험했다. 두 실행 모두 전송 기한·접수·확정·목적지 DB 대조를 통과했다. 125ms 시험은 3,600건 모두 같은 업무 결과를 냈고 기한은 3,595건이 충족했다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 125ms 지속 부하 기준과 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
+| 무중단 이전 | 로컬 TLS PostgreSQL 세 대와 Linux 발행기 네 개에서 250ms 간격 주문 3,600건을 두 고정본에서 한 번씩 시험했다. 두 실행 모두 전송 기한·접수·확정·목적지 DB 대조를 통과했다. 125ms 시험에서는 두 번 모두 3,600건의 주문이 대조됐고 시간 기준은 각각 3,595건과 3,600건이 충족했다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 125ms 기준을 반복해서 충족하는지와 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
 | 보안·거버넌스 | 이미 읽은 계획도 응답 직전에 권한·환경과 증거 채널을 다시 검사한다. 로컬 TLS PostgreSQL에서 같은 실행에 묶인 서명·보안 보류·취소·이전 단계 경계를 확인했다. | 고객 승인자·실행자·수집기·검증자의 독립 권한과 실제 원장 보존을 확인한다. |
 | 목적지 기능 재현 | 실제 로컬 HTTPS 보존 저장소에서 PostgreSQL의 지정 시점에 든 주문 두 건을 복구했다. 저장소를 재시작했고, 원본과 로컬 백업 입력을 제거했다. 미리 등록한 보관소 지문이 일치해야 보고서를 발행한다. 보호 API에서 다른 역할의 제출은 거부됐고 같은 보고서 재제출은 동일한 영수증을 반환했다. Azure Blob 목록·바이트 대조는 실제 로컬 TLS와 통제된 Azure 응답을 사용했다. [보존 백업 복구의 등록 범위](../restore-snapshot-consistency.md#승인-실행의-백업-복구-증거) | 고객과 동일한 보관소·키·업무량에서 복구와 원본 종속성 제거를 확인한다. Azure 실제 제공자 인수가 남아 있다. |
 | AI 리소스·데이터 위치 | 외부 연결을 차단한 실제 llama.cpp의 합성 응답 한 건을 검증해 서명한 영수증을 같은 이전 계획의 근거로 읽었다. HTTPS 전송과 취소 회귀 37개가 통과했다. 별도 vLLM은 첫 추론 시간 기준에서 미충족이었다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 각 고객 모델의 실제 처리·전송·보존 위치 및 업무별 품질과 지연을 확인한다. |
-| AI 에이전트·샌드박스 | Harbor 후보와 목적지 실행 이미지의 일치를 같은 이전 계획에서 확인한다. 로컬 TLS PostgreSQL에 통제된 이미지 관측을 제출했다. 더 최신의 검사가 `UNKNOWN`이면 화면에서 기존 `PASS`가 사라졌고 새 제출도 거부됐다. 통합 시험 12개가 통과했다. [Harbor 후보와 실행 이미지 대조](../design/sandbox.md#이전-계획에-등록한-harbor-후보와-실행-이미지-대조) | 고객 업무 변경의 실제 리허설과 별도 승인, 목적지 실행 이미지의 일치를 같은 계획에서 확인한다. |
+| AI 에이전트·샌드박스 | 재검사한 주문 이미지의 패치를 로컬 모델이 선택했고, 실제 Harbor의 분리 검증기가 내보낸 파일을 확인했다. 별도 로컬 TLS PostgreSQL 시험에서는 더 최신의 검사가 `UNKNOWN`이면 이전 `PASS` 읽기와 새 제출을 거부했다. 통제된 이미지 관측을 사용한 통합 시험 12개가 통과했다. [Harbor 후보와 실행 이미지 대조](../design/sandbox.md#이전-계획에-등록한-harbor-후보와-실행-이미지-대조) | 고객 업무 변경의 실제 리허설과 별도 승인, 목적지 실행 이미지의 일치를 같은 계획에서 확인한다. |
 | 비용·횡단 관측 | 같은 승인 실행의 활성화 조건에서 로컬 실제 mTLS Prometheus를 확인했다. 개인 AWS 읽기에서 비용 할당 태그가 활성 상태가 아니었고 개인 GCP에서는 청구 내보내기 데이터셋을 확인하지 못했다. [관측과 청구 확인](../design/observability-cost.md) | 같은 고객·앱·기간의 제공자별 실제 청구와 전력 계측, 외부 경보 전달·보존을 대조한다. |
 
 ## 실제 복구와 승인 API 제출
@@ -16,3 +16,29 @@
 고정본 `4616e0d`의 시험에서 업무 행 2건을 복구하고 목표 시점 이후의 1건을 제외했다. 제어 서버는 감사 조회자의 제출을 거부했고 검증자 제출을 `201`로 받았다. 동일 보고서 재제출의 응답을 대조했다. 보존본 복구를 시작한 시점부터 검증을 마치기까지의 상한은 6,233ms이며, 요구 원본 시점과 복구 시점의 차이 상한은 3ms다. 로컬 저장소 컨테이너와 볼륨, 시험 DB 정리를 확인했다.
 
 원문은 `local-dev-records/sova-dec16.2lR2SZ`에 있다. `recovery-profile-capture/results/run.json`과 `recovery-profile-admission/run.json`의 SHA-256은 각각 `93adf816a9097ec69d2f8d3bca6e75cff513da788db38e5483e77045ddc4c414`와 `219f3858e219357a89800dcd8c84be7ca3f684bc808762a37204262c3f640446`다. `4616e0d`를 사용한 별도 이전 프로그램 시험 9개의 실행 보고서 지문은 `abafec066f776308bb7cf80161c80224e92561bc00b3d556409280fe7f2f6981`다.
+
+## 브라우저에서 이전과 복귀 재검증
+
+`8c70360`에서 Chromium, Keycloak, HAProxy와 TLS PostgreSQL 세 프로세스를 연결했다. 이전 완료, 근거 불명확 시 정지, 출발지 복귀를 각각 확인했다. `6dc0725`에서는 패치한 ARM64 주문 앱과 Linux VM의 PostgreSQL을 사용해 이전 완료와 출발지 복귀를 다시 확인했다. 다섯 실행 모두 고정 소스를 사용했고 시험 DB를 정리했다. Linux VM 실행에 사용한 로컬 컨테이너와 이미지는 시험 뒤 회수했다.
+
+각 원문 경로는 `local-dev-records/sova-dec16.2lR2SZ`를 기준으로 한다.
+
+`6dc0725`에서 같은 실행의 승인과 활성화, 증거 누락 차단, Azure Blob 대조 및 관측 제출을 다시 시험했다. 실제 로컬 TLS PostgreSQL을 사용한 시험 9개가 통과했다. DB 정리를 확인했다. `current-native-program/run.json`의 SHA-256은 `c4b8bf68ca2ff2689c0acb54f5726a42adc1df9e3bd0cbf116ec2bdc35dcbb30`다.
+
+| 소스 | 브라우저 흐름 | 원문 | SHA-256 |
+| --- | --- | --- | --- |
+| `8c70360` | 이전 완료 | `latest-browser-built/browser-complete/run.json` | `1f042c10abea51607187125e59f609425c3c8ecf0e5ebcb0e9658f3ca668747d` |
+| `8c70360` | 근거 불명확 시 정지 | `latest-browser-built/browser-unknown/run.json` | `34c3bb6ed08aefb79b1a7006235c59f9ed4c7f47e11c6f7a7759a266be65d0e2` |
+| `8c70360` | 출발지 복귀 | `latest-browser-built/browser-failback/run.json` | `ac79dbd6130c2e75696a5ca1c53b1992b01ca5c984601d58e4583f398f4e84eb` |
+| `6dc0725` | Linux VM 이전 완료 | `patched-linux-browser/browser-complete/run.json` | `39567bd0f38dfbbe7cceb6e4102e82a76de3a6737f46ca2df4f30174dab950ea` |
+| `6dc0725` | Linux VM 출발지 복귀 | `patched-linux-browser/browser-failback/run.json` | `36d89e5e1ae13f3d17768554e289ae1bff2c2b21e9365a43874cbc48890c6327` |
+
+## 주문 이미지 재검사
+
+2026년 12월 15일 19:06:38 UTC에 갱신된 Trivy DB로 이전 후보를 다시 검사했다. 후보의 Alpine Kerberos 라이브러리에서 심각도 `UNKNOWN` 7건을 발견해 그 실행을 클러스터 생성 전에 중단했다. `6dc0725`에서 `krb5-libs`를 `1.22.4-r0`으로 고정해 ARM64 이미지를 새로 만들었다. 같은 DB로 검사한 Alpine 패키지와 Python 패키지에서 발견 건수는 0이었다. 설치 패키지와 실행 사용자 `10001:10001`도 확인했다. [Alpine ARM64 패키지 이력](https://pkgs.alpinelinux.org/package/v3.24/main/aarch64/krb5-libs)
+
+빌드에 따른 OCI manifest는 `sha256:abe961ba5d2bfb8f65a762d58785b6c3b04b81a7ed4423835d8802dc47dca8ad`다. `kerberos-order-image/image.json`과 `kerberos-order-image/scan.json`의 SHA-256은 각각 `32c372ffecd546f26bc7f73a8e8ccb86547e072aec50fdeb0487c96a0fd0ccc6`와 `c3a52820643e3ec55d88e7c557c7f7822564a7a0934c9615a81d0fb8c0f29047`다.
+
+로컬 Qwen 모델은 위 스캔의 패키지 보완을 리허설 후보로 선택했다. 실제 Harbor 0.26.0을 사용해 네트워크가 차단된 편집 환경과 별도 검증기에서 시험했다. 헬퍼·실행기·검증기의 실제 레이어와 각각의 최신 검사 기록을 대조했다. 검증 점수는 1.0이며 오류 없이 종료했다. 내보낸 Dockerfile의 SHA-256 `68a1d384621807e49e54428acba3108db069e2932718350930c1b3df9c1ec6e3`은 `6dc0725`에 들어 있는 파일과 일치했다. 이 리허설은 배포 권한을 발급하지 않았다.
+
+`harbor-fresh-rehearsal/result-check.json`의 SHA-256은 `bb6e89d3d94bfce04ea518a86e9cc2a76260581f7a05843a0e2a1d004e12f13d`다. 실제 Harbor 시도와 모델 선택의 SHA-256은 각각 `3b14daca364ef4fca2be6ac94e0532daa16727e5d9dc16b54649c9741ee20b4c`와 `0b9285a13708c6da5f1add2db118d26afc4d971a9b4bc7dcb70f1c859b4b5981`다.
