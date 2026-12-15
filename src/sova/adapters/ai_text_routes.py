@@ -4,14 +4,12 @@ import asyncio
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import hashlib
 from pathlib import Path
 import re
-import ssl
 from urllib.parse import urlsplit
 
 from sova.adapters.kubernetes.https import private_text
-from sova.adapters.private_https import address_origin, checked_private_address
+from sova.adapters.private_https import address_origin, checked_private_address, registered_tls
 from sova.domain.ai_residency import DataPhase
 from sova.domain.contracts import ContractError, digest, utc
 from sova.domain.json_documents import json_document
@@ -71,16 +69,6 @@ def _bedrock_dispatch_window(endpoint, clock, policy_valid_until):
     available = _response_budget(current, endpoint.valid_until, policy_valid_until)
     if available < _BEDROCK_CONNECT_SECONDS + _BEDROCK_READ_SECONDS:
         raise ContractError("AI authorization will expire within the Bedrock transport window")
-
-
-def _registered_tls(ca_file, ca_sha256):
-    ca = private_text(ca_file)
-    if hashlib.sha256(ca.encode()).hexdigest() != ca_sha256:
-        raise ContractError("Registered model CA digest mismatch")
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.load_verify_locations(cadata=ca)
-    return tls
 
 
 async def _bounded_post(url, body, *, tls, token, seconds, transport=None, host=None, tls_name=None):
@@ -203,7 +191,7 @@ class VLLMTextRoute:
         if endpoint.provider != self.provider:
             raise ContractError("Local model route does not match the approved provider")
         try:
-            tls = _registered_tls(self.ca_file, self.ca_sha256)
+            tls = registered_tls(self.ca_file, self.ca_sha256)
             token = private_text(self.token_file, limit=4096).strip()
             if not re.fullmatch(r"[!-~]{32,4096}", token):
                 raise ContractError("Scoped local model credential required")
@@ -263,7 +251,7 @@ class VertexGeminiTextRoute:
                     or not re.fullmatch(r"[A-Za-z0-9._~+/-]{32,4096}={0,2}", credential["access_token"])):
                 raise ContractError("Gemini credential scope invalid")
             expires = utc(datetime.fromisoformat(credential["expires_at"]))
-            tls = _registered_tls(self.ca_file, self.ca_sha256)
+            tls = registered_tls(self.ca_file, self.ca_sha256)
             current = _require_current(endpoint, clock)
             if not timedelta(0) < expires - current <= timedelta(hours=1):
                 raise ContractError("Current short-lived Gemini credential required")

@@ -98,6 +98,9 @@ def main(argv=None):
     azure = commands.add_parser("discover-azure-arm", help="Read one pinned Azure ARM resource's declared settings")
     for option in ("registration", "registration-sha256", "access-token-file"):
         azure.add_argument("--" + option, required=True)
+    blob = commands.add_parser("observe-azure-blob", help="Read and hash one registered Azure Blob version over Private Link")
+    for option in ("registration", "registration-sha256", "arm-token-file", "blob-token-file", "ca-file"):
+        blob.add_argument("--" + option, required=True)
     audit = commands.add_parser("collect-cloud-audit", help="Append scoped AWS or Google Cloud audit observations")
     for option in ("registration", "registration-sha256", "dsn-file"):
         audit.add_argument("--" + option, required=True)
@@ -134,6 +137,13 @@ def main(argv=None):
 
             print(json.dumps(collect_registered_azure(args.registration, args.registration_sha256, args.access_token_file),
                              ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "observe-azure-blob":
+            from sova.interfaces.azure_blob_verification import observe_registered_blob
+
+            result = observe_registered_blob(args.registration, args.registration_sha256, args.arm_token_file,
+                                             args.blob_token_file, args.ca_file)
+            print(json.dumps(result, sort_keys=True))
             return 0
         if args.command == "observe-postgres-tls":
             from sova.adapters.protection_codec import decode_protection_policy

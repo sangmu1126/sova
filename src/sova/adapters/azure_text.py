@@ -9,11 +9,11 @@ import re
 from time import monotonic
 from urllib.parse import urlsplit
 
-from sova.adapters.ai_text_routes import _bounded_post, _openai_text, _registered_tls, _require_current, _response_budget, _tokens
+from sova.adapters.ai_text_routes import _bounded_post, _openai_text, _require_current, _response_budget, _tokens
 from sova.adapters.azure_arm_inventory import (
     ARM_SCOPE, OPENAI_SCOPE, AzureArmBinding, AzureArmInventory, AzureFileCredential, AzureResourceKind,
 )
-from sova.adapters.private_https import address_origin
+from sova.adapters.private_https import address_origin, registered_tls
 from sova.domain.ai_residency import DataPhase
 from sova.domain.contracts import ContractError, digest
 
@@ -75,7 +75,7 @@ class AzureOpenAITextRoute:
                     or facts["local_key_disabled"] is not True or facts["public_network_access"] != "Disabled"):
                 raise ContractError("Azure model inventory differs from the registered private deployment")
             credential = AzureFileCredential(self.inference_token_file, OPENAI_SCOPE).get_token(OPENAI_SCOPE)
-            tls = _registered_tls(self.ca_file, self.ca_sha256)
+            tls = registered_tls(self.ca_file, self.ca_sha256)
             current = _require_current(endpoint, clock)
             expires = datetime.fromtimestamp(credential.expires_on, UTC)
             token_lifetime = (expires - current).total_seconds()
