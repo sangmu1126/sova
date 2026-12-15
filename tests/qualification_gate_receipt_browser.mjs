@@ -64,10 +64,34 @@ try {
   await page.setViewportSize({ width: 390, height: 820 });
   const wraps = await detail.evaluate((region) => region.scrollWidth <= region.clientWidth + 1);
   if (!wraps) throw new Error("The gate history extends beyond its mobile container");
+
+  phase = "current-evidence-clock-expiry";
+  let continueRefresh;
+  const holdRefresh = new Promise((resolve) => { continueRefresh = resolve; });
+  await page.route("**/migration-readiness", async (route) => {
+    await holdRefresh;
+    await route.continue();
+  });
+  try {
+    await page.evaluate(() => {
+      const wallTime = Date.now();
+      const monotonicTime = performance.now.bind(performance);
+      Date.now = () => wallTime;
+      Object.defineProperty(performance, "now", { value: () => monotonicTime() + 20000 });
+    });
+    await program.getByText(/현재 근거 미확인/).waitFor({ timeout: 2500 });
+    if (await program.getByLabel("동일 실행 검증").count())
+      throw new Error("Expired current evidence is still visible");
+    if (!(await detail.getByText(config.receipt, { exact: true }).isVisible()))
+      throw new Error("Recorded gate receipt should remain available");
+  } finally {
+    continueRefresh();
+  }
   if (browserErrors) throw new Error("Browser error while rendering gate history");
   console.log(JSON.stringify({ pkce, detail_status: response.status(), phase: receipt.phase,
     evidence_count: receipt.evidence_count, receipt_visible: true, bound_current_plan: true,
-    mobile_receipt_wraps: true, authorizes_execution: false }));
+    mobile_receipt_wraps: true, current_evidence_expires_with_frozen_wall_clock: true,
+    recorded_receipt_retained_after_expiry: true, authorizes_execution: false }));
 } catch {
   await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
   process.exitCode = 1;
