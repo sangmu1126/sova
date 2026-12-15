@@ -196,23 +196,26 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             if readiness.status_code != 200 or readiness.json() != {"status": "ok"}:
                 raise RuntimeError("The intake writer's HTTPS connection could not be readied")
         start = await synchronize_start() if synchronize_start is not None else loop.time()
-        tasks = []
+        final = {}
+
+        async def complete_order(number, offered_at):
+            key, result = await user_order(number, offered_at)
+            if result is not None:
+                final[key] = result
+
         batcher = asyncio.create_task(
             poll_status_batches(queue, reader, entry, headers, count_status_request),
         ) if batch_status else None
         try:
-            for number in range(shard, count, client_count):
-                offered_at = start + interval * number
-                await asyncio.sleep(max(0, offered_at - loop.time()))
-                tasks.append(asyncio.create_task(user_order(number, offered_at)))
-            final = {key: result for key, result in await asyncio.gather(*tasks) if result is not None}
+            async with asyncio.TaskGroup() as tasks:
+                for number in range(shard, count, client_count):
+                    offered_at = start + interval * number
+                    await asyncio.sleep(max(0, offered_at - loop.time()))
+                    tasks.create_task(complete_order(number, offered_at))
         finally:
             if batcher is not None:
-                tasks.append(batcher)
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+                batcher.cancel()
+                await asyncio.gather(batcher, return_exceptions=True)
         return timings, final
 
 
