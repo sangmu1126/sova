@@ -76,27 +76,37 @@ class GcpRest:
     def delete(self, url, **kwargs):
         return self.call("DELETE", url, **kwargs)
 
-    def pages(self, url, key, *, params=None, limit=100_000):
-        """Every item of a paged list (``nextPageToken``), bounded."""
-        if type(limit) is not int or not 1 <= limit <= 100_000:
-            raise ContractError("Bounded list item limit required")
-        params, items = dict(params or {}), []
+    def page_documents(self, url, *, params=None):
+        """Yield checked pages before following a new continuation token."""
+        params = dict(params or {})
         initial_token = params.get("pageToken")
         previous = {initial_token} if type(initial_token) is str else set()
         for _ in range(1024):
             page = self.get(url, params=params)
-            page_items = page.get(key, []) if type(page) is dict else None
+            if type(page) is not dict:
+                raise ContractError("Invalid provider page list")
+            token = page.get("nextPageToken")
+            if token in (None, ""):
+                yield page
+                return
+            if (type(token) is not str or not 1 <= len(token) <= 8192
+                    or any(ord(char) < 32 or ord(char) == 127 for char in token) or token in previous):
+                raise ContractError("Invalid or repeated provider page token")
+            yield page
+            previous.add(token)
+            params["pageToken"] = token
+        raise ContractError("More pages than the bound")
+
+    def pages(self, url, key, *, params=None, limit=100_000):
+        """Every item of a paged list (``nextPageToken``), bounded."""
+        if type(limit) is not int or not 1 <= limit <= 100_000:
+            raise ContractError("Bounded list item limit required")
+        items = []
+        for page in self.page_documents(url, params=params):
+            page_items = page.get(key, [])
             if type(page_items) is not list:
                 raise ContractError("Invalid provider page list")
             if len(items) + len(page_items) > limit:
                 raise ContractError("More items than the bound")
             items.extend(page_items)
-            token = page.get("nextPageToken")
-            if token in (None, ""):
-                return items
-            if (type(token) is not str or not 1 <= len(token) <= 8192
-                    or any(ord(char) < 32 or ord(char) == 127 for char in token) or token in previous):
-                raise ContractError("Invalid or repeated provider page token")
-            previous.add(token)
-            params["pageToken"] = token
-        raise ContractError("More pages than the bound")
+        return items

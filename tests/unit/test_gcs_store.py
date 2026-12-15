@@ -212,6 +212,68 @@ def test_gcs_transfer_reads_the_selected_generation_and_requires_its_etag():
     }
 
 
+def test_object_inventory_refuses_repeated_provider_pagination():
+    store = Store()
+    calls = []
+
+    def repeated(method, url, *, params, **_):
+        calls.append(params.get("pageToken"))
+        assert len(calls) <= 2, "The iterator repeated the provider cursor"
+        return Response(200, {"items": [{"name": "order", "size": "12"}], "nextPageToken": "cursor"})
+
+    store.request = repeated
+    pages = GcsS3Client(rest(store)).get_paginator("list_objects_v2").paginate(Bucket="orders-src")
+    assert next(pages) == {"Contents": [{"Key": "order", "Size": 12}]}
+    with pytest.raises(ContractError, match="repeated provider page token"):
+        next(pages)
+    assert calls == [None, "cursor"]
+
+
+def _xml_upload_page(*, bucket="orders-src", truncated="false", markers="", upload=""):
+    return (f'<ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f"<Bucket>{bucket}</Bucket><IsTruncated>{truncated}</IsTruncated>{markers}{upload}"
+            "</ListMultipartUploadsResult>").encode()
+
+
+def _xml_inventory(responses, calls):
+    store = Store()
+
+    def fetch(method, url, *, params, **_):
+        calls.append(params)
+        response = Response(200)
+        response.content = next(responses)
+        return response
+
+    store.request = fetch
+    return GcsS3Client(rest(store)).get_paginator("list_multipart_uploads").paginate(Bucket="orders-src")
+
+
+def test_multipart_inventory_requires_an_exact_bucket_and_advanced_cursor():
+    marker = "<NextKeyMarker>orders</NextKeyMarker><NextUploadIdMarker>upload1</NextUploadIdMarker>"
+    first = "<Upload><Key>orders</Key><UploadId>upload1</UploadId></Upload>"
+    second = "<Upload><Key>orders</Key><UploadId>upload2</UploadId></Upload>"
+    page = _xml_upload_page(truncated="true", markers=marker, upload=first)
+    calls = []
+    accepted = list(_xml_inventory(iter((page, _xml_upload_page(upload=second))), calls))
+    assert [item["UploadId"] for group in accepted for item in group["Uploads"]] == ["upload1", "upload2"]
+    assert calls == [{"uploads": ""}, {"uploads": "", "key-marker": "orders", "upload-id-marker": "upload1"}]
+    calls.clear()
+    with pytest.raises(ContractError, match="repeated GCS multipart inventory marker"):
+        list(_xml_inventory(iter((page, page)), calls))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("untrusted", [
+    b"<Error/>", _xml_upload_page(bucket="somewhere-else"), _xml_upload_page(truncated="unexpected"),
+    _xml_upload_page(truncated="true"), _xml_upload_page(upload="<Upload><Key>orders</Key></Upload>"),
+])
+def test_invalid_multipart_inventory_cannot_be_confirmed_empty(untrusted):
+    calls = []
+    with pytest.raises(ContractError):
+        next(_xml_inventory(iter((untrusted,)), calls))
+    assert len(calls) == 1
+
+
 def test_uploads_are_streamed_in_resumable_chunks(monkeypatch):
     import sova.adapters.gcs_store as gcs
 

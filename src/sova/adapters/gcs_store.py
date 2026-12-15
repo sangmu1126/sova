@@ -338,16 +338,21 @@ class GcsS3Client:
         return _Pages(pages)
 
     def _list(self, bucket, **params):
-        token = None
-        while True:
-            page = self._call("ListObjects", "GET", f"{self._bucket_url(bucket)}/o",
-                              missing="NoSuchBucket", params={
-                                  "maxResults": 1000, **params,
-                                  **({"pageToken": token} if token else {})})
-            yield page.get("items", [])
-            token = page.get("nextPageToken")
-            if not token:
-                return
+        try:
+            for page in self.rest.page_documents(f"{self._bucket_url(bucket)}/o",
+                                                 params={"maxResults": 1000, **params}):
+                items = page.get("items", [])
+                if type(items) is not list or len(items) > 1000 or any(type(obj) is not dict for obj in items):
+                    raise ContractError("Invalid GCS object inventory page")
+                yield items
+        except GcpApiError as error:
+            if error.status == 404:
+                raise _error(404, "NoSuchBucket", "ListObjects") from None
+            if error.status in (401, 403):
+                raise _error(403, "AccessDenied", "ListObjects") from None
+            if error.status == 412:
+                raise _error(412, "PreconditionFailed", "ListObjects") from None
+            raise
 
     def _objects(self, Bucket, Prefix=None):  # noqa: N803
         for items in self._list(Bucket, **({"prefix": Prefix} if Prefix else {})):
@@ -362,27 +367,42 @@ class GcsS3Client:
 
     def _uploads(self, Bucket):  # noqa: N803
         """In-progress XML API multipart uploads (the JSON API has none)."""
-        marker = {}
-        while True:
+        self._bucket_url(Bucket)
+        marker, seen = {}, set()
+        for _ in range(1024):
             response = self.rest.session.request(
                 "GET", f"{XML}/{Bucket}", params={"uploads": "", **marker},
-                timeout=self.rest.timeout)
+                timeout=self.rest.timeout, allow_redirects=False)
             if response.status_code == 404:
                 raise _error(404, "NoSuchBucket", "ListMultipartUploads")
             if response.status_code != 200:
                 raise _error(response.status_code, "AccessDenied" if response.status_code == 403
                              else str(response.status_code), "ListMultipartUploads")
-            root = ElementTree.fromstring(response.content)
-            local = {e.tag.rsplit("}", 1)[-1]: e for e in root}
-            uploads = [{"Key": next(c.text for c in u if c.tag.endswith("Key")),
-                        "UploadId": next(c.text for c in u if c.tag.endswith("UploadId"))}
-                       for u in root if u.tag.endswith("Upload")]
-            yield {"Uploads": uploads}
-            truncated = local.get("IsTruncated")
-            if truncated is None or truncated.text != "true":
+            if len(response.content) > 8 * 1024 * 1024:
+                raise ContractError("GCS multipart inventory page exceeds its bound")
+            try:
+                root = ElementTree.fromstring(response.content)
+            except ElementTree.ParseError:
+                raise ContractError("Malformed GCS multipart inventory") from None
+            truncated = root.findtext("{*}IsTruncated")
+            if (root.tag.rsplit("}", 1)[-1] != "ListMultipartUploadsResult"
+                    or root.findtext("{*}Bucket") != Bucket or truncated not in ("true", "false")):
+                raise ContractError("GCS multipart inventory bucket or completeness differs")
+            uploads = [{"Key": upload.findtext("{*}Key"), "UploadId": upload.findtext("{*}UploadId")}
+                       for upload in root.findall("{*}Upload")]
+            if len(uploads) > 1000 or any(not item["Key"] or not item["UploadId"] for item in uploads):
+                raise ContractError("Malformed GCS multipart upload record")
+            if truncated == "false":
+                yield {"Uploads": uploads}
                 return
-            marker = {"key-marker": local["NextKeyMarker"].text,
-                      "upload-id-marker": local["NextUploadIdMarker"].text}
+            continuation = (root.findtext("{*}NextKeyMarker"), root.findtext("{*}NextUploadIdMarker"))
+            if (not all(continuation) or continuation in seen
+                    or not uploads or continuation != (uploads[-1]["Key"], uploads[-1]["UploadId"])):
+                raise ContractError("Invalid or repeated GCS multipart inventory marker")
+            seen.add(continuation)
+            marker = dict(zip(("key-marker", "upload-id-marker"), continuation, strict=True))
+            yield {"Uploads": uploads}
+        raise ContractError("GCS multipart inventory has too many pages")
 
 
 def _bindings_mark(bindings):
