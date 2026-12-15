@@ -69,13 +69,13 @@ class RecoveryProgram:
             "minimum_records": 2, "maximum_age_seconds": 600})
         self.contract = ServiceContract.from_document(contract)
         base = six_area_program(source, target, RevisionSet(*("a" * 64,) * 4), issued_at=issued, valid_until=expires,
-                                run=self.run, service_contract_digest=self.contract.fingerprint)
+                                run=self.run)
         audit = VerificationObligation(audit_continuity.OBLIGATION, target, Gate.PROTECTION, audit_continuity.VERIFIER)
         issuers = {row.obligation.verifier_version: "unused-in-this-fixture" for row in base.requirements}
         issuers.update({channel.VERIFIER: issuer for channel, issuer in self.issuers.items()})
         self.program = replace(base, requirements=base.requirements + (
             ProgramRequirement(MigrationArea.DESTINATION, audit, "Verify recovered audit records"),),
-            verifier_issuers=tuple(sorted(issuers.items())))
+            verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=self.contract.fingerprint)
         self.binding = {"program_sha256": self.program.fingerprint, "run": self.run}
         self.inputs = ["--program", str(_private_json(self.directory, "paired-program.json", self.program.document)),
                        "--contract", str(_private_json(self.directory, "paired-contract.json", contract)),
