@@ -206,6 +206,16 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 
 `ee3fe10`에서 합성 ARM 응답과 실제 로컬 HTTPS 시험을 70개 통과했다. 실제 TLS 서버에서 버전과 ETag를 보내 원본과 같은 바이트를 읽었고, 다른 CA와 호스트명에는 요청을 보내지 않았다. SHA-256은 `34b89b19e75206e479cca77c27634863e14d18f8f6ba3dc7ef5ede5440e2e3fd`이며 원문은 `local-dev-records/sova-dec15-next.dGIJIc/azure-blob-qualified/results.xml`이다. Azure 실제 버전 접근, 전체 객체 목록의 일치, 복사·쓰기 차단·복구는 각각 인수가 필요하다.
 
+#### Azure Blob 경로의 버전 목록과 업무 파일 대조
+
+`sova inventory-azure-blob-versions`는 `version: 1`, `arm`, `container`, `/`로 끝나는 `prefix`, `max_versions`, `ca_sha256`이 있는 등록을 사용한다. 기존 Azure 관리 조회와 Blob 읽기 자격을 분리한다. 등록한 사설 주소에 연결하고 해당 Storage Account의 TLS 이름을 확인한다. 최대 1,024개의 버전을 요청한 경로에서 조회한다. 페이지마다 등록과 요청 범위, 이전 표시, 중복 버전을 검사한다. 파일 이름·버전·크기·ETag는 `--output`에 지정한 소유자 전용 파일에 저장하며 명령 결과에는 건수와 해시만 표시한다. [Azure Blob 목록 API](https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs)
+
+`sova compare-azure-blob-prefix`는 같은 등록에 `source_manifest_sha256`을 추가한다. `--source-manifest`에는 `version: 1`, `tenant_id`, `application_id`, `environment_id`, `prefix`, `objects`를 넣는다. 각 객체는 `blob`, `size`, `content_sha256`을 포함한다. 별도 출발 환경에서 측정한 파일 32개·총 32MiB까지를 대조한다. 목적지의 현재 객체 이름과 크기를 비교하고 정확한 Blob 버전과 ETag로 바이트를 읽은 뒤, 버전 목록을 다시 읽는다. 초과·변경·누락·권한 회수를 확인하면 결과를 발행하지 않는다. 목록의 보존 버전은 인벤토리에 포함한다. 실제 바이트 대조는 현재 파일을 대상으로 한다. [Azure Blob 버전 읽기 API](https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob)
+
+온프레미스의 보존 파일로 기준을 만들 때는 `sova capture-azure-comparison-source`를 실행한다. 등록의 `files`에 객체 키 `blob`, 실제 보존 파일의 절대 경로 `file`, 예상 크기 `size`를 한 행씩 적는다. 소유자 전용으로 읽을 수 있는 명시된 파일만 해시하고, 크기와 파일 신원이 확보되면 `--output`으로 비교 기준을 기록한다. 각 객체에는 키·크기·SHA-256을 담는다. 현재 파일 집합을 전부 검증하려면 출발지의 불변 보존본과 독립적인 소스 매니페스트를 사용한다.
+
+`a623daf`의 Azure 관련 95개 시험에 실제 로컬 파일 캡처, 합성 Azure 관리 응답, 실제 루프백 TLS를 포함했다. 목록의 다음 페이지·중복·다른 경로·권한 회수·부적절한 TLS 인증서를 확인했다. 현재 파일이 빠졌거나 바이트가 다르고 읽는 사이 버전이 바뀌면 비교를 중단했다. Azure 운영 계정에서의 접근, 복사·권한 전환·복귀는 별도 인수 대상이다. 테스트 결과 XML의 SHA-256은 `356a846230cd37cfb61d7b6959e40da8bf69828c9f587e7035b25f7911048800`이다.
+
 ### 등록한 Key Vault 시크릿 버전의 일치 확인
 
 `observe-azure-vault-secret`은 `vault` 하위 서비스로 승인된 Private Endpoint를 ARM에서 확인한 뒤 한 시크릿 버전만 읽는다. 공개 접근 차단, 데이터 평면 RBAC, 기본 네트워크 거부, 신뢰 서비스 예외 차단, 소프트 삭제와 완전 삭제 방지가 확인돼야 데이터 요청을 보낸다. 등록 주소에 연결하더라도 TLS는 `vault.azure.net`의 등록 호스트 이름으로 검증한다. [Key Vault 시크릿 읽기](https://learn.microsoft.com/en-us/rest/api/keyvault/secrets/get-secret/get-secret?view=rest-keyvault-secrets-7.4) · [Key Vault Private Link DNS](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns)

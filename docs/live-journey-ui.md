@@ -38,3 +38,13 @@
 `b214404`의 실제 Chromium에서 최초 조회에 미확인이 표시되고, 별도 승인과 이전·복귀가 끝난 뒤 현재 계획의 서명 기록이 열리는 것을 확인했다. 다시 로그인한 작업자가 같은 계획을 읽었다. 실행 보고서와 실제 브라우저 화면 원문은 `local-dev-records/sova-dec15-next.dGIJIc/actual-plan-worker-evidence-browser.2jKZgN/results`에 있다. SHA-256은 보고서 `8c1f2bce7cca870324364447fc4ae76a9263654c13c80f360cf768f015bc4bb8`, 화면 `eefe915d07cb32b0a887f55f4b11ca8d225dacb16d7f932708521f28c16eb8cc`다.
 
 `6d96176`의 전용 TLS PostgreSQL은 같은 검사 ID와 같은 데이터 리비전을 가진 두 계획의 서로 다른 판정, 서명 키 회수, 다른 테넌트와 AI 호출 전용 역할 거부를 확인했다. VM을 옮기는 검사에서는 이전 계획의 유효한 서명과 현재 계획의 다른 이미지 서명을 모두 거부했다. 등록 manifest에 맞는 서명은 통과했고 이후 새 실패 근거가 통과 표시를 없앴다. 세 시험과 전용 DB 회수를 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/plan-exact-probes-fixed.QU3Q8C/results/run.json`의 SHA-256은 `8ebbcf06519983a4cf031fb586fbf791540e1b1970ae9dc2322638bc76db3091`다.
+
+## 이전 계획의 독립 검증 이력
+
+독립 프로그램을 사용하는 계획은 목적지 활성화 전과 안정화 완료 시점에 확인한 증거를 권한 전환과 같은 DB 트랜잭션으로 기록한다. 계획 상세의 **이전에 사용한 검증 근거**에 검증 건수, 판정 시각과 영수증 SHA-256을 표시한다. 영수증에는 정확한 프로그램·서비스 계약과 증거 ID·원문 해시·서명 해시·신뢰 개정번호가 결속된다. 최신 운영 판정은 해당 시점 서비스 정책으로 계산한다. 이전 스키마에서 완료한 계획은 이력 기록이 없으면 빈 목록으로 표시한다.
+
+`b311354`에서 실제 Prometheus·TLS PostgreSQL 이전과 실제 Keycloak·Chromium 조회를 연결했다. 목적지 활성화 전 증거 22건이 저장된 같은 계획을 브라우저에서 열어 영수증 해시를 대조했다. 목적지 관측이 미확인일 때는 활성화를 보류했고, 운영 역할로 DB의 기존 영수증을 수정하는 요청은 거부됐다. 실제 프로그램 회귀 7개에서는 안정화와 활성화 전 영수증이 서로 다른 권한 개정번호로 남는 것도 확인했다. 전용 DB·인증 컨테이너·네트워크를 회수했다.
+
+원문은 `local-dev-records/sova-dec15-next.dGIJIc/recorded-gate-browser-checked.Y9wgE8/results`에 있다. 실행·브라우저·화면 SHA-256은 `720a361da00ac947cef894f1f34374578700ec9bddf5521eee31769e6c890072`, `000233ee7c55727bc85c8dec39267e5020d6209faae18a5f514a0cf2277cc7e7`, `0fb8f14f94fc3e8f8f8f06c686cc95563198088677fe7ae7225df4c08eeb8071`이다. 프로그램 회귀의 실행 SHA-256은 `4e6b546be47eba043a3b004dd2fb53aa7880149641f574ef5c5b3ecfed6e3297`이다.
+
+`5eb254f`에 포함된 감사 연결은 같은 권한 전환 트랜잭션에서 `program_gate_confirmed` 기록에 영수증 SHA-256을 추가한다. 전용 감사 로그인으로 읽은 해시·권한 개정번호와 브라우저에 표시된 값을 대조했다. 감사 로그인으로 원본 권한 이력 테이블을 열려는 요청은 거부됐다. 실행 보고서 SHA-256은 `f85502bf55a1a73b3fbfc3916ce53486871ff94dc6387c3b445eb0ff5b24be71`이고, 화면의 SHA-256은 `025ae6c4c6102a79dabc2d1a74ca7cdefd5a8efb1e5321989443e7a316f66ebf`이다.

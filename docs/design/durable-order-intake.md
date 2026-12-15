@@ -296,3 +296,16 @@ A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/linux-intake-repeat-series.HsHZOq/{A,B,C}`에 있다. 업무 기록 SHA-256은 실행 순서대로 `1a8abfa4f69792fc15b14ec10ba2be74188bd3445a25b60af215dcd12920dbf9`, `b882d8c22f8d656b58d9a9c3440fb2db65df697a5eb581c8e6a52b02c7a2c555`, `aa031a3cf8689fb1a7b681319f9928fd509df86be8d67dce0ca1952a55902c39`다.
 
 `813f52f`에서 Linux 발행기 네 개를 분리하고 125ms 간격으로 3,600건을 다시 보냈다. 주문 3,600건이 모두 접수·확정됐고 목적지의 금액과 영수증도 전부 일치했다. 원본 쓰기를 닫은 동안에도 주문을 접수했으며, 쓰기 정지 상한은 403ms였다. 최초 전송 기한은 3,597건이 충족했고 가장 늦은 전송은 179.09ms였다. 지연된 세 건 모두 기존 연결을 사용했다. 기능 시험 15개를 통과했으며 지속 부하 시간 기준은 미충족이다. 실행 서버와 시험 DB를 정리했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/linux-intake-sustained-four-repeat.YVIMJ5/results`의 실행·업무 SHA-256은 `90ee4e351aa091ece0e6fa12360cd8316dc2e92f370caf3b196d9f79f96abcad`, `02a71ec8d013b17af5c2515ed70c2998e5eed2fb3ca0ef9a713aff7432ba2953`이다.
+
+`4261200`에서 네 Linux 발행기로 다시 3,600건 모두 접수·확정했고 금액과 영수증을 대조했다. 최초 전송 기한은 3,587건이 충족했다. 기한을 넘긴 13건은 모두 기존 연결을 사용했고, 그중 5건은 발행 작업 자체가 125ms 뒤에 시작했다. 첫 전송 최댓값은 290.20ms, 쓰기 정지 상한은 489ms였다. 기능 시험 15개와 전용 자원 정리를 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/quiet-sustained-125ms.4rafqD/results`의 실행·업무 SHA-256은 `d86d49209b2eaa0ba54dfc7b123c23a30ed9c89b2ade054f97346bba55802c84`, `f784e0e3234e3127b820a87f8a6dc8701b05e24e2180aaf572fb81af6e6f8011`이다.
+
+### 최초 상태 조회 시점을 나눈 비교
+
+같은 소스 `8fffe53`과 동일한 125ms 도착 간격을 사용했다. 첫 상태 조회에만 `--intake-status-start-delay-ms 60`을 적용해 별도 실행했다. 두 실행 모두 주문 3,600건을 접수·확정했고 독립 목적지 DB와 금액·영수증을 대조했다. 기능 시험은 각 15개 통과했다.
+
+| 최초 상태 조회 추가 지연 | 기한 내 첫 전송 | 최장 첫 전송 | 쓰기 정지 상한 |
+| --- | ---: | ---: | ---: |
+| 60ms | 3,596/3,600 | 313.77ms | 508ms |
+| 0ms | 3,587/3,600 | 268.37ms | 924ms |
+
+두 실행 모두 125ms 지속 부하 자격은 미충족이다. 첫 조회를 늦춘 실행은 기한 내 건수가 더 많았고 최장 첫 전송 시간은 더 길었다. 수집 결과로 실제 고객과 같은 실행 환경의 개선을 판정할 수 없다. 전용 시험 자원을 정리했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/offset-sustained-125ms.6X93BX/results`와 `same-revision-steady-125ms.2RSVwj/results`다. 실행 SHA-256은 `8b596845fbcf25b2e3d0112075f3de8799526b861cedb043afd5da1e26c8a89c`, `523d36078cc5290cdad091aa469a843a8b9dba76ed02f1e250ef8faab488a621`이다.

@@ -364,3 +364,7 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 `--publication-profile`에는 `origin`, `network_address`, `ca_file`, `ca_sha256`, `bearer_token_file`, `program_sha256`을 넣고 파일을 `--publication-profile-sha256`으로 고정한다. 등록한 사설 주소에 연결하고 TLS 이름과 CA를 확인한다. 토큰에는 증거 제출 권한이 있어야 한다. 응답이 유실되면 유효 시간 안에 `publish-telemetry-window --signed-file`로 같은 서명 파일을 제출할 수 있다. 영수증은 증거 ID·자료 해시·프로그램 해시·실행 미승인 상태를 대조한다. `0`은 `PASS` 제출 확인, `3`은 `UNKNOWN` 제출 확인, `2`는 제출 확인 실패 또는 입력 오류다.
 
 `ba924da`의 실제 TLS API·Prometheus·PostgreSQL에서 측정부터 제출까지 확인했다. 같은 서명 파일을 다시 제출했을 때 동일한 영수증이 돌아왔다. 다른 등록 해시와 감사 전용 토큰은 거부했다. 실제 시험의 SHA-256은 `7eea9d07d413d884db7e9a705f68c2fc43d583745dcd4f99164d57cc08551c7e`이다.
+
+`4261200`은 실제 PostgreSQL 이전 실행기에 같은 관측을 연결했다. 목적지 요청을 멈춘 상태로 서명한 `UNKNOWN`을 제출하면 원본 경로는 유지됐고 양쪽 주문 DB의 애플리케이션 쓰기 권한은 닫혔다. 목적지 요청을 다시 보내 두 환경의 최근 관측을 등록하자 원본 권한은 닫힌 상태로 목적지 쓰기와 경로 전환이 확정됐다. 전환 이후 독립 안정화 증거는 별도로 요구했다. 실행 원장에는 `activate_target`, `commit_route`가 `confirmed_applied`로 남았다. 보고서 SHA-256은 `3d3402e993729a451c9ed6daab52ca7b52bbfaf9565ef27d0cf6f545c343456a`이다.
+
+`a623daf`에서는 같은 등록 수집기로 측정 중 구간의 경보 평가 표본과 등록한 경보를 읽었다. 측정의 처음과 끝에 활성 경보가 없었지만, 중간에 실제 Prometheus가 경보를 관측한 실행은 `UNKNOWN`이었다. 평가 표본은 측정 구간 양쪽에 있어야 한다. 실제 Prometheus·TLS PostgreSQL·브라우저 검증 2개를 통과하고 전용 자원을 회수했다. 실행 보고서 SHA-256은 `01fc9f0e8a27dfac3b54eb9c16a8b23b5e5e910f73075e4cb35bd82223f2789a`이다.
