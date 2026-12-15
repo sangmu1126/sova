@@ -825,6 +825,8 @@ def independent_business(control_dsn, *, cloud_source=None, cloud_target=None):
                 conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
             else:
                 conn.execute(sql.SQL("COMMENT ON DATABASE {} IS 'approved-zone-a'").format(sql.Identifier(name)))
+                if name == names["scratch"] and cloud_target:
+                    conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
 
     def connect(database):
         return psycopg.connect(hosts[database], dbname=database)
@@ -843,8 +845,14 @@ def independent_business(control_dsn, *, cloud_source=None, cloud_target=None):
                 raise RuntimeError("Expected a fresh run-owned cloud order database")
     if cloud_target:
         with connect(names["tgt"]) as conn:
-            if conn.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s", (app,)).fetchone() != (False,):
+            boundary = conn.execute(
+                "SELECT rolcanlogin, has_database_privilege(oid,current_database(),'CONNECT') "
+                "FROM pg_roles WHERE rolname=%s", (app,),
+            ).fetchone()
+            if boundary != (True, False):
                 raise RuntimeError("The private target writer must remain closed before approval")
+        with pytest.raises(psycopg.OperationalError, match="permission denied for database"):
+            connect_as(names["tgt"], app).close()
     prepare_business(names, app, batch, connect, connect_as, schema_on=(names["src"], names["tgt"], names["scratch"]))
     with connect(names["src"]) as conn:
         conn.execute("SELECT setval('public.order_number_seq',(SELECT max(id)+1 FROM orders),false)")

@@ -291,6 +291,24 @@ class TestPostgresOfflineCopyConformance(HandoffAdapterConformance):
             assert conn.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s",
                                 (world.b["app"],)).fetchone() == (False,)
 
+    def test_activation_opens_only_the_registered_target_database(self, world):
+        application = sql.Identifier(world.b["app"])
+        target = sql.Identifier(world.names["tgt"])
+        with world.b["connect"](world.names["tgt"]) as conn:
+            conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(target, application))
+            assert conn.execute(
+                "SELECT rolcanlogin, has_database_privilege(oid,current_database(),'CONNECT') "
+                "FROM pg_roles WHERE rolname=%s", (world.b["app"],),
+            ).fetchone() == (True, False)
+        self._run(world, "commit_route")
+        assert world.can_write("target", "app")
+        assert not world.can_write("source", "app")
+        assert not world.can_write("target", "other")
+        with world.b["connect"](world.names["other"]) as conn:
+            assert conn.execute(
+                "SELECT has_database_privilege(%s,current_database(),'CONNECT')", (world.b["app"],),
+            ).fetchone() == (False,)
+
 
     @pytest.mark.parametrize("grant", [
         "GRANT UPDATE (amount) ON orders TO {}",

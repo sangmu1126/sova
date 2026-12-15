@@ -160,7 +160,8 @@ def child(path):
         def drive(self, *args):
             record = super().drive(*args)
             trace(spec["trace"], event="drive_returned", owner=spec["owner"],
-                  state=str(record.state) if record is not None else None)
+                  state=str(record.state) if record is not None else None,
+                  reason=record.reason if record is not None else None)
             return record
 
     w = ObservedWorker(_connect(config), settings=_settings(config),

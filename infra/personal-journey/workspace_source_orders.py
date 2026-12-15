@@ -32,13 +32,17 @@ def prepare_workspace_orders(config, side="source"):
         raise ValueError("The physical browser peer requires its bounded order database and runtime role")
     with psycopg.connect(config.cli_dsn(side, "postgres"), autocommit=True) as admin:
         admin.execute(
-            sql.SQL("CREATE ROLE {} {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}")
-            .format(sql.Identifier(ROLE), sql.SQL("LOGIN" if side == "source" else "NOLOGIN"), sql.Literal(config.roles[ROLE]))
+            sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}")
+            .format(sql.Identifier(ROLE), sql.Literal(config.roles[ROLE]))
         )
         admin.execute("SET statement_timeout TO '45s'")
+        admin.execute("REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC")
         admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(database)))
         admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(database)))
-        admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO orders_user").format(sql.Identifier(database)))
+        # The handoff opens only the registered database. The target role can
+        # exist as a login without any CONNECT privilege on this database.
+        if side == "source":
+            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO orders_user").format(sql.Identifier(database)))
     with psycopg.connect(config.cli_dsn(side, database)) as admin:
         admin.execute(SCHEMA)
         if side == "source":

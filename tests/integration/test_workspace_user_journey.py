@@ -346,7 +346,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
             report["worker_cleanup"] = worker.stop()
             if "worker_trace" not in report:
                 report["partial_worker_trace"] = [
-                    {key: event[key] for key in ("event", "state", "action", "monotonic_ns") if key in event}
+                    {key: event[key] for key in ("event", "state", "reason", "action", "monotonic_ns") if key in event}
                     for event in worker.events() if event["owner"] == worker.owner
                 ]
                 if forward_released_at is not None:
