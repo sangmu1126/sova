@@ -36,8 +36,11 @@ class Session:
         return Response(404, {"error": {"status": "NOT_FOUND", "message": "x"}})
 
 
+PROJECT = "sova-test-project"
+
+
 def rest(routes):
-    return GcpRest(Session(routes), "sova-test-project")
+    return GcpRest(Session(routes), PROJECT)
 
 
 def test_errors_carry_status_and_reason_never_the_body():
@@ -411,8 +414,8 @@ def test_cloud_run_never_patches_without_an_etag():
 
 # -- Audit log collector ------------------------------------------------------------------------
 
-from sova.adapters.gcp_audit_log_collector import GcpAuditLogCollector, classify, parse_time  # noqa: E402
-from sova.domain.change_impact import ChangeKind  # noqa: E402
+from sova.adapters.gcp_audit_log_collector import API, GcpAuditLogCollector, classify, parse_time  # noqa: E402
+from sova.domain.change_impact import ChangeKind, FeedWatermark  # noqa: E402
 
 
 class Feed:
@@ -424,6 +427,12 @@ class Feed:
 
     def advance(self, environment, *, collector_id, observed_through):
         self.advances.append((environment, observed_through))
+
+
+def audit_entry(resource, timestamp, method, *, insert_id="record", **payload):
+    return {"logName": f"projects/{PROJECT}/logs/cloudaudit.googleapis.com%2Factivity",
+            "insertId": insert_id, "timestamp": timestamp,
+            "protoPayload": {"resourceName": resource, "methodName": method, **payload}}
 
 
 def test_methods_are_classified_never_dropped():
@@ -439,16 +448,16 @@ def test_nanosecond_timestamps_are_read():
         2026, 11, 15, 7, 0, 1, 123456, tzinfo=UTC)
     with pytest.raises(ContractError):
         parse_time("yesterday")
+    with pytest.raises(ContractError):
+        parse_time("2026-11-15T07:00:01+00:61")
 
 
 def test_successful_calls_are_observed_once_without_certifying_coverage():
     now = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
     entries = [
-        {"insertId": "a1", "timestamp": "2026-11-15T07:58:00.5Z", "protoPayload": {
-            "resourceName": "projects/_/buckets/orders", "methodName": "storage.setIamPermissions"}},
-        {"insertId": "a2", "timestamp": "2026-11-15T07:58:30Z", "protoPayload": {
-            "resourceName": "projects/_/buckets/orders", "methodName": "storage.buckets.update",
-            "status": {"code": 7}}},  # refused: nothing changed
+        audit_entry("projects/_/buckets/orders", "2026-11-15T07:58:00.5Z", "storage.setIamPermissions", insert_id="a1"),
+        audit_entry("projects/_/buckets/orders", "2026-11-15T07:58:30Z", "storage.buckets.update",
+                    insert_id="a2", status={"code": 7}),
     ]
     bodies = []
 
@@ -474,12 +483,10 @@ def test_entries_below_a_registered_resource_count_for_it_and_look_alikes_do_not
     now = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
     secret = "projects/123/secrets/orders-db"
     entries = [
-        {"insertId": "v1", "timestamp": "2026-11-15T07:58:00Z", "protoPayload": {
-            "resourceName": secret + "/versions/2", "methodName":
-            "google.cloud.secretmanager.v1.SecretManagerService.AddSecretVersion"}},
-        {"insertId": "x1", "timestamp": "2026-11-15T07:58:01Z", "protoPayload": {
-            "resourceName": secret + "-old", "methodName":
-            "google.cloud.secretmanager.v1.SecretManagerService.DeleteSecret"}},
+        audit_entry(secret + "/versions/2", "2026-11-15T07:58:00Z",
+                    "google.cloud.secretmanager.v1.SecretManagerService.AddSecretVersion", insert_id="v1"),
+        audit_entry(secret + "-old", "2026-11-15T07:58:01Z",
+                    "google.cloud.secretmanager.v1.SecretManagerService.DeleteSecret", insert_id="x1"),
     ]
     feed = Feed()
     collector = GcpAuditLogCollector(
@@ -489,6 +496,60 @@ def test_entries_below_a_registered_resource_count_for_it_and_look_alikes_do_not
         resources={secret: ("gcp-source", "secret-orders-db")})
     recorded = collector.poll()
     assert [(c.subject, c.kind) for c in recorded] == [("secret-orders-db", ChangeKind.RESOURCE)]
+
+
+def test_empty_pages_are_followed_and_a_repeated_cursor_records_nothing():
+    received = []
+    now = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
+    resource = "projects/_/buckets/orders"
+    event = audit_entry(resource, "2026-11-15T07:58:01Z", "storage.buckets.update")
+
+    def fetch(_url, body, _params):
+        received.append(body.get("pageToken"))
+        return Response(200, {"nextPageToken": "cursor", "entries": [event] if body.get("pageToken") else []})
+
+    feed = Feed()
+    collector = GcpAuditLogCollector(feed, rest=rest({("POST", API): fetch}), clock=lambda: now,
+                                     tenant_id="tenant-a", application_id="orders", collector_id="gcp-audit",
+                                     resources={resource: ("gcp-source", "orders")})
+    with pytest.raises(ContractError, match="cursor could not advance"):
+        collector.poll()
+    assert received == [None, "cursor"] and feed.records == []
+
+
+def test_audit_events_with_same_identifier_at_distinct_nanoseconds_keep_distinct_bindings():
+    now = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
+    resource = "projects/_/buckets/orders"
+    first = audit_entry(resource, "2026-11-15T07:58:00.123456700Z", "storage.setIamPermissions")
+    same_in_another_zone = audit_entry(resource, "2026-11-15T16:58:00.1234567+09:00", "storage.setIamPermissions")
+    second = audit_entry(resource, "2026-11-15T07:58:00.123456701Z", "storage.buckets.update")
+    feed = Feed()
+    collector = GcpAuditLogCollector(feed, rest=rest({("POST", API): Response(200, {"entries": [
+        first, same_in_another_zone, second,
+        {**first, "logName": "projects/other/logs/cloudaudit.googleapis.com%2Factivity"},
+    ]})}), clock=lambda: now, tenant_id="tenant-a", application_id="orders", collector_id="gcp-audit",
+        resources={resource: ("gcp-source", "orders")})
+    observed = collector.poll()
+    assert [event.kind for event in observed] == [ChangeKind.POLICY, ChangeKind.RESOURCE]
+    assert observed[0].event_id != observed[1].event_id and collector.poll() == ()
+    assert feed.advances == []
+
+
+def test_late_audit_event_is_read_even_when_another_source_has_a_watermark():
+    now = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
+    resource = "projects/_/buckets/orders"
+    late = audit_entry(resource, "2026-11-15T07:10:00Z", "storage.buckets.update")
+
+    class FeedWithBarrier(Feed):
+        def watermarks(self, _):
+            return (FeedWatermark("gcp-source", now - timedelta(minutes=5)),)
+
+    feed = FeedWithBarrier()
+    collector = GcpAuditLogCollector(feed, rest=rest({("POST", API): Response(200, {"entries": [late]})}),
+                                     clock=lambda: now, tenant_id="tenant-a", application_id="orders",
+                                     collector_id="gcp-audit", resources={resource: ("gcp-source", "orders")})
+    assert [event.kind for event in collector.poll()] == [ChangeKind.RESOURCE]
+    assert feed.advances == []
 
 
 # -- the transport probe judges this session's channel -----------------------------------
