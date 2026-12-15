@@ -93,3 +93,16 @@ python -m sova.qualification retained-restore-observation \
 이 명령은 원문 지문과 등록 범위를 확인해 서명 전 관측을 출력한다. 독립 검증기는 관측에 서명해 기존 [이전 관측 API](development/same-run-qualification-2026-12-07.md#검증기가-근거를-보낼-때)로 제출한다. 게이트는 현재 계약·실행과 같은 보관소 지문, 증거 유효 기간, 복구 시간, 시점 차이와 보존 기한을 다시 검사한다. 활성 보안 보류 이후에는 해제 뒤 새로 수행한 복구를 사용한다. 콘솔에는 승인 실행과 결속한 복구 행 수와 시간 집계가 표시된다.
 
 `49ea5b9`에서 실제 로컬 TLS PostgreSQL과 버전 보존 HTTPS 저장소를 사용한 시험 원문을 이 CLI에 전달했다. 복구 측정은 5.096초, 시점 차이 상한으로 올림한 값은 7ms였다. 보존본으로 업무 행 두 건을 복원했고 목표 시점 뒤의 행 한 건은 제외했다. 생성한 서명 전 관측은 해당 시험의 계약·프로그램·목적지·실행과 결속됐다. 이 시험의 원문과 관측 SHA-256은 각각 `aac57981e63b119c9d3eda450e0d6deb36a9a8961f25699cf28be1c8f9daeb3a`, `a488b0329a4e456808faf13e291a9291f9214e1fffdfb4406da8e9e0555167b3`이다. 독립 서명과 API 수용은 별도 시험으로 추적한다. 시험 저장소와 전용 DB는 회수했다.
+
+등록된 독립 복구 검증자는 같은 입력으로 아래 명령을 실행한다. 키 파일은 오프라인 검증자 소유의 `0600` Ed25519 키이며 API 토큰과 분리한다. 서명은 복구가 검증된 시각을 관측 시각으로 유지한다. 유효기간은 검증 시각, 프로그램 만료 및 보존 기한으로 제한된다.
+
+```bash
+python -m sova.qualification sign-retained-restore-observation \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --restore-report /private/retained-restore-report.json \
+  --restore-report-sha256 "$RESTORE_REPORT_SHA256" --key-file /private/restore.ed25519 \
+  --issuer "$RESTORE_VERIFIER_ISSUER" --key-id "$RESTORE_VERIFIER_KEY" \
+  --valid-minutes 30 --output /private/signed-restore.json
+```
+
+전용 발행자는 생성된 파일의 `envelope`와 `artifact`를 기존 이전 관측 API에 보낸다. 전송 응답이 불명확하면 저장된 동일 파일을 재제출할 수 있다. `7a22f1b`에서는 오프라인 서명과 실제 TLS PostgreSQL의 인증 API 시험 7개가 통과했다. 앞 절의 실제 보존 백업 복구 원문도 지문을 바꾸지 않고 독립 시험 키로 서명했다. 전용 API에서 감사 역할 제출을 거부했고 발행자 등록과 동일 원문 재제출은 성공했다. 같은 실행의 복구 요건은 PASS였고 읽어 온 값은 복구 시간 상한 5,096ms, 시점 차이 상한 7ms, 복원 행 두 건이다. 전체 실행 권한은 발급하지 않았다. 전용 DB와 시험 개인 키의 파일을 제거했다. 시험 보고서 `local-dev-records/sova-dec15-next.dGIJIc/retained-restore-live-api-check.xt40cV/run.json`의 SHA-256은 `2a4c0a49236fdb153495dafb500ea17cbabe77f9c0abe4725ae518935b5cbd54`다.
