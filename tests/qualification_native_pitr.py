@@ -228,7 +228,7 @@ def seal_audit(root, dsn, tools, out, start, end, env):
     return scope, sealed, key, result
 
 
-def compare_recovered_audit(root, peer, archive, tools, env):
+def compare_recovered_audit(root, peer, archive, tools, env, paired_program=None):
     from sova.interfaces.lifecycle_audit import compare_archives
 
     scope, sealed, key, result = archive
@@ -258,6 +258,8 @@ def compare_recovered_audit(root, peer, archive, tools, env):
     try:
         checked = compare_archives(baseline, result["snapshot_sha256"], candidate, digest(candidate))
         assert checked["state"] == "verified" and checked["matched_records"] == 2
+        if paired_program is not None:
+            paired_program.seal_audit(baseline, snapshot)
         return checked | {"sealed_sha256": digest(sealed), "outside_scope_and_later_rows_excluded": True,
                           "scoped_read_only_standby": True}
     finally:
@@ -265,7 +267,7 @@ def compare_recovered_audit(root, peer, archive, tools, env):
             path.unlink(missing_ok=True)
 
 
-def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None):
+def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None, paired_program=None):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
@@ -305,6 +307,8 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
                 append_audit(conn, "wal-audit")
                 audit_end, = conn.execute("SELECT clock_timestamp()").fetchone()
                 audit = seal_audit(root, dsn, archive_tools, out, audit_start, audit_end, env)
+                if paired_program is not None:
+                    paired_program.enroll(audit[0], audit[3]["snapshot_sha256"])
             recovered_through, = conn.execute("SELECT clock_timestamp()").fetchone()
             location, = conn.execute("SELECT pg_create_restore_point(%s)::text", (fingerprint,)).fetchone()
             segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
@@ -379,7 +383,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         require_refusal(peer, sslmode="disable")
         verified_at = datetime.now(UTC)
         if archive_tools:
-            retained["audit_recovery"] = compare_recovered_audit(root, peer, audit, archive_tools, env)
+            retained["audit_recovery"] = compare_recovered_audit(root, peer, audit, archive_tools, env, paired_program)
         if stop_target() != 0:
             raise RuntimeError("Owned restore PostgreSQL did not stop cleanly")
         return {
@@ -446,6 +450,8 @@ def main():
     parser.add_argument("--archive-restart-checkpoint", type=Path)
     parser.add_argument("--archive-bucket")
     parser.add_argument("--retained-report-context", type=Path)
+    parser.add_argument("--paired-program-archive-profile-sha256",
+                        help="Verify both recovery and audit in one local program against the pinned owned archive profile")
     args = parser.parse_args()
     os.umask(0o077)
     pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
@@ -466,6 +472,17 @@ def main():
         parser.error("The owned trial bucket must match sova-pitr- followed by 20 lowercase hexadecimal digits")
     if args.retained_report_context and not args.archive_bucket:
         parser.error("Producing an enrolled restore report requires a registered owned trial bucket")
+    paired_program = None
+    if args.paired_program_archive_profile_sha256:
+        if (not args.archive_bucket or args.retained_report_context
+                or not re.fullmatch(r"[0-9a-f]{64}", args.paired_program_archive_profile_sha256)):
+            parser.error("Paired program verification requires one owned archive bucket and its SHA-256 profile")
+        from qualification_pitr_program import RecoveryProgram
+
+        paired_program = RecoveryProgram(out, args.paired_program_archive_profile_sha256)
+        paths.extend(_REPO / name for name in ("tests/qualification_pitr_program.py", "tests/qualification_native_postgres.py",
+            "src/sova/qualification/__main__.py", "src/sova/qualification/audit_continuity.py",
+            "src/sova/domain/audit_continuity.py", "src/sova/domain/migration_program.py", "src/sova/service/program_observation.py"))
     retained_context = retained_report_registration(args.retained_report_context) if args.retained_report_context else None
     if any((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
         if not all((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
@@ -489,7 +506,8 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
-        result = run_owned(Path(temp), out, pg, env, archive_tools, restart, archive_bucket=args.archive_bucket)
+        result = run_owned(Path(temp), out, pg, env, archive_tools, restart, archive_bucket=args.archive_bucket,
+                           paired_program=paired_program)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),
@@ -499,6 +517,16 @@ def main():
             raise ValueError("The owned recovery resources must be cleaned up before publishing a report")
         with (out / "retained-restore-report.json").open("x") as output:
             json.dump(retained_report(result, retained_context), output, sort_keys=True)
+    if paired_program is not None:
+        if not report["owned_data_removed"]:
+            raise ValueError("The owned restore data must be removed before the paired proof is submitted")
+        registration = paired_program.binding | {"contract_sha256": paired_program.contract.fingerprint,
+            "environment_id": paired_program.program.target_scope.environment_id,
+            "archive_profile_sha256": paired_program.archive_profile_sha256}
+        paired_program.seal_restore(retained_report(result, registration))
+        report["paired_program"] = paired_program.verify(pg, env)
+        if not report["paired_program"]["control_database_removed"]:
+            raise ValueError("Paired verification control data cleanup is unconfirmed")
     with (out / "run.json").open("x") as output:
         json.dump(report, output, indent=2)
         output.write("\n")
