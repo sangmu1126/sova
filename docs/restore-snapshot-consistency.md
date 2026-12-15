@@ -106,3 +106,28 @@ python -m sova.qualification sign-retained-restore-observation \
 ```
 
 전용 발행자는 생성된 파일의 `envelope`와 `artifact`를 기존 이전 관측 API에 보낸다. 전송 응답이 불명확하면 저장된 동일 파일을 재제출할 수 있다. `7a22f1b`에서는 오프라인 서명과 실제 TLS PostgreSQL의 인증 API 시험 7개가 통과했다. 앞 절의 실제 보존 백업 복구 원문도 지문을 바꾸지 않고 독립 시험 키로 서명했다. 전용 API에서 감사 역할 제출을 거부했고 발행자 등록과 동일 원문 재제출은 성공했다. 같은 실행의 복구 요건은 PASS였고 읽어 온 값은 복구 시간 상한 5,096ms, 시점 차이 상한 7ms, 복원 행 두 건이다. 전체 실행 권한은 발급하지 않았다. 전용 DB와 시험 개인 키의 파일을 제거했다. 시험 보고서 `local-dev-records/sova-dec15-next.dGIJIc/retained-restore-live-api-check.xt40cV/run.json`의 SHA-256은 `2a4c0a49236fdb153495dafb500ea17cbabe77f9c0abe4725ae518935b5cbd54`다.
+
+### 운영 명령으로 암호화 버전 발행과 복구
+
+`publish-sealed-recovery`와 `recover-sealed-version`은 미리 암호화한 age 파일과 단일 등록 개체를 사용한다. 비공개 등록에는 `version`, `tenant_id`, `application_id`, `environment_id`, `object_id`, `sealed_sha256`, `retain_until`, `store`를 넣는다. `object_id`는 32자리 소문자 16진수이고 보존 기한은 초 단위 UTC다. 등록 파일과 발행된 영수증의 SHA-256을 독립적으로 보존한다. 발행·읽기 계정에는 삭제와 보존 기한 단축 권한을 부여하지 않는다.
+
+| 저장소 | 등록 | 연결 자격 |
+| --- | --- | --- |
+| AWS S3 | `kind: aws`, `bucket`, `region`, `account_id`, `reader_role_id`, `writer_role_id` | `--reader-profile`, 발행에는 `--writer-profile`도 필요하다. 각 프로필의 실제 역할 ID와 계정을 STS로 검사한다. 버킷 소유자 조건은 업로드·버전 목록·버전 조회에 적용한다. |
+| 사설 S3 호환 | `kind: s3-compatible`, `bucket`, `region`, `origin`, `ca_sha256`, `reader_key_id_sha256`, `writer_key_id_sha256` | `--ca-file`과 `--reader-credential-file`, 발행에는 `--writer-credential-file`도 필요하다. CA와 별도 읽기·발행 키를 확인한다. 사설 IP가 포함된 HTTPS 인증서를 사용한다. |
+
+```bash
+sova publish-sealed-recovery --registration /private/archive.json \
+  --registration-sha256 "$ARCHIVE_SHA256" --sealed /private/pitr.age \
+  --reader-profile archive-reader --writer-profile archive-writer \
+  --output /private/retained-receipt.json
+
+sova recover-sealed-version --registration /private/archive.json \
+  --registration-sha256 "$ARCHIVE_SHA256" --receipt /private/retained-receipt.json \
+  --receipt-sha256 "$RECEIPT_SHA256" --reader-profile archive-reader \
+  --output /private/restored-pitr.age
+```
+
+기록된 개체 버전·길이·암호문 지문·보존 기한을 확인한 뒤에만 파일을 발행한다. 암호문을 검증한 다음 단계에서 별도의 복구 키로 복호화한다. 응답을 잃은 경우 같은 등록에서 기존에 보존된 정확한 버전을 조회한다. 서로 다른 지문이나 버전을 발견하면 영수증이나 복원 파일을 발행하지 않는다. [AWS S3 버킷 소유자 조건](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-owner-condition.html) · [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
+
+`b1c3d69`의 실제 로컬 HTTPS Versity에서 운영 명령으로 보존 버전을 기록했다. 원본 백업과 로컬 암호문을 제거하고 저장소를 재시작한 뒤 같은 버전에서 동일한 암호문을 회수했다. 잘못된 읽기 역할과 영수증 지문은 거부했다. 전용 저장소와 시험 DB를 회수했다. AWS 소유자 조건은 SDK 요청 계약 시험으로 검증했으며 이번 시험에 AWS 보존 개체 생성은 없었다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-archive-operator.fRCl4o`에서 실행과 정리 보고서의 SHA-256은 각각 `4151b1caa8e1b236c154b3552193699d74355d78aba0527db847250f78c1c2f8`, `4e159fc671dea006aede253b0f3fbdb16356a5ae2f2cd958f5d6cfee067a670a`다.
