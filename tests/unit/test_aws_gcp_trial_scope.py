@@ -66,6 +66,48 @@ def test_aws_refuses_the_team_profile_before_using_aws_sdk(runner, tmp_path, mon
         runner.AWSPeer(tmp_path, "123456789abc", "bravo-personal")
 
 
+def test_direct_eice_failure_does_not_start_gce_and_retires_its_local_key(runner, tmp_path, monkeypatch):
+    directory = tmp_path / "direct"
+    calls = []
+
+    def fail_before_compute(_image):
+        (directory / "aws-ssh").touch(mode=0o600)
+        raise RuntimeError("The owned endpoint did not reach readiness")
+
+    def cleanup_aws():
+        assert not (directory / "aws-ssh").exists()
+        calls.append("aws-cleanup")
+        return {"vpc": []}
+
+    aws = SimpleNamespace(preflight=lambda: {"ImageId": "fixture-ami"}, get_eice_role=lambda: object(),
+                          inventory=lambda: {}, provision=fail_before_compute, cleanup=cleanup_aws)
+    gcp = SimpleNamespace(preflight=lambda: calls.append("gcp-preflight"),
+                          provision=lambda _: pytest.fail("GCE launch preceded EC2 readiness"), cleanup=lambda: {})
+    monkeypatch.setattr(runner, "AWSPeer", lambda *_: aws)
+    monkeypatch.setattr(runner, "Source", lambda *_, **__: gcp)
+    monkeypatch.setattr(runner, "cloud", lambda *_, **__: {"name": runner.GCE_IMAGE, "status": "READY",
+                                                         "architecture": "X86_64"})
+    with pytest.raises(RuntimeError, match="endpoint did not reach readiness"):
+        runner.run(directory, "aws-to-gcp", "default")
+    report = json.loads((directory / "result.json").read_text())
+    assert calls == ["gcp-preflight", "aws-cleanup"]
+    assert report["cleanup_verified"] is True
+    assert set(report["local_access_keys"]) == {"aws", "gcp"}
+    assert all(state["verified_absent"] for state in report["local_access_keys"].values())
+
+
+def test_run_retires_the_other_key_even_when_one_path_is_not_its_own_key(runner, tmp_path):
+    aws = tmp_path / "aws-ssh"
+    gcp = tmp_path / "source-ssh"
+    aws.mkdir()
+    gcp.touch(mode=0o600)
+    assert runner.retire_access_keys(tmp_path) == {
+        "aws": {"verified_absent": False, "error_type": "RuntimeError"},
+        "gcp": {"verified_absent": True},
+    }
+    assert aws.is_dir() and not gcp.exists()
+
+
 def test_read_only_preflight_reports_missing_eice_without_stopping_gcp_checks(runner, tmp_path, monkeypatch):
     aws = SimpleNamespace(preflight=lambda: {"ImageId": "fixture-ami"}, get_eice_role=lambda: None,
                           inventory=lambda: {}, prepare_temporary_role=lambda: pytest.fail("Role created"))

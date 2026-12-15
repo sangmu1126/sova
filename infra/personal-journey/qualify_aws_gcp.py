@@ -1,7 +1,8 @@
 """Run and dispose a fresh personal EC2 and GCE pair for one migration direction."""
 
 import argparse
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 import json
 import os
@@ -12,10 +13,11 @@ from uuid import uuid4
 
 from botocore.exceptions import ClientError
 
-from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer
+from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer, aws_trial_role_lock
 from gcp_rke2_canary import TENANT, TrialConfig, gce, reserve
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_gcp_rke2 import interrupted, perform
+from workspace_source_orders import retire_workspace_access_key
 
 DIRECTIONS = {"aws-to-gcp": ("aws", "gcp"), "gcp-to-aws": ("gcp", "aws")}
 GCE_IMAGE = "debian-13-trixie-v20261202"
@@ -30,19 +32,31 @@ def reconcile(make_aws, gcp, report):
             aws.remove_temporary_role(report.get("aws_temporary_role_id"))
         return remaining
 
-    for provider, cleanup in (("aws", cleanup_aws), ("gcp", gcp.cleanup)):
+    def checked(cleanup):
         try:
             remaining = cleanup()
-            report["cleanup"][provider] = {
-                "verified_absent": not any(remaining.values())
-            }
+            return {"verified_absent": not any(remaining.values())}
         except Exception as error:
             failure = {"verified_absent": False, "error_type": type(error).__name__}
             if isinstance(error, ClientError):
                 failure["operation"] = error.operation_name
                 failure["error_code"] = error.response["Error"]["Code"]
-            report["cleanup"][provider] = failure
+            return failure
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = {"aws": pool.submit(checked, cleanup_aws), "gcp": pool.submit(checked, gcp.cleanup)}
+        report["cleanup"] = {provider: task.result() for provider, task in pending.items()}
     return all(item["verified_absent"] for item in report["cleanup"].values())
+
+
+def retire_access_keys(directory):
+    result = {}
+    for provider, name in (("aws", "aws-ssh"), ("gcp", "source-ssh")):
+        try:
+            result[provider] = {"verified_absent": retire_workspace_access_key(directory / name)}
+        except (OSError, RuntimeError) as error:
+            result[provider] = {"verified_absent": False, "error_type": type(error).__name__}
+    return result
 
 
 def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
@@ -105,14 +119,16 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                 if role is None:
                     report["aws_temporary_role_id"] = aws.prepare_temporary_role()
                     save(path, report)
+                instance, endpoint = aws.provision(image)
+                report["peer_instances"] = {"aws": instance}
+                save(path, report)
                 gcp.provision(GCE_IMAGE)
                 gcp_status = json.loads((directory / "status.json").read_text())
                 if (gcp_status["phase"], gcp_status["project"], gcp_status["zone"], gcp_status["run_id"]) != (
                     "INSTANCE_READY", PROJECT, ZONE, report["run_id"]
                 ):
                     raise RuntimeError("Unexpected personal GCE instance receipt")
-                instance, endpoint = aws.provision(image)
-                report["peer_instances"] = {"aws": instance, "gcp": gcp_status["instance_id"]}
+                report["peer_instances"]["gcp"] = gcp_status["instance_id"]
                 config = TrialConfig(directory, report["run_id"], scope="aws-gcp")
                 report["workload_bundle"] = config.source_digest
                 save(path, report)
@@ -148,9 +164,16 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
             save(path, report)
         finally:
             if report["provisioning_started"]:
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                report["cleanup_verified"] = reconcile(make_aws, gcp, report)
+                signals = (signal.SIGINT, signal.SIGTERM)
+                previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in signals}
+                try:
+                    report["local_access_keys"] = retire_access_keys(directory)
+                    cloud_absent = reconcile(make_aws, gcp, report)
+                    report["cleanup_verified"] = cloud_absent and all(
+                        state["verified_absent"] for state in report["local_access_keys"].values())
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
             report["completed_at"] = datetime.now(UTC).isoformat()
             save(path, report)
     if report["provisioning_started"] and not report.get("cleanup_verified"):
@@ -174,8 +197,9 @@ def main():
         parser.error("Set SOVA_GCP_TRIAL_PROJECT to the approved personal project ID")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    report = run(args.artifacts, args.direction, args.aws_profile, args.cleanup_only, args.preflight_only,
-                 args.allow_temporary_eice_role, args.measure, args.observe_periodic)
+    with nullcontext() if args.preflight_only else aws_trial_role_lock():
+        report = run(args.artifacts, args.direction, args.aws_profile, args.cleanup_only, args.preflight_only,
+                     args.allow_temporary_eice_role, args.measure, args.observe_periodic)
     print(json.dumps({key: report.get(key) for key in ("direction", "preflight_passed", "passed", "cleanup_verified")}),
           flush=True)
 
