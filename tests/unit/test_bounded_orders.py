@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 from types import SimpleNamespace
 
 import httpx
@@ -125,10 +124,15 @@ def test_whole_network_attempt_is_cancelled_and_recorded_at_deadline(journal, mo
 
 def test_expired_budget_after_durable_recording_never_invokes_transport(journal, monkeypatch):
     begin = journal.begin
+    now = 100.0
+
     def slow_begin(*args, **kwargs):
+        nonlocal now
         value = begin(*args, **kwargs)
-        time.sleep(.07)
+        now += .07
         return value
+
+    monkeypatch.setattr(bounded_orders, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(journal,"begin",slow_begin)
     def forbidden(request):
         pytest.fail("Expired budget reached network transport")
@@ -156,8 +160,10 @@ def test_refusal_headers_are_final_without_consuming_error_body(journal, status)
     assert journal.snapshot()["outcomes"][0]["status"] == status
 
 
-def test_retry_floor_prevents_burst_before_deadline(journal):
+def test_retry_floor_prevents_burst_before_deadline(journal, monkeypatch):
+    monkeypatch.setattr(bounded_orders, "time", SimpleNamespace(monotonic=lambda: 100.0))
     budget = CompletionBudget(seconds=.04, attempt_seconds=.03, retry_floor_seconds=.1)
     outcome = execute(journal, lambda _: httpx.Response(503), budget=budget)
     assert outcome["reason"] == "deadline" and outcome["attempts"] == 1
+    assert outcome["transport_calls"] == 1
     assert [event["status"] for event in journal.snapshot()["outcomes"]] == [503]
