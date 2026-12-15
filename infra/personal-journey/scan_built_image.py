@@ -1,7 +1,7 @@
-"""Use standard Docker/Trivy to inspect a measured native OCI build.
+"""Use standard Docker/Trivy to inspect a measured OCI build.
 
 This does not suppress findings or deploy the image. A fresh vulnerability
-database, archive hash and actual native/non-root loaded image are required.
+database, archive hash and matching non-root loaded image are required.
 The caller owns the supplied private artifact/cache directories.
 """
 
@@ -26,6 +26,15 @@ _REQUIRED_PACKAGE_GROUPS = {
     "postgres": {_ALPINE},
     "proxy": {_ALPINE},
 }
+
+
+def _declared_platform(image):
+    kind = image["kind"]
+    user = "70:70" if kind in ("db", "postgres") else "10001:10001"
+    if (kind not in _REQUIRED_PACKAGE_GROUPS or image["os"] != "linux"
+            or image["architecture"] not in ("arm64", "amd64") or image["user"] != user):
+        raise ValueError("A supported Linux platform and explicit non-root image user are required")
+    return image["os"], image["architecture"], user
 
 
 def verify_canary_scan(image, archive, summary, raw_report, *, now):
@@ -126,6 +135,8 @@ def bind_config(image, scan, archive):
     if "sha256:" + hashlib.sha256(raw).hexdigest() != image["config_digest"]:
         raise ValueError("OCI config blob differs from the measured build")
     config = json.loads(raw)
+    if (config.get("os"), config.get("architecture"), config.get("config", {}).get("User")) != _declared_platform(image):
+        raise ValueError("OCI config operating system, architecture or non-root user differs from the build receipt")
     metadata = scan.get("Metadata", {})
     if (
         metadata.get("ImageID")
@@ -165,6 +176,7 @@ def main():
     ):
         raise ValueError("Current vulnerability database required")
     image = json.loads((a.image / "image.json").read_text())
+    platform = _declared_platform(image)
     if a.derive_output:
         scan = json.loads((a.image / "scan.json").read_text())
         with (a.image / "canary.oci.tar").open("rb") as f:
@@ -233,14 +245,9 @@ def main():
             ["docker", "image", "inspect", image["manifest_digest"]], timeout=30
         )
     )[0]
-    user = (
-        "70:70"
-        if image["kind"] == "db" or image["kind"] == "postgres"
-        else "10001:10001"
-    )
-    if observed["Architecture"] != "arm64" or observed["Config"]["User"] != user:
+    if (observed["Os"], observed["Architecture"], observed["Config"]["User"]) != platform:
         raise ValueError(
-            "Loaded architecture/user differs from the declared native artifact"
+            "Loaded operating system, architecture or non-root user differs from the measured artifact"
         )
     scan_command = [
         str(a.trivy),

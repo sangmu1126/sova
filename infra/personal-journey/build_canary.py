@@ -25,7 +25,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New private output directory")
     parser.add_argument("--kind", choices=("app", "postgres", "proxy"), default="app")
+    parser.add_argument("--platform", choices=("linux/arm64", "linux/amd64"), default="linux/arm64")
     args = parser.parse_args()
+    operating_system, architecture = args.platform.split("/")
     os.umask(0o077)
     out = args.output.resolve()
     out.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -50,7 +52,7 @@ def main():
         measured[source] = hashlib.sha256(data).hexdigest()
     archive = out / "canary.oci.tar"
     with (out / "build.log").open("x") as log:
-        result = subprocess.run(["docker", "buildx", "build", "--platform", "linux/arm64",
+        result = subprocess.run(["docker", "buildx", "build", "--platform", args.platform,
             "--provenance=false", "--sbom=false", "--output", "type=oci,dest=" + str(archive),
             str(context)], stdout=log, stderr=subprocess.STDOUT, check=False)
     if result.returncode:
@@ -59,8 +61,12 @@ def main():
     with tarfile.open(archive) as tar:
         index = json.load(tar.extractfile("index.json"))
         if len(index["manifests"]) != 1:
-            raise ValueError("Exactly one native image manifest is required")
-        manifest = index["manifests"][0]["digest"]
+            raise ValueError("Exactly one platform-specific image manifest is required")
+        descriptor = index["manifests"][0]
+        platform = descriptor["platform"]
+        if (platform["os"], platform["architecture"]) != (operating_system, architecture):
+            raise ValueError("The exported manifest does not target the requested platform")
+        manifest = descriptor["digest"]
         if len(manifest) != 71 or not manifest.startswith("sha256:"):
             raise ValueError("SHA256 OCI manifest required")
         blob = tar.extractfile("blobs/sha256/" + manifest[7:]).read()
@@ -79,13 +85,13 @@ def main():
                 raise ValueError("OCI content digest mismatch")
         config = json.load(tar.extractfile("blobs/sha256/" + image["config"]["digest"][7:]))
         expected_user = "70:70" if args.kind == "postgres" else "10001:10001"
-        if config["architecture"] != "arm64" or config["os"] != "linux" or config["config"]["User"] != expected_user:
-            raise ValueError("The image is not the non-root native Linux canary")
+        if (config["os"], config["architecture"], config["config"]["User"]) != (operating_system, architecture, expected_user):
+            raise ValueError("The image config does not match the requested platform and non-root user")
     with archive.open("rb") as file:
         archive_digest = hashlib.file_digest(file, "sha256").hexdigest()
     report = {"kind": args.kind, "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
         "sources_sha256": measured, "manifest_digest": manifest,
-        "config_digest": image["config"]["digest"], "architecture": "arm64", "os": "linux",
+        "config_digest": image["config"]["digest"], "architecture": architecture, "os": operating_system,
         "archive_sha256": archive_digest,
         "layers_verified": len(image["layers"]), "user": expected_user, "deployed": False}
     (out / "image.json").write_text(json.dumps(report, indent=2) + "\n")

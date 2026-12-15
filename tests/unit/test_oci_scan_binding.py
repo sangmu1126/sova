@@ -19,13 +19,15 @@ _SPEC.loader.exec_module(_MODULE)
 bind_config = _MODULE.bind_config
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, architecture="arm64"):
     diffs = ["sha256:" + "c" * 64]
     raw = json.dumps(
-        {"architecture": "arm64", "rootfs": {"type": "layers", "diff_ids": diffs}}
+        {"os": "linux", "architecture": architecture, "config": {"User": "10001:10001"},
+         "rootfs": {"type": "layers", "diff_ids": diffs}}
     ).encode()
     config = "sha256:" + hashlib.sha256(raw).hexdigest()
-    image = {"manifest_digest": "sha256:" + "a" * 64, "config_digest": config}
+    image = {"kind": "app", "os": "linux", "architecture": architecture, "user": "10001:10001",
+             "manifest_digest": "sha256:" + "a" * 64, "config_digest": config}
     archive = tmp_path / "image.tar"
     with tarfile.open(archive, "w") as t:
         entry = tarfile.TarInfo("blobs/sha256/" + config[7:])
@@ -35,10 +37,11 @@ def fixture(tmp_path):
 
 
 @pytest.mark.parametrize("identity", ("manifest_digest", "config_digest"))
+@pytest.mark.parametrize("architecture", ("arm64", "amd64"))
 def test_manifest_and_config_runtime_ids_still_require_exact_content_layers(
-    tmp_path, identity
+    tmp_path, identity, architecture,
 ):
-    image, archive, diffs = fixture(tmp_path)
+    image, archive, diffs = fixture(tmp_path, architecture)
     result = bind_config(
         image, {"Metadata": {"ImageID": image[identity], "DiffIDs": diffs}}, archive
     )
@@ -47,6 +50,15 @@ def test_manifest_and_config_runtime_ids_still_require_exact_content_layers(
         result["scanner_image_id"] == image[identity]
         and result["diff_ids_verified"] == 1
     )
+
+
+def test_declared_platform_must_match_the_actual_oci_config(tmp_path):
+    image, archive, diffs = fixture(tmp_path)
+    scan = {"Metadata": {"ImageID": image["manifest_digest"], "DiffIDs": diffs}}
+    with pytest.raises(ValueError, match="architecture"):
+        bind_config(image | {"architecture": "amd64"}, scan, archive)
+    with pytest.raises(ValueError, match="non-root image user"):
+        bind_config(image | {"user": "0:0"}, scan, archive)
 
 
 @pytest.mark.parametrize("mutation", ("image_id", "diff_ids", "missing_layers"))

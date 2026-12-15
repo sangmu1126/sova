@@ -19,7 +19,7 @@
 
 ## 산출물
 
-`infra/personal-journey/build_canary.py --output <새 비공개 폴더>`가 허용한 소스 파일과 해시 고정 dependency lock만 임시 context로 복사해 Docker Buildx OCI 산출물을 만든다. 저장소 전체나 `.env`, AWS 설정, Git 정보는 context에 넣지 않는다. Linux ARM64, UID/GID 10001, image manifest·config·모든 layer·archive 해시를 검증해 `image.json`에 기록한다.
+`infra/personal-journey/build_canary.py --output <새 비공개 폴더>`가 허용한 소스 파일과 해시 고정 dependency lock만 임시 context로 복사해 Docker Buildx OCI 산출물을 만든다. 저장소 전체나 `.env`, AWS 설정, Git 정보는 context에 넣지 않는다. 기본 대상은 Linux ARM64이며 `--platform linux/amd64`로 Linux AMD64 산출물을 만들 수 있다. OCI manifest와 config의 OS·아키텍처, 이미지의 비루트 실행 사용자, 모든 layer와 archive 해시를 대조해 `image.json`에 기록한다. 실제 배포는 각 환경에서 선택한 manifest만 고정해 별도로 검증한다. [Docker Buildx의 대상 플랫폼](https://docs.docker.com/reference/cli/docker/buildx/build/#platform)
 
 OCI manifest digest와 런타임이 보고하는 image/config ID를 혼동하지 않는다. 실제 반입 뒤 같은 manifest와 config를 읽어 확인해야 같은 산출물 배포라고 판정한다. 빌드 성공은 취약점 정책·실제 배포·이전 성공이 아니다.
 
