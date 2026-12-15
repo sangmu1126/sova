@@ -240,3 +240,7 @@ TLS PostgreSQL 세 대, 발행 프로세스 두 개, 125ms 고정 입력 간격,
 각 실행에서 첫 시도에 720건이 접수되고 확정됐으며, 목적지의 거래 금액과 영수증이 일치했다. 기본 A에서 시간 기준을 넘은 유일한 주문에는 새 TCP 연결이 관측됐다. 새 연결은 실행별로 4건, 1건, 2건이었다. 같은 코드의 연결 준비 A와 기본 B는 모두 입력 시간, 쓰기 정지 5초, 완료 15초 기준을 충족했다. 같은 Mac에서 직렬로 수행한 세 실행의 차이만으로는 연결 준비의 효과를 확정할 수 없다. 기본값을 유지했으며 고객 운영 자격을 발급하지 않았다.
 
 세 실행은 고정한 소스, DB 시계와 정리를 검증했다. 원문은 `local-dev-records/sova-intake-resume-dec12-Qd6EWD/{transport-a,warm-a,cold-b}`이며 업무 보고서 SHA-256은 각각 `6d3cf0f437019f0b1bb58cb9036c3f0988c9c9a7bb8bed4a2d651b32d1ec13d2`, `59d7f32408ce6e3a404c0de96829fa6d0b3480adb326caadaa4ed91ef3ee56d9`, `f4b3aa751c42df57c87880b037746955a2f0d0b26ccc9fb69c275d4acd714eb1`이다. 처음 실행은 시험 중 테스트 파일이 변경돼 판정에서 제외했다.
+
+### 재시도 불가 상태의 기록
+
+`d2c82bd`에서 일시 오류 뒤 다음 재시도까지 기다리면 주문 유효기간이 끝나는 경우, 실행기는 제어 DB에 확정한 `review`를 그대로 기록한다. 자동 처리가 가능한 경우에는 `deferred`이며 조회에서는 접수 상태를 유지한다. 실제 TLS PostgreSQL과 HTTPS 503 응답에서 기존 실행기는 두 경우를 모두 `deferred`로 보고했다. 수정한 뒤에는 검토 필요와 접수 대기를 구별했다. 전용 DB를 회수했고 집중 회귀 다섯 건이 통과했다. `local-dev-records/sova-dec15-next.dGIJIc/current-native-regression`의 기준·수정 보고서 SHA-256은 `8c8dc59cfb1d51ad95a2ccecf730791310b5984534421cac8c6ab5c61c5ad9ba`, `a4aeeefb7e7fdcfbc55ea9fd614bcf5b37605c298abe8cdab48186b0c7f4a02b`다.
