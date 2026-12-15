@@ -307,7 +307,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert measurement["counts"]["not_committed_requests"] == 1
                 assert measurement["counts"]["confirmed_requests"] == expected_requests
                 assert measurement["counts"]["http_error_attempts"] == expected_errors
-                stdout, stderr = browser.communicate(timeout=45)
+                stdout, stderr = browser.communicate(timeout=170 if outcome == "failback" else 45)
                 browser_collected = True
                 browser_result = {"exit_code": browser.returncode}
                 if browser.returncode:
@@ -331,6 +331,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         )
                 assert report["browser"]["independent_subjects"] is True
                 assert report["browser"]["forward_plan_id"] == plan.plan_id
+                if outcome == "failback":
+                    assert report["browser"]["resumed_expired_plan"] is True
                 for name in ("independent-approval", "execution-status", "mobile"):
                     report[name + "_sha256"] = hashlib.sha256((visible / (name + ".png")).read_bytes()).hexdigest()
     finally:

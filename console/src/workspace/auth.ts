@@ -4,6 +4,7 @@ import {
   WebStorageStateStore,
 } from "oidc-client-ts";
 import type { User } from "oidc-client-ts";
+import type { ResumePlan } from "./resume";
 
 export type Config = {
   version: number;
@@ -79,10 +80,13 @@ export async function initialize() {
   return initialized;
 }
 
-export async function login() {
+export async function login(resume?: ResumePlan | null) {
   await initialize();
   if (!manager) throw new Error("인증 서버를 확인하세요.");
-  await manager.signinRedirect({ prompt: "login" });
+  await manager.signinRedirect({
+    prompt: "login",
+    state: resume ? { ...resume, beganAt: Date.now() } : undefined,
+  });
 }
 export async function logout() {
   if (!manager) return;

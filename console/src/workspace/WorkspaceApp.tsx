@@ -29,6 +29,8 @@ import {
 } from "../features/native/status";
 import type { NativeResponse } from "../features/native/status";
 import { programReference } from "./programReference";
+import { matchingResume } from "./resume";
+import type { ResumePlan } from "./resume";
 
 type Item = { subject_id: string; revision: number; digest: string };
 type Page<T> = { items: T[]; next_after: string | null };
@@ -87,6 +89,15 @@ const kindNames: Record<string, string> = {
 };
 const segment = encodeURIComponent;
 
+async function readPlan(application: string, planId: string) {
+  const detail = await api<Detail>(
+    `/applications/${segment(application)}/plans/${segment(planId)}`,
+  );
+  if (detail.authorizes_execution !== false || detail.plan_id !== planId)
+    throw new Error("계획 결속을 확인하지 못했습니다.");
+  return detail;
+}
+
 export function WorkspaceApp() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [loading, setLoading] = useState(true);
@@ -138,6 +149,8 @@ export function WorkspaceApp() {
     run: () => Promise<unknown>;
   } | null>(null);
   const context = useRef({ application, planId });
+  const signedIn = useRef<Identity | null>(null);
+  const resumePlan = useRef<ResumePlan | null>(null);
   context.current = { application, planId };
   const base = "/applications/" + segment(application);
   const has = (role: string) => identity?.roles.includes(role) || false;
@@ -166,11 +179,7 @@ export function WorkspaceApp() {
       setObservation(null);
       return;
     }
-    const next = await api<Detail>(
-      `/applications/${segment(application)}/plans/${segment(planId)}`,
-    );
-    if (next.authorizes_execution !== false || next.plan_id !== planId)
-      throw new Error("계획 결속을 확인하지 못했습니다.");
+    const next = await readPlan(application, planId);
     if (
       context.current.application !== application ||
       context.current.planId !== planId
@@ -215,8 +224,36 @@ export function WorkspaceApp() {
           if (person.tenant_id !== currentConfig()?.tenant_id)
             throw new Error("테넌트가 일치하지 않습니다.");
           if (mounted) {
+            signedIn.current = person;
             setIdentity(person);
             await refreshCatalog();
+            const saved = matchingResume(user.state, person, Date.now());
+            if (!saved || !mounted || signedIn.current !== person) return;
+            try {
+              const restored = await readPlan(saved.application, saved.planId);
+              if (
+                !mounted ||
+                signedIn.current !== person ||
+                context.current.application
+              )
+                return;
+              context.current = {
+                application: saved.application,
+                planId: saved.planId,
+              };
+              setApplication(saved.application);
+              setPlanId(saved.planId);
+              setDetail(restored);
+              setTab("observe");
+              setNotice(
+                "다시 로그인했습니다. 이전 계획의 현재 상태를 조회합니다.",
+              );
+            } catch {
+              if (mounted && signedIn.current === person)
+                setError(
+                  "이전 계획을 열 수 없습니다. 앱과 계획을 다시 선택하세요.",
+                );
+            }
           }
         }
       })
@@ -226,10 +263,28 @@ export function WorkspaceApp() {
       )
       .finally(() => mounted && setLoading(false));
     const expired = () => {
+      const previous = signedIn.current;
+      if (!previous) return;
+      signedIn.current = null;
+      const current = context.current;
+      resumePlan.current =
+        current.application && current.planId
+          ? {
+              ...current,
+              subject: previous.subject,
+              tenantId: previous.tenant_id,
+            }
+          : null;
+      context.current = { application: "", planId: "" };
       setIdentity(null);
+      setApplication("");
+      setPlanId("");
+      setPlans({ items: [], next_after: null });
+      setCatalog({});
       setDetail(null);
       setObservation(null);
       setConfirmation(null);
+      setNotice("");
       setError("로그인이 만료되었습니다. 다시 로그인하세요.");
     };
     window.addEventListener("sova-auth-expired", expired);
@@ -239,12 +294,9 @@ export function WorkspaceApp() {
     };
   }, [refreshCatalog]);
   useEffect(() => {
-    setPlanId("");
-    setDetail(null);
-    setObservation(null);
-    setApprovalId("");
-    setConfirmation(null);
-    void refreshPlans().catch(() => setError("계획 목록을 읽지 못했습니다."));
+    void refreshPlans().catch(() => {
+      if (signedIn.current) setError("계획 목록을 읽지 못했습니다.");
+    });
   }, [application, refreshPlans]);
   useEffect(() => {
     if (!identity || !planId) return;
@@ -256,7 +308,7 @@ export function WorkspaceApp() {
       try {
         await refreshDetail();
       } catch {
-        if (!stopped) {
+        if (!stopped && signedIn.current) {
           setDetail(null);
           setObservation(null);
           setConfirmation(null);
@@ -290,7 +342,10 @@ export function WorkspaceApp() {
       await refreshPlans();
       if (planId) await refreshDetail();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "결과를 확인하지 못했습니다.");
+      if (signedIn.current)
+        setError(
+          e instanceof Error ? e.message : "결과를 확인하지 못했습니다.",
+        );
     } finally {
       setBusy(false);
       setConfirmation(null);
@@ -324,9 +379,11 @@ export function WorkspaceApp() {
   function chooseApplication(id: string) {
     context.current = { application: id, planId: "" };
     setApplication(id);
+    setPlans({ items: [], next_after: null });
     setPlanId("");
     setDetail(null);
     setObservation(null);
+    setApprovalId("");
     setConfirmation(null);
     setPlanKind("forward");
     setForwardPlan("");
@@ -500,7 +557,7 @@ export function WorkspaceApp() {
                 className="button primary"
                 disabled={loading}
                 onClick={() =>
-                  void login().catch(() =>
+                  void login(resumePlan.current).catch(() =>
                     setError("로그인을 시작하지 못했습니다."),
                   )
                 }
@@ -521,6 +578,11 @@ export function WorkspaceApp() {
                     onChange={(e) => chooseApplication(e.target.value)}
                   >
                     <option value="">등록된 앱 선택</option>
+                    {detail &&
+                      application &&
+                      !catalog.service_contract?.items.some(
+                        (item) => item.subject_id === application,
+                      ) && <option>{application}</option>}
                     {(catalog.service_contract?.items || []).map((item) => (
                       <option key={item.subject_id}>{item.subject_id}</option>
                     ))}
@@ -535,6 +597,11 @@ export function WorkspaceApp() {
                     onChange={(e) => selectPlan(e.target.value)}
                   >
                     <option value="">계획 선택</option>
+                    {detail &&
+                      detail.plan_id === planId &&
+                      !plans.items.some((plan) => plan.plan_id === planId) && (
+                        <option>{planId}</option>
+                      )}
                     {plans.items.map((plan) => (
                       <option key={plan.plan_id}>{plan.plan_id}</option>
                     ))}

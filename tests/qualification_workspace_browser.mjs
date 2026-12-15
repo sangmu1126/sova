@@ -58,9 +58,9 @@ async function context() {
   });
   return context;
 }
-async function login(context, user) {
-  const page = await context.newPage();
-  await page.goto(c.origin + "/workspace/");
+async function login(context, user, activePage) {
+  const page = activePage || await context.newPage();
+  if (!activePage) await page.goto(c.origin + "/workspace/");
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await page.locator("#username").fill(user.username);
   await page.locator("#password").fill(user.password);
@@ -69,7 +69,8 @@ async function login(context, user) {
   if (new URL(page.url()).search || new URL(page.url()).pathname !== "/workspace/")
     throw new Error("Login callback parameters were retained");
   const storage = await page.evaluate(() => ({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) }));
-  if ([...storage.local, ...storage.session].some(([k, v]) => /access_token|refresh_token|id_token/.test(v) || k.startsWith("oidc.user:")))
+  if ([...storage.local, ...storage.session].some(([k, v]) => /access_token|refresh_token|id_token/.test(v) ||
+      k.startsWith("oidc.user:") || k.startsWith("sova.oidc.state.")))
     throw new Error("Persistent token storage detected");
   return page;
 }
@@ -199,7 +200,7 @@ try {
   await a.getByTestId("workload-map").locator(".react-flow__node").first().waitFor();
   await publishCheckpoint("admitted.json", admitted);
   await gate("execution.ready");
-  let finalPlan = compiled, finalAdmission = admitted, expiredOriginalSession = false;
+  let finalPlan = compiled, finalAdmission = admitted, resumedExpiredPlan = false;
   if (c.outcome === "failback") {
     await a.getByText("ROUTE_CONFIRMED", { exact: false }).first().waitFor({ timeout: 15000 });
     await a.getByRole("button", { name: "복귀 검토 요청", exact: true }).click();
@@ -231,14 +232,14 @@ try {
     await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
     await publishCheckpoint("reverse-admitted.json", finalAdmission);
     await gate("execution-final.ready");
-    // The worker owns the running operation. Simulate the same authorized
-    // people returning through normal login without extending either session.
-    expiredOriginalSession = await a.getByText("로그인이 만료되었습니다. 다시 로그인하세요.", { exact: true }).isVisible();
-    await phase("read-return-after-new-login");
-    a = await login(await context(), c.users.planner);
-    await a.getByLabel("앱", { exact: true }).selectOption(c.application);
-    await a.getByLabel("계획", { exact: true }).selectOption(finalPlan.plan_id);
-    await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
+    // Observe real expiry with the worker's result still on the server.
+    await phase("read-return-after-session-expiry");
+    await a.getByText("로그인이 만료되었습니다. 다시 로그인하세요.", { exact: true }).waitFor({ timeout: 125_000 });
+    if (await a.getByTestId("workload-map").count()) throw new Error("Expired operator can still see the map");
+    a = await login(a.context(), c.users.planner, a);
+    await a.waitForFunction(id => document.querySelector('select[aria-label="계획"]')?.value === id,
+      finalPlan.plan_id, { timeout: 15_000 });
+    resumedExpiredPlan = true;
     b = await login(await context(), c.users.approver);
     await b.getByRole("button", { name: "승인·실행", exact: true }).click();
     await b.getByLabel("앱", { exact: true }).selectOption(c.application);
@@ -329,7 +330,7 @@ try {
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
     linux_map_observed: linuxMapObserved, browser_clock_skew_verified: browserClockSkewVerified,
-    failback_read_after_new_login: c.outcome === "failback", expired_original_session_seen: expiredOriginalSession,
+    failback_read_after_new_login: c.outcome === "failback", resumed_expired_plan: resumedExpiredPlan,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,
