@@ -263,13 +263,14 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])  # done: nothing to take
 
 
-def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles):
+def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles, capsys):
     from contextlib import ExitStack
     from qualification_orders import application as order_app, observe as read_orders, serve
     from qualification_postgres import certificates
     from qualification_runtime import private_file
     from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
     from sova.domain.migration_program import write_admission_pause_bound_ms
+    from sova.qualification.__main__ import main as qualification_cli
     from sova.qualification.client_completion import build_completion_report, read_fenced_intake_witness
     from sova.qualification.http_orders import OrderHttpClient
     from sova.qualification.order_gateway import order_gateway
@@ -456,6 +457,21 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     after_slo, after_raw = measure("target", program.target_scope)
     qualified_slo = service_level_observation(policy, before_slo, after_slo)
     assert post_change_slo.brackets_cutover(qualified_slo, admission_window[1], pause_at=admission_window[0])
+    cli_files = {"program": json.dumps(program.document), "contract": h["world"]["contract"].canonical,
+                 "run-binding": json.dumps(reference.document), "source-report": before_raw.decode(), "target-report": after_raw.decode()}
+    cli_args = ["post-change-slo"]
+    for field, contents in cli_files.items():
+        path = private_file(tmp_path / f"slo-{field}.json", contents)
+        cli_args.extend(("--" + field, str(path)))
+    cli_args.extend(("--source-report-sha256", before_slo["report_sha256"], "--target-report-sha256"))
+    assert qualification_cli(cli_args + ["0" * 64]) == 2
+    denied = capsys.readouterr()
+    assert not denied.out and "invalid or unavailable" in denied.err
+    assert qualification_cli(cli_args + [after_slo["report_sha256"]]) == 0
+    generated = json.loads(capsys.readouterr().out)
+    assert generated["signed"] is generated["authorizes_execution"] is False
+    assert generated["artifact"] == bind_program_observation(program, program.service_contract_digest,
+        post_change_slo.OBLIGATION, qualified_slo, run=reference.run)
     too_early = early_postflight
     premature_target = after_slo | {"started_at": too_early.isoformat(),
                                     "ended_at": (too_early + timedelta(seconds=policy["window_seconds"])).isoformat()}

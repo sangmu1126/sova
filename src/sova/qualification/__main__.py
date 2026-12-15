@@ -1,6 +1,7 @@
 """Offline measurement report; exit zero never means operational qualification."""
 
 import argparse
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -18,15 +19,54 @@ def _unique(pairs):
     return result
 
 
+def service_level_artifact(args, *, now):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.adapters.migration_codec import decode_migration_program
+    from sova.domain import post_change_slo
+    from sova.domain.contracts import ContractError
+    from sova.domain.json_documents import json_document
+    from sova.domain.migration_program import MigrationProgramReference, bind_program_observation, program_run_digest
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification.service_level import REPORT_MAX_BYTES, service_level_observation, summarize_request_window
+
+    reference = MigrationProgramReference.from_document(json_document(private_text(args.run_binding, limit=8192), 8192))
+    contract = ServiceContract(private_text(args.contract))
+    program = decode_migration_program(json_document(private_text(args.program, limit=131072), 131072))
+    policy = contract.document["spec"]["availability"].get("post_change_slo")
+    if (policy is None or program.fingerprint != reference.program_sha256 or program_run_digest(reference.run) != program.run_digest
+            or program.service_contract_digest != contract.fingerprint
+            or (program.source_scope.tenant_id, program.source_scope.application_id) != (contract.tenant_id, contract.service_id)
+            or not program.issued_at <= now < program.valid_until):
+        raise ContractError("Current enrolled migration policy, contract and run required")
+    before = summarize_request_window(private_text(args.source_report, limit=REPORT_MAX_BYTES).encode(), args.source_report_sha256,
+                                      reference, program.source_scope, policy)
+    after = summarize_request_window(private_text(args.target_report, limit=REPORT_MAX_BYTES).encode(), args.target_report_sha256,
+                                     reference, program.target_scope, policy)
+    observed = service_level_observation(policy, before, after)
+    post_change_slo.check_observation(observed, policy, source_environment=program.source_scope.environment_id,
+        target_environment=program.target_scope.environment_id, program_issued_at=program.issued_at, observed_at=now)
+    artifact = bind_program_observation(program, contract.fingerprint, post_change_slo.OBLIGATION, observed, run=reference.run)
+    return {"artifact": artifact, "signed": False, "authorizes_execution": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Order-result measurement, not a production qualification")
     sub = parser.add_subparsers(dest="command", required=True)
     report = sub.add_parser("reconcile")
     report.add_argument("--journal", type=Path, required=True)
     report.add_argument("--observation", type=Path, required=True)
+    slo = sub.add_parser("post-change-slo", help="Prepare an unsigned observation from two pinned private request reports")
+    for field in ("program", "contract", "run-binding", "source-report", "target-report"):
+        slo.add_argument("--" + field, type=Path, required=True)
+    for phase in ("source", "target"):
+        slo.add_argument("--" + phase + "-report-sha256", required=True)
     args = parser.parse_args(argv)
     journal = None
     try:
+        if args.command == "post-change-slo":
+            artifact = service_level_artifact(args, now=datetime.now(UTC))
+            print(json.dumps(artifact, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
         with args.observation.open("rb") as f:
             raw = f.read(1_048_577)
         if len(raw) > 1_048_576:
