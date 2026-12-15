@@ -82,13 +82,15 @@ def reconcile(program, policy, first, last, *, clock):
                 for scope in scopes}
     start, end, expiry = current_frame_window(program, policy, first, last, clock=clock)
     initial, latest = _counts(first, bindings), _counts(last, bindings)
+    if len({route for _, route in (*initial.values(), *latest.values())}) != 1:
+        raise ContractError("A telemetry window must use the same registered query route")
     rows = []
     for environment, resource, revision in sorted(bindings):
         key = environment, resource, revision
-        before, before_route = initial[key]
-        after, after_route = latest[key]
-        if before_route != after_route or not before.keys() <= after.keys():
-            raise ContractError("Telemetry route or sampled counter series changed during the window")
+        before, _ = initial[key]
+        after, _ = latest[key]
+        if not before.keys() <= after.keys():
+            raise ContractError("The sampled counter series changed during the telemetry window")
         changes = {status: count - before.get(status, 0) for status, count in after.items()}
         if any(change < 0 for change in changes.values()):
             raise ContractError("A reset sampled counter cannot qualify the telemetry window")
