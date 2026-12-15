@@ -51,6 +51,54 @@ def scoped_billing_projections(directory, scope, collected_at, valid_until):
     return registrations
 
 
+def register_harbor_browser_fixture(h, registrar, scope, issued_at, valid_until):
+    from dataclasses import replace
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from contract_world import profiles
+    from security_patch_support import patch_bundle
+    from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+    from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
+    from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
+    from sova.adapters.registration.registry_codec import encode
+    from sova.domain.evidence import EvidenceRecord, RevisionSet, VerificationResult
+    from sova.domain.sandbox import SandboxRequest
+    from sova.domain.sandbox_artifacts import HarborPatchRegistration, SandboxArtifact, artifact_obligations
+    from sova.domain.signed_evidence import VerifierTrust
+    from sova.domain.verifier_registry import VerifierTrustChange
+    from sova_security.adapters.postgres_modernization import PostgresSecurityArtifacts
+
+    inputs, assessment, request, receipt = patch_bundle(scope, issued_at)
+    store = PostgresSecurityArtifacts(h.connect, tenant_id=h.tenant)
+    for value in (*inputs, assessment, request, receipt):
+        store.register(scope, value, actor_id=registrar.subject)
+    profile = request.profile
+    sandbox = SandboxRequest(scope, "browser-harbor-readback", request.proposal.base_source_digest,
+        profile.test_bundle_digest, "sandbox/agent@sha256:" + profile.runner_image_digest,
+        "sandbox/verifier@sha256:" + profile.verifier_image_digest, profile.max_seconds, valid_until)
+    artifact = SandboxArtifact(sandbox.request_id, sandbox.fingerprint, sandbox.source_digest,
+        request.proposal.patch_artifact_digest, receipt.artifacts[0].image_digest, sandbox.tests_digest, issued_at, valid_until)
+    environment = replace(profiles()[1], profile_id=scope.environment_id)
+    h.plane.register(registrar, "environment_profile", environment.profile_id, encode(environment), expected_revision=0)
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="browser-harbor-verifier", key_id="browser-harbor-key")
+    obligations = artifact_obligations(sandbox)
+    issuers = tuple((row.verifier_version, signer.issuer_id) for row in obligations)
+    registration = HarborPatchRegistration(request.fingerprint, sandbox, artifact, environment.fingerprint, issuers,
+                                           proposal_scope=request.proposal.scope)
+    h.plane.register(registrar, "harbor_patch", registration.subject_id, registration.document, expected_revision=0)
+    trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (scope,),
+                          tuple(row.verifier_version for row in obligations), issued_at, valid_until)
+    PostgresVerifierRegistry(h.connect, tenant_id=h.tenant, application_id=h.app).publish(
+        VerifierTrustChange(h.tenant, h.app, 1, trust, "test-requester", "test-approver",
+                            "Browser Harbor readback", issued_at, valid_until))
+    revisions = RevisionSet(artifact.source_digest, artifact.fingerprint, request.proposal.policy_digest, environment.fingerprint)
+    proofs = PostgresSignedEvidence(h.connect, tenant_id=h.tenant)
+    for index, row in enumerate(obligations):
+        record = EvidenceRecord(f"browser-harbor-proof-{index}", row.obligation_id, scope, revisions, row.verifier_version,
+            issued_at, valid_until, VerificationResult.PASS, "synthetic-browser-proof", "c" * 64)
+        proofs.save_envelope(signer.sign(record, issued_at=issued_at))
+    return {"candidate": registration.subject_id, "digest": artifact.image_digest}
+
+
 def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, http_business, tmp_path):
     from dataclasses import replace
     import hashlib
@@ -172,6 +220,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         "migration_program": {"program_sha256": program.fingerprint, "contract_sha256": contract.digest, "run": run,
                               "issuers": {method: signer.issuer_id for method in trust.allowed_verifiers}},
     }]}))
+    harbor = register_harbor_browser_fixture(h, registrar, program.target_scope, at, until)
     h.environment["SOVA_OPERATIONAL_READ_MODELS_FILE"] = str(registration)
     event_id = "synthetic-browser-schema-change"
     feed = PostgresChangeFeed(h.connect, tenant_id=h.tenant)
@@ -188,6 +237,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             config = {"origin": h.origin, "idpOrigin": idp["origin"], "user": idp["users"]["planner"],
                       "application": h.app, "tenant": h.tenant, "event": event_id, "program": program.fingerprint,
                       "artifactDigest": artifact_digest,
+                      "harbor": harbor,
                       "run": run["run_id"],
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
@@ -211,10 +261,11 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["provider_rate_capture_visible"] is True
             assert report["onprem_metered_estimate_visible"] is True
             assert report["onprem_meter_window_visible"] is True
+            assert report["harbor_scoped_readback_visible"] is True
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
-                          fixture_onprem_meter=True,
+                          fixture_onprem_meter=True, fixture_harbor_proofs=True,
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())
             (visible / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     finally:

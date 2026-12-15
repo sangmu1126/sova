@@ -1,4 +1,4 @@
-// Actual PKCE browser -> native API -> isolated PostgreSQL; fixture events and cost exports.
+// Actual PKCE browser, native API and isolated PostgreSQL with fixture observations.
 import { pathToFileURL } from "node:url";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -132,6 +132,22 @@ try {
   if (storage.some(([k, v]) => /access_token|refresh_token|id_token/.test(v) || k.startsWith("oidc.user:"))) throw new Error("Persistent token");
   if (errors) throw new Error("Browser error");
   await page.screenshot({ path: join(c.directory, "history.png"), fullPage: true });
+  await mark("harbor-candidate");
+  await page.getByRole("button", { name: "환경·앱 등록", exact: true }).click();
+  await page.getByLabel("등록 종류", { exact: true }).selectOption("harbor_patch");
+  const candidateRead = page.waitForResponse(r => new URL(r.url()).pathname.endsWith(`/harbor-evidence/${c.harbor.candidate}`));
+  await page.getByLabel("등록 ID", { exact: true }).fill(c.harbor.candidate);
+  const candidate = await candidateRead;
+  const evidence = await candidate.json();
+  if (candidate.status() !== 200 || evidence.image_digest !== c.harbor.digest || evidence.execution_authorized !== false)
+    throw new Error("Unexpected Harbor candidate evidence");
+  const harbor = page.getByRole("region", { name: "Harbor 후보 검증", exact: true });
+  await harbor.getByText("독립 검증 근거 충족", { exact: true }).waitFor();
+  await harbor.getByText(`sha256:${c.harbor.digest}`, { exact: true }).waitFor();
+  if (await harbor.getByRole("listitem").count() !== 3 || await harbor.getByRole("button").count() !== 1)
+    throw new Error("Unexpected Harbor review controls");
+  if (errors) throw new Error("Browser error");
+  await page.screenshot({ path: join(c.directory, "harbor.png"), fullPage: true });
   await mark("logout");
   await page.getByRole("button", { name: "로그아웃", exact: true }).click();
   await page.getByRole("button", { name: "로그인", exact: true }).waitFor();
@@ -141,7 +157,8 @@ try {
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true,
-    private_app_absent: true, persistent_tokens_absent: true, logout_cleared: true, page_errors: errors }));
+    harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
+    logout_cleared: true, page_errors: errors }));
 } catch {
   await writeFile(join(c.directory, "failure.json"), JSON.stringify({ phase, errors }), { mode: 0o600 });
   process.exitCode = 1;
