@@ -391,7 +391,12 @@ def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
             if baseline is not None and times:
                 gap = _maximum_gap_ms(baseline[0], times, last)
         else:
-            active |= "1" in latest
+            # The history read independently rechecks the opening boundary.
+            # A recent alert that was still active at the baseline cannot be
+            # treated as a clear window just because later scrapes omit it.
+            active_at_start = (baseline is not None and baseline[0] > first - _ALERT_WINDOW_SECONDS
+                               and baseline[1] == "1")
+            active |= active_at_start or "1" in latest
     return evaluated and clear and not active, gap
 
 

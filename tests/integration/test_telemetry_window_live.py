@@ -347,6 +347,28 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             assert final_target["alerts"] == {"evaluation": "observed", "active": []}
             assert final_target["alerts_clear_during_window"] is False
 
+            def clear_after_baseline(seconds):
+                target_alert.clear()
+                sleep(seconds)
+
+            opening_alert_report = tmp_path / "private-alert-at-opening.json"
+            target_alert.set()
+            sleep(1.6)
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(telemetry_capture, "sleep", clear_after_baseline)
+                    assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                          "--output", str(opening_alert_report)]) == 3
+            finally:
+                target_alert.clear()
+            assert json.loads(capsys.readouterr().out)["window"] is None
+            opening = json.loads(opening_alert_report.read_text())
+            first_target = next(row for row in opening["first_frame"]["workloads"] if row["environment_id"] == "target")
+            final_target = next(row for row in opening["last_frame"]["workloads"] if row["environment_id"] == "target")
+            assert first_target["alerts"]["active"]
+            assert final_target["alerts"] == {"evaluation": "observed", "active": []}
+            assert final_target["alerts_clear_during_window"] is False
+
             def omit_target_samples(seconds):
                 began = monotonic()
                 target_scrape_gap.set()
