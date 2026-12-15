@@ -31,12 +31,23 @@ describe("plan independence observations", () => {
     expect(checkIndependence(observation, "plan", digest)).toEqual(observation);
   });
 
+  it("accepts a request for new evidence after a security hold was released", () => {
+    const released = {
+      ...observation,
+      levels: { ...observation.levels, PROVIDER_EXIT_VERIFIED: "UNKNOWN" },
+      source_retirement_reviewable: false,
+      evidence_refresh_required: true,
+    };
+    expect(checkIndependence(released, "plan", digest)).toEqual(released);
+  });
+
   it.each([
     { plan_digest: "b".repeat(64) },
     { authorizes_execution: true },
     { valid_until: "2026-12-12T01:01:00Z" },
     { levels: { COMPUTE_INDEPENDENT: "PASS" } },
     { state: "held" },
+    { evidence_refresh_required: "true" },
     {
       identity: {
         ...observation.identity,

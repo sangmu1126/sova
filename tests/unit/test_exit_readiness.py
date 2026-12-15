@@ -12,6 +12,7 @@ from sova.application.exit_readiness import ExitReadiness
 from sova.application.handoff_coordinator import HandoffCoordinator
 from sova.application.service_contracts import example_service_contract
 from sova.domain.change_impact import ChangeEvent, ChangeKind
+from sova.domain.contracts import ContractError
 from sova.domain.evidence import EvidenceRecord, VerificationResult
 from sova.domain.exit_readiness import exit_drills
 from sova.domain.handoff_authority import EffectOutcome, HandoffState
@@ -254,6 +255,23 @@ def test_pre_handoff_signature_cannot_prove_post_handoff_independence(now):
     assert proof["source_retirement"]["reviewable"] is False
     h["drills"][drill] = (VerificationResult.PASS, -39)
     assert assess(h)["levels"]["COMPUTE_INDEPENDENT"]["status"] == "PASS"
+
+
+def test_changed_handoff_authority_never_returns_the_prior_independence_report(now, monkeypatch):
+    h = handoff(now)
+    complete(h)
+    assessor = h["readiness"]
+    current = assessor.store.current
+    checks = 0
+
+    def current_after_failback(app, unit):
+        nonlocal checks
+        checks += 1
+        return current(app, unit) if checks <= 2 else None
+
+    monkeypatch.setattr(assessor.store, "current", current_after_failback)
+    with pytest.raises(ContractError, match="authority changed"):
+        assess(h)
 
 
 def test_waivers_and_feed_gaps_never_prove_independence(now):

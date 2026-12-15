@@ -16,6 +16,7 @@ from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_operations import PostgresOperationRepository
 from sova.application.effects import EffectExecutor, UncertainEffect
+from sova.application.exit_readiness import ExitReadiness
 from sova.domain.change_impact import ChangeEvent, ChangeKind, PlanReevaluationRequired
 from sova.domain.contracts import (
     ContractError,
@@ -26,7 +27,7 @@ from sova.domain.contracts import (
 from sova.domain.evidence import VerificationResult
 from sova.domain.handoff_authority import HandoffState
 from sova.domain.operations import OperationRequest
-from sova.security.domain.governance import SecurityHold
+from sova.security.domain.governance import HoldRelease, SecurityHold
 
 pytestmark = pytest.mark.postgres
 OPERATION = "handoff-operation"
@@ -174,7 +175,7 @@ def test_independence_is_judged_from_signed_drills_after_completion(execution):
     assert after["residual_dependencies"] == ["customer-owned-idp"]
 
 
-def test_independence_api_distinguishes_provider_exit_and_security_holds(execution):
+def test_independence_api_distinguishes_provider_exit_and_security_holds(execution, monkeypatch):
     TestClient = pytest.importorskip("fastapi.testclient").TestClient
     from sova.service.api import create_app
     from sova.service.control_plane import ControlPlane, Principal, Role, Settings
@@ -213,13 +214,37 @@ def test_independence_api_distinguishes_provider_exit_and_security_holds(executi
         assert client.get(path.replace(x["plan"].plan_id, "another-plan"),
                           headers={"Authorization": "auditor"}).status_code == 404
 
-        PostgresSecurityHolds(x["connect"], tenant_id=x["tenant"]).open_hold(
-            SecurityHold("review-hold", drills[0].scope, "security", "Private operator note",
-                         datetime.now(UTC) - timedelta(seconds=1)))
+        holds = PostgresSecurityHolds(x["connect"], tenant_id=x["tenant"])
+        approved_at = datetime.now(UTC) - timedelta(seconds=1)
+        holds.open_hold(SecurityHold("review-hold", drills[0].scope, "security", "Private operator note", approved_at))
         held = client.get(path, headers={"Authorization": "auditor"}).json()
         assert held["state"] == "held" and held["source_retirement_reviewable"] is False
         assert held["levels"] == observed["levels"]
         assert "Private operator note" not in canonical_json(held)
+        holds.release_hold(x["app"], HoldRelease(
+            "review-hold", drills[0].scope, x["plan"].revisions, 1, "security-requester", "security-approver",
+            "Controlled review completed", "release-check", "e" * 64, approved_at, approved_at + timedelta(minutes=5),
+        ))
+        released = client.get(path, headers={"Authorization": "auditor"}).json()
+        assert released["state"] == "observed" and released["source_retirement_reviewable"] is False
+        assert released["evidence_refresh_required"] is True
+        assert released["levels"]["PROVIDER_EXIT_VERIFIED"] == "UNKNOWN"
+        for drill in drills:
+            x["prove"](drill.obligation_id, VerificationResult.PASS, obligation=drill)
+        regenerated = client.get(path, headers={"Authorization": "auditor"}).json()
+        assert regenerated["source_retirement_reviewable"] is True and "evidence_refresh_required" not in regenerated
+
+        assess = ExitReadiness.assess
+
+        def assess_during_hold(assessor, *args, **kwargs):
+            report = assess(assessor, *args, **kwargs)
+            holds.open_hold(SecurityHold("concurrent-hold", drills[0].scope, "security", "Concurrent review",
+                                         datetime.now(UTC) - timedelta(seconds=1)))
+            return report
+
+        monkeypatch.setattr(ExitReadiness, "assess", assess_during_hold)
+        changed = client.get(path, headers={"Authorization": "auditor"}).json()
+        assert changed["state"] == "unavailable" and "source_retirement_reviewable" not in changed
 
 
 def test_execution_continues_after_a_restart_from_the_stored_plan(execution):

@@ -393,8 +393,11 @@ class ControlPlane:
                          "checks": checks}
 
     def plan_independence(self, principal, application_id, plan_id):
+        from sova.service.governance_evidence import security_hold_snapshot
+
         tenant = self._require(principal, Role.AUDITOR)
-        plan = self._lifecycle(tenant).get_plan(application_id, plan_id)
+        lifecycle = self._lifecycle(tenant)
+        plan = lifecycle.get_plan(application_id, plan_id)
         compiled = PostgresCompiledPlans(self.connect, tenant_id=tenant).for_plan(plan)
         result = {"plan_id": plan_id, "plan_digest": plan.fingerprint,
                   "state": "unavailable", "authorizes_execution": False}
@@ -406,10 +409,18 @@ class ControlPlane:
                 store=store, evidence=coordinator.evidence, changes=coordinator.changes,
                 clock=self.clock, verifier_version=self.settings.evidence_verifier,
             )
-            report = assessor.assess(compiled, plan)
-            held = store.active_hold(application_id)
-        except ContractError:
+            with lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                holds = security_hold_snapshot(conn, lifecycle, application_id)
+            active, released_at = holds
+            report = assessor.assess(compiled, plan, hold_released_at=released_at)
+            with lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                if security_hold_snapshot(conn, lifecycle, application_id) != holds:
+                    return result
+        except (ContractError, PostgresError):
             return result
+        held = bool(active)
         if utc(self.clock()) >= datetime.fromisoformat(report["valid_until"]):
             return result
         return result | {
@@ -418,6 +429,7 @@ class ControlPlane:
             "levels": {name: level["status"] for name, level in report["levels"].items()},
             "identity": report["identity"], "residual_dependencies": report["residual_dependencies"],
             "source_retirement_reviewable": report["source_retirement"]["reviewable"] and not held,
+            **({"evidence_refresh_required": True} if report.get("evidence_refresh_required") else {}),
         }
 
     def register(self, principal, kind, subject_id, document, *, expected_revision):

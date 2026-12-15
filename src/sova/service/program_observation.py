@@ -11,7 +11,7 @@ from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
 from sova.adapters.postgres_effects import read_confirmed_handoff_steps, read_handoff_admission_window, read_handoff_source_fence
-from sova.adapters.postgres_governance import PostgresSecurityHolds, lock_security_hold_set
+from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_operations import PostgresOperationRepository
 from sova.adapters.postgres_registrations import lock_service_contract
@@ -27,6 +27,7 @@ from sova.domain.migration_program import (
     six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
+from sova.service.governance_evidence import security_hold_snapshot
 from sova_security.adapters.documents import document_hash
 from sova_security.adapters.signed_evidence_codec import decode_envelope
 
@@ -228,15 +229,6 @@ def _require_handoff_evidence_order(conn, document, plan, program, gate, evidenc
             raise ContractError("Program evidence predates its required handoff step")
 
 
-def _security_hold_snapshot(conn, lifecycle, application):
-    tenant = lifecycle.tenant_id
-    lock_security_hold_set(conn, tenant, application)
-    holds = PostgresSecurityHolds(lifecycle.connect, tenant_id=tenant)._active(conn, application)
-    released_at, = conn.execute("""SELECT max(recorded_at) FROM sova_control.security_hold_events
-        WHERE tenant_id=%s AND application_id=%s AND event_kind='released'""", (tenant, application)).fetchone()
-    return holds, released_at
-
-
 def _current_handoff_profiles(conn, registrations, document, *, lock=False):
     direction, inputs = document["environments"], document["inputs"]
     source_id, target_id = direction["source"], direction["target"]
@@ -258,7 +250,7 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
     try:
         with (lifecycle.transaction() if connection is None else nullcontext(connection)) as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
-            holds, released_at = _security_hold_snapshot(conn, lifecycle, application)
+            holds, released_at = security_hold_snapshot(conn, lifecycle, application)
             if holds:
                 raise ContractError("Active security hold blocks program verification")
             lock_service_contract(conn, tenant, application, shared=True)
@@ -460,7 +452,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             return unavailable()
         with lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
-            hold_snapshot = _security_hold_snapshot(conn, lifecycle, application)
+            hold_snapshot = security_hold_snapshot(conn, lifecycle, application)
         availability = before.document["spec"]["availability"]
         channels = _channels(program, issuers)
         envelopes, completions, envelope_issues = _envelopes(lifecycle, application, channels, spec, availability)
@@ -543,7 +535,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             return unavailable()
         with lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
-            if _security_hold_snapshot(conn, lifecycle, application) != hold_snapshot:
+            if security_hold_snapshot(conn, lifecycle, application) != hold_snapshot:
                 return unavailable()
         if not finish <= utc(clock()) < expiry:
             return unavailable()

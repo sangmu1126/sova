@@ -55,6 +55,7 @@ type Observation = Frame & {
   };
   residual_dependencies: string[];
   source_retirement_reviewable: boolean;
+  evidence_refresh_required?: true;
 };
 type Snapshot = (Frame & { state: "unavailable" }) | Observation;
 type Load =
@@ -108,6 +109,8 @@ export function checkIndependence(raw: unknown, plan: string, digest: string) {
   if (
     retirementChecks.some((value) => !Object.hasOwn(retirementLabels, value)) ||
     typeof data.source_retirement_reviewable !== "boolean" ||
+    (data.evidence_refresh_required !== undefined &&
+      data.evidence_refresh_required !== true) ||
     (data.source_retirement_reviewable &&
       (data.state !== "observed" ||
         data.levels.PROVIDER_EXIT_VERIFIED !== "PASS" ||
@@ -163,9 +166,11 @@ export function PlanIndependence({
   const summary =
     observed?.state === "held"
       ? "보안 보류"
-      : observed
-        ? "등록된 검증 근거 조회 완료"
-        : viewLabels[view.status];
+      : observed?.evidence_refresh_required
+        ? "보안 보류 해제 이후 독립 운영 재검증 필요"
+        : observed
+          ? "등록된 검증 근거 조회 완료"
+          : viewLabels[view.status];
   return (
     <section aria-label="이전 후 독립 운영">
       <h3>이전 후 독립 운영</h3>

@@ -45,7 +45,7 @@ class ExitReadiness:
             for d in exit_drills(revision)
         )
 
-    def assess(self, revision, plan):
+    def assess(self, revision, plan, *, hold_released_at=None):
         obligations = self.obligations(revision, plan)
         doc = json.loads(revision.canonical)
         record = self.store.current(plan.application_id, doc["unit"]["unit_digest"])
@@ -55,6 +55,7 @@ class ExitReadiness:
             raise ContractError("No authority record for this admitted plan")
         completed_at = (utc(self.store.handoff_completed_at(record))
                         if record.state == HandoffState.HANDOFF_COMPLETE else None)
+        released_at = utc(hold_released_at) if hold_released_at is not None else None
         impact = self.changes(
             revision, plan, issued=len(doc["operations"]),
             extra_obligations=tuple((o.obligation_id, EXIT_DRILL_KIND, o.verifier_version)
@@ -62,14 +63,17 @@ class ExitReadiness:
         )
         if impact.plan_digest != plan.fingerprint:
             raise ContractError("Change impact for another plan")
-        evidence, invalidated, too_early = [], set(), set()
+        evidence, invalidated, too_early, before_release = [], set(), set(), set()
         for o in obligations:
             found = tuple(self.evidence(o))
             eligible = tuple(e for e in found if completed_at is None or completed_at < e.observed_at)
-            counted = tuple(e for e in eligible if impact.evidence_counts(o.obligation_id, e.observed_at))
+            after_release = tuple(e for e in eligible if released_at is None or released_at < e.observed_at)
+            counted = tuple(e for e in after_release if impact.evidence_counts(o.obligation_id, e.observed_at))
             if found and not eligible:
                 too_early.add(o.obligation_id)
-            elif eligible and not counted:
+            elif eligible and not after_release:
+                before_release.add(o.obligation_id)
+            elif after_release and not counted:
                 invalidated.add(o.obligation_id)
             evidence.extend(counted)
         by_id = {e.evidence_id: e for e in evidence}
@@ -78,6 +82,8 @@ class ExitReadiness:
         observed_at = utc(self.clock())
         if completed_at is not None and completed_at > observed_at:
             raise ContractError("Handoff completion time exceeds the observation clock")
+        if released_at is not None and released_at > observed_at:
+            raise ContractError("Security hold release time exceeds the observation clock")
         decision = evaluate_gate(Gate.POSTFLIGHT, obligations, tuple(evidence),
                                  plan.revisions, now=observed_at)
         verdicts = {}
@@ -87,6 +93,8 @@ class ExitReadiness:
                 reason = "change_feed_incomplete"
             elif oid in too_early:
                 reason = "predates_handoff_completion"
+            elif oid in before_release:
+                reason = "evidence_predates_hold_release"
             elif oid in invalidated:
                 reason = "invalidated_by_change"
             result = d.result
@@ -95,6 +103,8 @@ class ExitReadiness:
                 result, reason = VerificationResult.UNKNOWN, "waiver_not_accepted"
             verdicts[oid] = DrillVerdict(result, d.evidence_id, reason)
         assessment = assess_exit(revision, record, verdicts)
+        if self.store.current(plan.application_id, doc["unit"]["unit_digest"]) != record:
+            raise ContractError("Handoff authority changed during independence assessment")
         # Limit the lifetime of the read-only display, including a negative
         # conclusion based on a signed failure that could expire soon.
         valid_until = min([observed_at + timedelta(seconds=15), *(
@@ -103,6 +113,8 @@ class ExitReadiness:
         )])
         assessment["observed_at"] = observed_at.isoformat()
         assessment["valid_until"] = valid_until.isoformat()
+        if before_release:
+            assessment["evidence_refresh_required"] = True
         assessment["change_impact"] = {"as_of": impact.as_of.isoformat(),
                                        "reasons": list(impact.reasons)}
         return assessment
