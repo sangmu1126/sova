@@ -202,6 +202,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
             # is ready. Its cold start must not consume their four-minute TTL.
             frozen = h.world
             w = build_world(h.clock() - timedelta(seconds=1), contract=frozen["contract"],
+                            strategy="snapshot-cdc" if cdc else "offline-copy",
                             signing_authority=(frozen["signer"], frozen["trust"]))
             h.bind_database_versions(w)
             h.world = w
@@ -273,7 +274,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 private_file(visible / "bootstrap.ready", "{}")
                 admitted = checkpoint(visible / "admitted.json", browser)
                 revision = PostgresCompiledPlans(h.connect, tenant_id=h.tenant).load(compiled["compiled_digest"])
-                assert admitted["unit_digest"] == json.loads(revision.canonical)["unit"]["unit_digest"]
+                canonical = json.loads(revision.canonical)
+                assert admitted["unit_digest"] == canonical["unit"]["unit_digest"]
+                if cdc:
+                    assert canonical["strategy"]["strategy_id"] == "snapshot-cdc"
+                    assert "start_sync" in {step["kind"] for step in canonical["operations"]}
                 # The browser already enqueued the operation. This independent
                 # process consumes the existing ledger rather than a UI shortcut.
                 worker = WorkerProcess(h, label="workspace-worker", pause_after="apply_final_changes" if cdc else "copy_content",
