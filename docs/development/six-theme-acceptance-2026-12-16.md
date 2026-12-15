@@ -132,6 +132,8 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 
 같은 모음의 별도 HTTPS 관측 하나가 등록된 요청 시간 기준을 넘겼다. 프로그램 전체 판정은 11개 중 10개 통과로 미충족이며 시험 DB를 제거했다. `azure-vault-gate-fixed/results/azure-vault-parity-acceptance.json`의 SHA-256은 `3374f379961a165dd16ec75f5547c58034b234150a6f55bca5a3bc33d9abf347`, 전체 실행은 `9c3e32a1e6ecf9e6124268e573d54cb89a018d0a6bddbb766450e6eeb1844ad4`다.
 
+`265db8b`의 별도 반복에서 전용 TLS PostgreSQL과 실제 HTTPS 전후 관측을 포함한 프로그램 시험 11개가 통과했다. Key Vault 대조는 동일한 통제된 제공자 입력을 사용했다. 전용 DB 파일을 회수했다. 실행 SHA-256은 `9f1155958f97f43ee9d2a7dfce1b92f91ee75fd09c23507bacd8700b440d2a3b`이고 원문은 `intake-isolated-clocks/program/run.json`에 있다.
+
 ## AWS와 GCP의 DNS 전환 보호 조건
 
 Route 53과 Cloud DNS에서 한 개 IPv4를 가진 단순 A 레코드만 전환 경로로 사용한다. 등록 주소와 공급자가 확인한 응답이 일치해야 변경을 시작한다. 전환 대상 밖 주소, 여러 주소를 반환하는 설정, 가중치·건강 검사 등 별도 정책, 아직 확정되지 않은 이전 변경은 쓰기를 막는다. 변경은 이전 레코드와 일치하는 삭제와 생성의 원자적 묶음으로 제출한다. 이 범위는 DNS 제어와 관측이며 고객 캐시와 HTTPS 요청 성공은 별도 근거가 필요하다. [Route 53 변경 API](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html) · [Cloud DNS 변경 API](https://cloud.google.com/dns/docs/reference/rest/v1/changes/create)
@@ -151,3 +153,11 @@ AWS 첫 실행과 재시험의 결과 SHA-256은 각각 `e4de21e1c0160f5cc4a08a0
 ## 온라인 복제 순방향 안정화
 
 `b5c5eaa`에서 별도의 로컬 TLS PostgreSQL 세 프로세스와 Chromium·Keycloak·HAProxy를 사용했다. 쓰기 정지 전에 원본에 새로 쓴 주문 3건을 목적지에서 읽었고 전환 후 순방향 안정화 단계까지 완료했다. 업무 주문 6건을 확정했고 데이터 무결성은 `SATISFIED`였다. 펜싱 중 의도한 HTTP 오류 응답 1건이 남았다. 업무 연속성은 `NOT_QUALIFIED`이며 전용 DB와 복제 객체를 회수했다. `local-online-cdc-complete/browser/run.json`의 SHA-256은 `4fbdbd9b6abe342185076ee6951cc4bced27fcd72abb3348a6221ec231c7506e`다.
+
+## 준비된 로컬 vLLM에 실제 요청 전달
+
+`b5c5eaa`에서 발신이 차단된 ARM64 vLLM으로 SmolLM2 모델을 실행했다. 시험 전용 TLS 주소를 사용했고 고정 합성 문장으로 먼저 준비 상태를 확인했다. 이 첫 응답에는 11,110ms가 걸렸다. 준비 이후 Sova가 동일 모델에 실제 추론을 보내 등록 계획에 연결된 영수증을 읽었다. 허용된 실제 요청 카운터는 정확히 1 증가했고 금지 위치는 전달 전 차단했으며 같은 요청의 재제출은 `409`였다. 원장에 프롬프트를 저장하지 않았다. 이 결과는 준비가 끝난 로컬 경로에 해당하며 첫 요청이 10초 안에 응답했다는 근거로 사용하지 않는다.
+
+전용 컨테이너, 루프백 TLS 중계와 시험 DB를 회수했다. `vllm-run/warm-program-latest/qualification/run.json`과 `local-model-dispatch.json`의 SHA-256은 `ce3ce64521fa55e0d3e29d12723628d3c2bf3ed43f8b170a0d892db808d9a4ec`, `a79475b1f0f5816e6e0fb9313966e586e29c52f99bb09a6f075c1e086c3a8511`이다.
+
+`b18a07c` 전체 로컬 회귀에서 3,160개가 통과하고 전용 인프라·자격이 필요한 시험 1,238개가 제외됐다. Starlette 시험 전송 의존성 관련 경고 1건을 확인했다. `full-regression-live-head/pytest.log`의 SHA-256은 `d86ad7fb5e6a4740722be2f7f2067f3423ab610010a6e1bfb7c344a1bd037fc6`이다.
