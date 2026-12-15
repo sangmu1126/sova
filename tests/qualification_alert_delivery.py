@@ -380,7 +380,9 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                     at = time.time()
                     output = send("prometheus", 9444, "api/v1/query?" + urlencode({"query": _query(labels), "time": at}),
                                   "query", client="observer")
-                    _, projected = _observe(json.loads(output), labels, at)
+                    _, projected, valid_until = _observe(json.loads(output), labels, at)
+                    if projected["evaluation"] == "observed":
+                        assert valid_until is not None and at < valid_until.timestamp() <= at + 15
                     selected = next((item["state"] for item in projected["active"] if item["name"] == alert_name), None)
                     saw_pending |= selected == "pending"
                     saw_firing |= selected == "firing"
