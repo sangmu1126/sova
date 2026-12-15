@@ -35,10 +35,13 @@ def command(adapter):
 
 
 def adapter_with(route):
-    return PostgresOfflineCopyAdapter(
+    adapter = PostgresOfflineCopyAdapter(
         "postgres-offline-copy", connect=lambda database: None, source_db=SIDES[0],
         target_db=SIDES[1], app_role="orders_app", tables=(("orders", "id"),), schema_sql="",
         route=route)
+    # Real public edge probes are isolated from the independent database suite.
+    adapter._check_activate_target = lambda: (True, {})
+    return adapter
 
 
 def observer(pair):

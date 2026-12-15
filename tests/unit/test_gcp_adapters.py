@@ -364,6 +364,80 @@ def test_unsupported_cloud_dns_record_is_neither_a_qualified_route_nor_replaced(
     assert world.changes == []
 
 
+# -- Application load balancer URL map -----------------------------------------------------
+
+from sova.adapters.gcp_url_map_route import API as COMPUTE_API, UrlMapRoute  # noqa: E402
+
+
+MAP_SCOPE = f"{COMPUTE_API}/projects/{PROJECT}/global"
+MAP = MAP_SCOPE + "/urlMaps/orders-map"
+MAP_OPERATION = MAP_SCOPE + "/operations/operation-orders"
+MAP_BACKENDS = {side: MAP_SCOPE + "/backendServices/" + side for side in ("source", "target")}
+
+
+class MapWorld:
+    def __init__(self, update=None, operation=None):
+        self.map = {"name": "orders-map", "selfLink": MAP, "defaultService": MAP_BACKENDS["source"],
+                    "fingerprint": "revision-1", **(update or {})}
+        self.operation = {"name": "operation-orders", "selfLink": MAP_OPERATION, "targetLink": MAP,
+                          "status": "DONE", **(operation or {})}
+
+        def read(*_):
+            return Response(200, self.map)
+
+        def switch(url, body, params):
+            assert body["fingerprint"] == self.map["fingerprint"]
+            self.map.update(defaultService=body["defaultService"], fingerprint="revision-2")
+            return Response(200, self.operation)
+
+        self.transport = rest({("GET", MAP): read, ("PATCH", MAP): switch,
+                               ("GET", MAP_OPERATION): Response(200, self.operation | {"status": "DONE"})})
+
+    def route(self):
+        return UrlMapRoute(self.transport, url_map="orders-map", sides={"source": "source", "target": "target"},
+                           observe=lambda: next(side for side, url in MAP_BACKENDS.items()
+                                                if url == self.map["defaultService"]), sync_wait_seconds=0)
+
+
+def test_registered_url_map_switch_polls_its_own_operation(monkeypatch):
+    monkeypatch.setattr("sova.adapters.gcp_url_map_route.time.sleep", lambda _: None)
+    legacy_link = MAP_OPERATION.replace("https://compute.googleapis.com", "https://www.googleapis.com")
+    world = MapWorld(operation={"status": "RUNNING", "selfLink": legacy_link})
+    route = world.route()
+    assert route.get() == "source"
+    route.set("target")
+    assert route.get() == "target"
+    assert [url for method, url, _, _ in world.transport.session.requests if method == "GET"] == [
+        MAP, MAP, MAP_OPERATION, MAP]
+
+
+@pytest.mark.parametrize("update", [
+    {"defaultService": MAP_BACKENDS["source"].replace(PROJECT, "other-project")},
+    {"defaultService": MAP_BACKENDS["source"].replace("/global/", "/regions/us-central1/")},
+    {"defaultService": MAP_SCOPE + "/backendBuckets/source"},
+    {"defaultUrlRedirect": {"httpsRedirect": True}},
+    {"headerAction": {"requestHeadersToRemove": ["x-forwarded-for"]}},
+    {"selfLink": MAP.replace(PROJECT, "other-project")},
+])
+def test_unregistered_url_map_never_changes(update):
+    world = MapWorld(update=update)
+    with pytest.raises(ContractError, match="URL map"):
+        world.route().set("target")
+    assert all(method == "GET" for method, *_ in world.transport.session.requests)
+
+
+@pytest.mark.parametrize("operation", [
+    {"selfLink": MAP_OPERATION.replace(PROJECT, "other-project"), "status": "RUNNING"},
+    {"targetLink": MAP.replace("orders-map", "other-map"), "status": "RUNNING"},
+    {"status": "UNKNOWN"},
+])
+def test_unconfirmed_url_map_change_does_not_follow_an_unregistered_operation(operation):
+    world = MapWorld(operation=operation)
+    with pytest.raises(ContractError, match="URL map"):
+        world.route().set("target")
+    assert [url for _, url, _, _ in world.transport.session.requests] == [MAP, MAP]
+
+
 # -- Identity Platform directory ------------------------------------------------------------
 
 from sova.adapters.gcp_identity_platform_directory import IdentityPlatformDirectory  # noqa: E402
