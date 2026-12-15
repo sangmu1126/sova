@@ -1,10 +1,12 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from sova.qualification import bounded_orders
 from sova.qualification.bounded_orders import BoundedOrderClient, CompletionBudget
 from sova.qualification.requests import OrderIntent, RequestJournal
 
@@ -94,14 +96,29 @@ def test_lookup_wait_hint_is_honored_before_resubmission(journal):
     assert calls == ["POST","GET"] and result["reason"] == "deadline"
 
 
-def test_whole_network_attempt_is_cancelled_and_recorded_at_deadline(journal):
-    cancelled = []
+def test_whole_network_attempt_is_cancelled_and_recorded_at_deadline(journal, monkeypatch):
+    cancelled, deadlines = [], []
+
+    def observe_timeout(seconds):
+        assert 0 < seconds <= 5
+        deadline = asyncio.timeout(seconds)
+        deadlines.append(deadline)
+        return deadline
+
+    monkeypatch.setattr(bounded_orders, "asyncio", SimpleNamespace(
+        timeout=observe_timeout, sleep=asyncio.sleep, CancelledError=asyncio.CancelledError,
+    ))
+
     async def handler(request):
+        # Expire the actual asyncio timer after transport entry. Slow SQLite
+        # commits on CI cannot consume the clock before this test starts I/O.
+        deadlines[0].reschedule(asyncio.get_running_loop().time())
         try:
             await asyncio.sleep(10)
         finally:
             cancelled.append(True)
-    result = execute(journal,handler,budget=CompletionBudget(seconds=.05,attempt_seconds=.05))
+
+    result = execute(journal, handler, budget=CompletionBudget(seconds=5, attempt_seconds=5, max_attempts=1))
     assert result["result"] == "EXHAUSTED" and result["attempts"] == 1
     assert cancelled and journal.snapshot()["outcomes"][0]["error"] == "transport_error"
 
