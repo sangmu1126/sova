@@ -8,10 +8,10 @@ every kind of value a row's text form can take.
 from uuid import uuid4
 
 import psycopg
-from psycopg import sql
+from psycopg import Pipeline, sql
 import pytest
 
-from sova.adapters.postgres_digest import table_digest
+from sova.adapters.postgres_digest import table_digest, table_digests
 from sova.adapters.row_digest import client_digest
 
 pytestmark = pytest.mark.postgres
@@ -114,4 +114,35 @@ def test_compressed_table_streams_when_the_framed_rows_exceed_the_server_budget(
         assert table_digest(ObserveCopy(), "compressed_orders", server_limit_bytes=limit) == expected
         assert len(copy_cursors) == 1 and copy_cursors[0].closed
         assert table_digest(conn, "compressed_orders") == expected
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_multiple_tables_keep_the_same_digest_in_a_pipeline_and_in_streaming_fallback(database):
+    if not Pipeline.is_supported():
+        pytest.skip("The PostgreSQL client has no pipeline support")
+    batches, streamed = [], []
+    with database() as conn:
+        conn.execute("CREATE TABLE small_orders (id int, label text)")
+        conn.execute("CREATE TABLE large_orders (id int, label text)")
+        conn.execute("INSERT INTO small_orders VALUES (1, '한글'), (1, '한글'), (2, NULL)")
+        conn.execute("INSERT INTO large_orders SELECT n, repeat('상담', 10000) FROM generate_series(1, 8) AS n")
+        conn.commit()
+        expected = {table: client_side(conn, table) for table in ("small_orders", "large_orders")}
+
+        class ObservePipeline:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def pipeline(self):
+                batches.append(True)
+                return conn.pipeline()
+
+            def cursor(self):
+                streamed.append(True)
+                return conn.cursor()
+
+        actual = table_digests(ObservePipeline(), expected, server_limit_bytes=131072)
+        assert actual == expected and batches == [True] and streamed == [True]
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            table_digests(conn, ("small_orders", "unregistered_table"))
         assert conn.execute("SELECT 1").fetchone() == (1,)

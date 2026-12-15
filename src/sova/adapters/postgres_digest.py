@@ -16,12 +16,13 @@ style, float digits, bytea output). Two servers with different defaults would
 show equal data differently, so both ways pin them for the transaction.
 """
 
-from psycopg import sql
+from psycopg import Pipeline, sql
 
 from sova.adapters.row_digest import client_digest as client_digest, ordered_digest
 from sova.domain.contracts import ContractError
 
 SERVER_LIMIT_BYTES = 256 * 1024 * 1024
+_PIPELINE_BATCH = 16
 _SETTINGS = ("SET LOCAL TimeZone TO 'UTC'", "SET LOCAL DateStyle TO 'ISO, YMD'",
              "SET LOCAL IntervalStyle TO 'postgres'", "SET LOCAL extra_float_digits TO 3",
              "SET LOCAL bytea_output TO 'hex'")
@@ -32,34 +33,76 @@ def set_portable_row_format(conn):
     conn.execute("; ".join(_SETTINGS), prepare=False)
 
 
-def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
-    """``{"rows", "sha256"}`` of ``table``; on the server when it is small enough."""
+def _relation(table):
     if type(table) is not str or not table:
         raise ContractError("Table name required")
-    name = sql.Identifier("public", table)
+    return sql.Identifier("public", table)
+
+
+def _server_digest(name):
+    return sql.SQL(
+        """WITH encoded AS MATERIALIZED (
+               SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t),
+                footprint AS (SELECT count(*) AS rows,
+                                     coalesce(sum(pg_catalog.octet_length(b)::bigint + 8), 0) AS bytes
+                              FROM encoded)
+           SELECT rows, CASE WHEN bytes <= %s THEN (
+               SELECT pg_catalog.encode(pg_catalog.sha256(coalesce(pg_catalog.string_agg(
+                   pg_catalog.int8send(pg_catalog.octet_length(b)) || b,
+                   ''::bytea ORDER BY b), ''::bytea)), 'hex') FROM encoded
+           ) END FROM footprint"""
+    ).format(name)
+
+
+def _stream_digest(conn, name):
+    with conn.cursor() as cursor, cursor.copy(sql.SQL(
+        "COPY (SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t ORDER BY b) "
+        "TO STDOUT (FORMAT BINARY)"
+    ).format(name)) as stream:
+        stream.set_types(["bytea"])
+        return ordered_digest(row for (row,) in stream.rows())
+
+
+def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
+    """``{"rows", "sha256"}`` of ``table``; on the server when it is small enough."""
+    name = _relation(table)
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     with conn.transaction():
         set_portable_row_format(conn)
         size = conn.execute("SELECT pg_catalog.pg_total_relation_size(%s::pg_catalog.regclass)",
                             (name.as_string(conn),)).fetchone()[0]
         if size <= server_limit_bytes:
-            count, digest = conn.execute(sql.SQL(
-                """WITH encoded AS MATERIALIZED (
-                       SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t),
-                        footprint AS (SELECT count(*) AS rows,
-                                             coalesce(sum(pg_catalog.octet_length(b)::bigint + 8), 0) AS bytes
-                                      FROM encoded)
-                   SELECT rows, CASE WHEN bytes <= %s THEN (
-                       SELECT pg_catalog.encode(pg_catalog.sha256(coalesce(pg_catalog.string_agg(
-                           pg_catalog.int8send(pg_catalog.octet_length(b)) || b,
-                           ''::bytea ORDER BY b), ''::bytea)), 'hex') FROM encoded
-                   ) END FROM footprint"""
-            ).format(name), (server_limit_bytes,)).fetchone()
+            count, digest = conn.execute(_server_digest(name), (server_limit_bytes,)).fetchone()
             if digest is not None:
                 return {"rows": count, "sha256": digest}
-        with conn.cursor() as cursor, cursor.copy(sql.SQL(
-            "COPY (SELECT pg_catalog.convert_to(t::pg_catalog.text, 'UTF8') AS b FROM ONLY {} t ORDER BY b) "
-            "TO STDOUT (FORMAT BINARY)"
-        ).format(name)) as stream:
-            stream.set_types(["bytea"])
-            return ordered_digest(row for (row,) in stream.rows())
+        return _stream_digest(conn, name)
+
+
+def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES):
+    """Compare multiple tables with fewer network round trips and the same digests."""
+    tables = tuple(tables)
+    if len(tables) < 2 or not Pipeline.is_supported():
+        return {table: table_digest(conn, table, server_limit_bytes=server_limit_bytes) for table in tables}
+    names = {table: _relation(table) for table in tables}
+    if len(names) != len(tables):
+        raise ContractError("Distinct PostgreSQL table names required")
+    server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
+    digests = {}
+    with conn.transaction():
+        set_portable_row_format(conn)
+        for first in range(0, len(tables), _PIPELINE_BATCH):
+            batch = tables[first:first + _PIPELINE_BATCH]
+            qualified = [names[table].as_string(conn) for table in batch]
+            sizes = conn.execute(
+                """SELECT pg_catalog.pg_total_relation_size(name::pg_catalog.regclass)
+                   FROM pg_catalog.unnest(%s::text[]) WITH ORDINALITY AS t(name, position)
+                   ORDER BY position""", (qualified,)
+            ).fetchall()
+            with conn.pipeline():
+                pending = {table: conn.execute(_server_digest(names[table]), (server_limit_bytes,))
+                           for table, (size,) in zip(batch, sizes, strict=True)
+                           if size is not None and size <= server_limit_bytes}
+            for table in batch:
+                count, digest = pending[table].fetchone() if table in pending else (None, None)
+                digests[table] = {"rows": count, "sha256": digest} if digest is not None else _stream_digest(conn, names[table])
+    return digests

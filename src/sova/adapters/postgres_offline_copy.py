@@ -38,7 +38,7 @@ import time
 from psycopg import sql
 
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_digest import set_portable_row_format, table_digest
+from sova.adapters.postgres_digest import set_portable_row_format, table_digests
 from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.adapters.row_digest import client_digest
 from sova.adapters.postgres_sequences import read_sequence_state
@@ -179,7 +179,7 @@ class PostgresOfflineCopyAdapter:
 
     def _table_digests(self, conn):
         # Compare on the servers: only row counts and hashes travel.
-        return {table: table_digest(conn, table) for table, _ in self.tables}
+        return table_digests(conn, (table for table, _ in self.tables))
 
     def _unsupported_table_topology(self, conn):
         return conn.execute(
