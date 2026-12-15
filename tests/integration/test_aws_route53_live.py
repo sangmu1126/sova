@@ -47,6 +47,10 @@ def test_commit_route_switches_the_dns_name_at_the_authoritative_servers(hosted_
     register_source(route)
     assert route.get() == "orders_src"
     assert authoritative(zone, record) == {(SIDES["orders_src"],)}
+    unregistered_ttl = Route53Route(zone["r53"], zone_id=zone["id"], name=record, sides=SIDES, ttl=30)
+    with pytest.raises(ContractError, match="registered cache duration"):
+        unregistered_ttl.set("orders_tgt")
+    assert authoritative(zone, record) == {(SIDES["orders_src"],)}
     adapter = PostgresOfflineCopyAdapter(
         "postgres-offline-copy", connect=lambda database: None, source_db="orders_src",
         target_db="orders_tgt", app_role="orders_app", tables=(("orders", "id"),),

@@ -315,6 +315,18 @@ def test_cloud_dns_can_register_an_authoritatively_empty_name():
     assert route.get() == "src"
 
 
+def test_cloud_dns_cannot_switch_and_shorten_the_cache_duration_together():
+    world = DnsWorld()
+    route = CloudDnsRoute(rest(world.routes()), zone="z1", name="app.example.test", sides=SIDES,
+                          resolver=world.resolver, ttl=30)
+    observation = route.observe()
+    assert (observation["route"], observation["ttl"], observation["reason"]) == (
+        None, 60, "ttl_differs_from_registration")
+    with pytest.raises(ContractError, match="registered cache duration"):
+        route.set("tgt")
+    assert world.changes == []
+
+
 @pytest.mark.parametrize("record,answer", [
     (SIDES["src"], ("NOERROR", True, [SIDES["tgt"]])),
     (SIDES["src"], ("SERVFAIL", False, [])),

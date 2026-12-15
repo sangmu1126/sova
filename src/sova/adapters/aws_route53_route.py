@@ -96,9 +96,11 @@ class Route53Route:
         # right after any change, someone else's included, they can differ.
         side = next((ref for ref, address in self.sides.items()
                      if data == [address] and configured == [address]), None)
-        return {"route": side if in_sync and code == "NOERROR" else None,
+        ttl_matches = record is not None and record["TTL"] == self.ttl
+        return {"route": side if in_sync and code == "NOERROR" and ttl_matches else None,
                 "answer": data, "configured": configured, "response_code": code,
-                "change_in_sync": in_sync, "ttl": record["TTL"] if record else None}
+                "change_in_sync": in_sync, "ttl": record["TTL"] if record else None,
+                **({"reason": "ttl_differs_from_registration"} if record and not ttl_matches else {})}
 
     def get(self):
         return self.observe()["route"]
@@ -117,6 +119,8 @@ class Route53Route:
         else:
             address = current["ResourceRecords"][0]["Value"]
             confirmed = code == "NOERROR" and answer == [address] and address in self.sides.values()
+            if current["TTL"] != self.ttl:
+                raise ContractError("Route 53 TTL differs from the registered cache duration")
         if not confirmed or not self._in_sync():
             raise ContractError("Route 53 precondition failed: configured and authoritative routes do not match a registered side or an empty name")
         wanted = {"Name": self.name, "Type": "A", "TTL": self.ttl,

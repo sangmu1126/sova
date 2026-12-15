@@ -149,6 +149,10 @@ def test_commit_route_switches_the_name_at_every_authoritative_server(dns_zone, 
     route = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=60)
     route.set("orders_src")
     assert route.get() == "orders_src"
+    unregistered_ttl = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=30)
+    with pytest.raises(ContractError, match="registered cache duration"):
+        unregistered_ttl.set("orders_tgt")
+    assert route.get() == "orders_src"
     adapter = PostgresOfflineCopyAdapter(
         "postgres-offline-copy", connect=lambda database: None, source_db="orders_src",
         target_db="orders_tgt", app_role="orders_app", tables=(("orders", "id"),),

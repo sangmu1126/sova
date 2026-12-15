@@ -120,9 +120,11 @@ class CloudDnsRoute:
         answer = sorted(next(iter(agreed))) if complete else None
         side = next((ref for ref, address in self.sides.items()
                      if answer == [address] and configured == [address]), None)
-        return {"route": side if done else None, "answer": answer, "configured": configured,
+        ttl_matches = record is not None and record["ttl"] == self.ttl
+        return {"route": side if done and ttl_matches else None, "answer": answer, "configured": configured,
                 "servers": answers, "change_done": done,
-                "ttl": record.get("ttl") if record else None}
+                "ttl": record["ttl"] if record else None,
+                **({"reason": "ttl_differs_from_registration"} if record and not ttl_matches else {})}
 
     def get(self):
         return self.observe()["route"]
@@ -140,6 +142,8 @@ class CloudDnsRoute:
             confirmed = addresses[0] in self.sides.values() and all(
                 a.get("authoritative") and a.get("code") == "NOERROR"
                 and a.get("addresses") == addresses for a in answers.values())
+            if current["ttl"] != self.ttl:
+                raise ContractError("Cloud DNS TTL differs from the registered cache duration")
         if not confirmed or not self._change_done():
             raise ContractError("Cloud DNS precondition failed: configured and authoritative routes do not match a registered side or an empty name")
         wanted = {"name": self.name, "type": "A", "ttl": self.ttl,

@@ -93,6 +93,17 @@ def test_a_pending_owned_change_never_starts_a_second_change():
     assert r53.batches == []
 
 
+def test_a_route_with_a_longer_cache_duration_cannot_qualify_or_switch():
+    r53 = R53(SIDES["src"], SIDES["src"])
+    r = Route53Route(r53, zone_id="Z0123456789", name="orders.example.test", sides=SIDES, ttl=30)
+    observation = r.observe()
+    assert (observation["route"], observation["ttl"], observation["reason"]) == (
+        None, 60, "ttl_differs_from_registration")
+    with pytest.raises(ContractError, match="registered cache duration"):
+        r.set("tgt")
+    assert r53.batches == []
+
+
 @pytest.mark.parametrize("configured,answered", [
     (SIDES["src"], SIDES["tgt"]),
     ("192.0.2.99", "192.0.2.99"),
