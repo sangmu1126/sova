@@ -503,6 +503,43 @@ it("shows retained restore proof only within the registered recovery limits", ()
   }
 });
 
+it("shows Azure Blob parity only for a bounded destination proof", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const expected = {
+    ...f.catalog[2].requirements[0],
+    id: "destination:azure-blob-parity",
+    verifier: "destination-azure-blob-parity-v1",
+  };
+  f.catalog[2].requirements[0] = expected;
+  const area = f.report.areas[2];
+  area.fully_verified = true;
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: expected.verifier,
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    azure_blob_parity: { objects_verified: 1, bytes_verified: 34 },
+  };
+  const result = {
+    ...expected,
+    result: "pass",
+    evidence_id: "azure-proof",
+    proof,
+  };
+  area.requirements[0] = result;
+  expect(
+    readiness(f, now).report?.areas[2].requirements[0].proof?.azure_blob_parity,
+  ).toEqual(proof.azure_blob_parity);
+  result.proof = {
+    ...proof,
+    azure_blob_parity: { objects_verified: 0, bytes_verified: 34 },
+  };
+  expect(() => readiness(f, now)).toThrow();
+});
+
 it("requires two distinct environments in a passing telemetry window", () => {
   const f = {
     ...fixture(),

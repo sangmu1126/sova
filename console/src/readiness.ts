@@ -65,6 +65,7 @@ export interface ReadinessRequirement {
     service_level?: ServiceLevelProof;
     retained_restore?: RetainedRestoreProof;
     telemetry_window?: TelemetryWindowProof;
+    azure_blob_parity?: { objects_verified: number; bytes_verified: number };
   };
 }
 export interface ReadinessArea {
@@ -353,6 +354,22 @@ function telemetryWindow(value: unknown, observed: number) {
   );
 }
 
+function azureBlobParity(value: unknown) {
+  if (!object(value) || Object.keys(value).length !== 2) return false;
+  const { objects_verified, bytes_verified } = value;
+  return (
+    typeof objects_verified === "number" &&
+    Number.isSafeInteger(objects_verified) &&
+    objects_verified >= 0 &&
+    objects_verified <= 32 &&
+    typeof bytes_verified === "number" &&
+    Number.isSafeInteger(bytes_verified) &&
+    bytes_verified >= 0 &&
+    bytes_verified <= 32 * 1024 ** 2 &&
+    (objects_verified > 0 || bytes_verified === 0)
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -387,6 +404,11 @@ function currentProof(
         p.verifier === "destination-restore-v1" &&
         req.result === "pass" &&
         retainedRestore(p.retained_restore, Date.parse(p.valid_until)))) &&
+    (req.id === "destination:azure-blob-parity" &&
+    p.verifier === "destination-azure-blob-parity-v1" &&
+    req.result === "pass"
+      ? azureBlobParity(p.azure_blob_parity)
+      : p.azure_blob_parity === undefined) &&
     (req.id === "cost_observability:current-window" &&
     p.verifier === "telemetry-window-freshness-v1" &&
     req.result === "pass"

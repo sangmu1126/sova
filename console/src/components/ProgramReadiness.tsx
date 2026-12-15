@@ -246,6 +246,19 @@ export function ProgramReadiness({
                               .join(" · ")}
                           </small>
                         )}
+                        {current && req.proof?.azure_blob_parity && (
+                          <small>
+                            Blob{" "}
+                            {req.proof.azure_blob_parity.objects_verified.toLocaleString(
+                              "ko-KR",
+                            )}
+                            개 ·{" "}
+                            {req.proof.azure_blob_parity.bytes_verified.toLocaleString(
+                              "ko-KR",
+                            )}
+                            바이트 일치
+                          </small>
+                        )}
                         {current && req.proof?.retained_restore && (
                           <small>
                             보존 백업 복구{" "}
