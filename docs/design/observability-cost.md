@@ -290,3 +290,16 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 처음 안정화 경계 시험의 비교 시각에는 보안 보류 해제 전 데이터가 섞여, 더 앞선 보안 검사에서 차단됐다. 기준 시각을 해제 뒤 실제 경로 관측으로 수정해 두 경계를 각각 검증했다. 두 실제 측정의 SHA-256은 `93fd0e952d1e33110fa042d455bd49871fa1750e63d6fef7ea4cd2b492e236f0`, `48018e95d6eee5539d11f95244c2da563a43310329c5599fa91761e7dcccf9d0`이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/slo-live-retry/results`이고 실행 보고서 SHA-256은 `ec5a3b91a50530ae6c49f39ef19be3c24b7a9287124cdbe1f9f19a245c91c501`이다.
 
 `1b4c1ad`의 실제 Chromium·Keycloak·TLS PostgreSQL에서는 서명된 시험 자료의 전환 전후 요청·오류·기준 이내 성공을 같은 계획의 비용·횡단 관측 항목에서 확인했다. 브라우저 흐름은 집계값 표시와 인증 범위를 검증했으며, 위 실제 주문 측정과는 별도 실행이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/slo-browser/results/run.json`의 SHA-256은 `decc0e64beada6a44ab3d2c2bdf166f51d889970f1c1972a50f55bedb21c0930`이다.
+
+`3728a6b`의 제한된 HTTPS 측정기는 등록한 요청의 시작과 종료를 단조 시계로 기록한다. 별도 측정자가 `0b2be8d`의 CLI에서 파일 원문 두 개의 SHA-256과 동일 계획의 등록을 대조해 집계값을 재계산할 수 있다. 출력은 미서명 검증 자료다. 검증자는 등록된 자격으로 별도 서명·제출하고 실행 단계에서는 기존 승인과 유효기간을 다시 확인한다.
+
+```bash
+python -m sova.qualification post-change-slo \
+  --program program.json --contract service-contract.json --run-binding run.json \
+  --source-report before.json --source-report-sha256 "$SOURCE_REPORT_SHA256" \
+  --target-report after.json --target-report-sha256 "$TARGET_REPORT_SHA256"
+```
+
+입력은 실행 사용자만 읽을 수 있는 파일에 둔다. 같은 계약·계획·실행의 전후 측정만 결합한다. 비용 검증에서도 환경 이름과 실행 해시 외에 등록한 양쪽 자원 ID까지 대조한다.
+
+`f0f33d3`의 전용 TLS PostgreSQL과 HTTPS 주문 앱에서 전환 전후 요청을 각각 10회 실행해 모두 HTTP 성공과 500ms 이내 응답을 확인했다. CLI가 같은 측정으로 자료를 만들고, SHA-256이 다른 입력에서는 자료를 발행하지 않았다. 같은 실행의 이름을 재사용하더라도 다른 자원의 비용을 제출하면 전환을 보류했다. 독립 프로그램 시험 여섯 개가 통과했고 전용 DB를 제거했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/slo-cli-and-cost/results`이다. 실행 보고서와 전후 관측의 SHA-256은 각각 `5a319d8f8f0fa11e6b6b5c89f31b1f323d1011ed1961a8e02684c356c64245a3`, `a3101395314e8b3ceef4dfd82e0668a6b00197d160927102a97821b197f81c55`다.
