@@ -28,3 +28,5 @@
 `142b7dc`에서 Chromium, Keycloak, 전용 TLS PostgreSQL을 연결해 이전과 복귀를 실행했다. 첫 SSE 요청에 503을 반환해도 화면이 상태를 갱신했고, 재연결 뒤에는 독립 승인자의 변경 알림을 화면이 받았다. 인증 만료 뒤 다시 로그인하면 같은 계획을 열 수 있었다. 전용 DB를 정리했다.
 
 실행 기록은 `local-dev-records/sova-dec15-next.dGIJIc/live-plan-sse-verified-browser.DtGIex/browser-failback/run.json`에 있다. SHA-256은 `cf21b14e20deba5bc07c091dfb0caf8a15cc8e67431cf6a48e5aa5f11687c662`다. 고객 프록시의 응답 버퍼링과 동시 연결 한도는 배포 환경에서 별도로 확인한다.
+
+`8d8f963`으로 실제 TLS PostgreSQL 핵심 회귀를 반복했다. 311개가 통과했고 별도 실행 조건이 필요한 5개는 제외됐다. 실행에는 토큰이 만료됐거나 역할이 다른 요청 거부, 마지막 변경 ID를 사용한 재연결, 승인·접수 뒤 다른 변경 ID를 발행하는 시험이 포함됐다. 전용 DB를 회수했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/native-live-plan-sse.LxIBDp/results/run.json`이고 SHA-256은 `9157d82b4a5677bc5ed861c66c43749957d8984021b9f8b252a701e377b9afa4`다.

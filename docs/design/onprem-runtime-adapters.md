@@ -25,6 +25,16 @@ sova onprem-vm-prepare --profile environment-profile.json --registration runtime
 
 `inspect`는 현재 자원과 라이브 응답을 조회한다. `prepare`는 일치하는 앱만 준비하며, 반복 호출에서 정상 실행 중인 앱을 재생성하지 않는다. 기존 자원이 다르거나 종료됐으면 조사 대상으로 둔다. 명령 종료 코드 0은 실제 루프백 HTTP 성공, 1은 유효한 등록이지만 응답 확인 전, 2는 등록·실행 환경·조회 오류다. 런타임 결과의 `authorizes_execution`은 항상 false다.
 
+### 여러 CPU 아키텍처를 제공하는 OCI 이미지
+
+운영자가 `python -m sova.adapters.sandbox.oci_image`의 `--index-digest`와 `--platform`에 등록한 인덱스와 각 Linux 아키텍처의 manifest digest를 지정한다. 검증은 내보낸 OCI 파일과 정확한 플랫폼 집합을 대조한다. 인덱스를 쓰는 VM 프로필의 `versions.oci-image`는 인덱스 digest이며 `versions.oci-manifest`는 해당 VM 아키텍처에서 실행할 이미지의 digest다. [OCI 이미지 인덱스 규격](https://specs.opencontainers.org/image-spec/image-index/?v=v1.1.1)
+
+VM 운영자는 처음 컨테이너를 만들기 전에 해당 플랫폼의 manifest가 적재돼 있는지 확인한다. 생성 직후와 HTTP 확인 전후에는 컨테이너가 보고한 실제 manifest를 읽는다. 목적지 준비와 쓰기 전환 직전 단계에서도 같은 manifest 기록을 요구한다. 플랫폼별 manifest 조회를 제공하는 Docker 이미지 저장소가 필요하다. Docker가 실행 manifest를 보고하지 않으면 준비에 실패한다. 이미지별 취약점 검사, 서명 검증과 변경 승인은 각자의 인수 단계에서 수행한다. [Docker Engine API의 컨테이너 manifest 필드](https://docs.docker.com/reference/api/engine/version-history/)
+
+`142b7dc`의 OCI 검증에서는 ARM64·AMD64용 실제 프로그램을 한 인덱스로 반입했다. 실행한 두 컨테이너의 manifest가 각각 등록과 일치했고, ARM64 호스트에서 AMD64는 에뮬레이션으로 실행했다. 인덱스 내 두 digest를 바꾸면 거부됐다. `4435016`에서는 같은 HTTP 앱을 두 아키텍처로 빌드하고 독립 Linux VM 운영자 경로에서 ARM64를 실행했다. 미리 적재한 다른 아키텍처의 digest를 등록하면 컨테이너 생성 전에 차단했고, 올바른 등록은 HTTP 응답과 반복 준비의 동일 컨테이너를 확인했다. 전용 컨테이너·브리지·이미지 태그를 모두 제거했다.
+
+원문은 `local-dev-records/sova-dec15-next.dGIJIc/direct-oci-runtime.vk3lmg/run.json`과 `local-dev-records/sova-dec15-next.dGIJIc/vm-oci-stage.6LGGL8/run.json`에 있다. SHA-256은 각각 `3e956898a614da845d79ed24be50671a9257d3cd9255d55c626138cbe33a5820`, `13592416676c732ed1c59649dfb104469b94da282c1da4cac124f621200d91bb`다. 고객 AMD64 하드웨어의 이전과 복구는 별도 인수다.
+
 ## 진입점과 전환
 
 VM의 루프백 HTTP 포트는 같은 VM의 신뢰된 프록시가 받아 사설 TLS로 노출한다. 중앙 진입점은 고객이 검증한 엔드포인트를 사용한다. Kubernetes 기반 진입점을 이미 운영한다면, 고객 VM의 사설 TLS 엔드포인트를 선택자 없는 Service와 관리되는 EndpointSlice로 연결할 수 있다. 이 모델에서 Kubernetes는 진입점 쪽의 운영 선택이다. 관리망·고정 엔드포인트·백엔드 TLS·헬스 체크·직접 접근 차단 시험을 해당 배치에서 확인해야 한다. [Kubernetes Service 문서](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors)
