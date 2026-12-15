@@ -16,18 +16,15 @@ CREATE TABLE sova_change_observation.bindings (
 );
 REVOKE ALL ON TABLE sova_change_observation.bindings FROM PUBLIC;
 
-CREATE FUNCTION sova_change_observation.record(
+CREATE FUNCTION sova_change_observation.require_binding(
     tenant text, application text, environment text, resource text, collector text,
-    event text, change_kind text, observed timestamptz
-) RETURNS boolean
+    expected_provider text
+) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path TO pg_catalog
-SET sova.tenant_id TO ''
 AS $function$
 DECLARE
     login_id oid;
-    registered_provider text;
-    event_prefix text;
 BEGIN
     SELECT role.oid INTO login_id
     FROM pg_roles AS role
@@ -37,19 +34,40 @@ BEGIN
         AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = role.oid)
         AND NOT has_schema_privilege(role.oid, 'sova_control', 'USAGE');
 
-    SELECT binding.provider INTO registered_provider
+    PERFORM 1
     FROM sova_change_observation.bindings AS binding
     WHERE binding.role_id = login_id AND binding.tenant_id = tenant
         AND binding.application_id = application AND binding.environment_id = environment
         AND binding.resource_uid = resource AND binding.collector_id = collector
-        AND binding.expires_at > statement_timestamp()
-        AND starts_with(event, collector || CASE binding.provider WHEN 'aws' THEN ':cloudtrail-v2:'
-                                                               ELSE ':gcp-audit-v2:' END)
+        AND binding.provider = expected_provider AND binding.expires_at > statement_timestamp()
     FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'External observation is outside its active binding' USING ERRCODE = '42501';
+    END IF;
+END
+$function$;
+REVOKE ALL ON FUNCTION sova_change_observation.require_binding(text, text, text, text, text, text) FROM PUBLIC;
 
-    event_prefix := collector || CASE registered_provider WHEN 'aws' THEN ':cloudtrail-v2:'
-                                                        WHEN 'gcp' THEN ':gcp-audit-v2:' END;
-    IF registered_provider IS NULL OR change_kind IS NULL
+CREATE FUNCTION sova_change_observation.record(
+    tenant text, application text, environment text, resource text, collector text,
+    event text, change_kind text, observed timestamptz
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO pg_catalog
+SET sova.tenant_id TO ''
+AS $function$
+DECLARE
+    provider text;
+    event_prefix text;
+BEGIN
+    IF starts_with(event, collector || ':cloudtrail-v2:') THEN
+        provider := 'aws';
+        event_prefix := collector || ':cloudtrail-v2:';
+    ELSIF starts_with(event, collector || ':gcp-audit-v2:') THEN
+        provider := 'gcp';
+        event_prefix := collector || ':gcp-audit-v2:';
+    END IF;
+    IF provider IS NULL OR change_kind IS NULL
         OR change_kind NOT IN ('resource', 'policy', 'unclassified')
         OR observed IS NULL OR NOT isfinite(observed) OR observed > statement_timestamp()
         OR observed < statement_timestamp() - interval '24 hours'
@@ -57,6 +75,7 @@ BEGIN
     THEN
         RAISE EXCEPTION 'External observation is outside its active binding' USING ERRCODE = '42501';
     END IF;
+    PERFORM sova_change_observation.require_binding(tenant, application, environment, resource, collector, provider);
 
     PERFORM set_config('sova.tenant_id', tenant, true);
     INSERT INTO sova_control.change_events

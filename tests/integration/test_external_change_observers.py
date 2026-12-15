@@ -38,6 +38,11 @@ def observers(postgres_database):
 def test_scoped_login_appends_and_existing_history_can_read_but_cannot_admit(observers):
     _, _, _, connect, reader, event = observers
     writer = PostgresExternalChangeObserver(connect)
+    scope = dict(tenant_id=event.tenant_id, application_id="orders", collector_id="audit-source",
+                 provider="gcp", resources={"provider-name": ["gcp-source", "bucket"]})
+    writer.require_bindings(**scope)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        writer.require_bindings(**(scope | {"resources": {"provider-name": ["gcp-source", "other"]}}))
     assert writer.record(event, collector_id="audit-source") is True
     assert PostgresExternalChangeObserver(connect).record(event, collector_id="audit-source") is False
     with pytest.raises(psycopg.errors.UniqueViolation, match="conflicts"):

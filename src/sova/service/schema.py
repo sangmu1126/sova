@@ -194,6 +194,8 @@ def grant_external_change_observer(conn, role, *, tenant_id, application_id, env
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sova_change_observation TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_change_observation.record("
                              "text, text, text, text, text, text, text, timestamptz) TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_change_observation.require_binding("
+                             "text, text, text, text, text, text) TO {}").format(who))
 
 
 def grant_workload_telemetry(conn, role, *, tenant_id, ingest=False, expire=False):

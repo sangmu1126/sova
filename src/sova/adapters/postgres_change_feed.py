@@ -35,6 +35,12 @@ class PostgresExternalChangeObserver:
             raise ContractError("External observation connection required")
         self.connect = connect
 
+    def require_bindings(self, *, tenant_id, application_id, collector_id, provider, resources):
+        with self.connect() as conn:
+            for environment, resource in sorted({tuple(binding) for binding in resources.values()}):
+                conn.execute("SELECT sova_change_observation.require_binding(%s,%s,%s,%s,%s,%s)",
+                             (tenant_id, application_id, environment, resource, collector_id, provider))
+
     def record(self, event, *, collector_id):
         if not isinstance(event, ChangeEvent) or event.digest is not None or event.cause is not None:
             raise ContractError("Provider observation cannot carry command or artifact authority")

@@ -36,6 +36,8 @@ CORE_TESTS = (
     "tests/integration/test_postgres_probe_views.py",
     "tests/integration/test_restore_snapshot_concurrency.py",
     "tests/integration/test_postgres_migration_programs.py",
+    "tests/integration/test_external_change_observers.py",
+    "tests/integration/test_postgres_change_feed.py",
     "tests/integration/test_migration_phase_runner.py",
     "tests/integration/test_postgres_security_patch.py",
     "tests/integration/test_workload_telemetry_postgres.py",
@@ -591,6 +593,10 @@ def main(argv=None):
     if args.suite == "core":
         sources.extend(repo / "tests" / path for path in (
             "security_patch_support.py", "oidc_fixture.py", "ai_quality_samples.py",
+        ))
+        sources.extend(repo / path for path in (
+            "src/sova/adapters/sql/postgres_external_change_observers_v1.sql",
+            "src/sova/adapters/postgres_change_feed.py", "src/sova/service/schema.py",
         ))
     if args.suite in ("core", "platform-sessions", "platform-exit"):
         sources.append(repo / "tests" / "platform_exit_support.py")
