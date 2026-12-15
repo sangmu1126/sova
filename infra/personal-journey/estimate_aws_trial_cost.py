@@ -89,9 +89,20 @@ def flat_rate(name, entries, *, began, observed):
 
 
 def estimate(run, price_records, *, observed, now):
-    if (type(run) is not dict or run.get("scope") != "aws-native-linux-vm"
+    if type(run) is not dict:
+        raise ContractError("The cleaned personal AWS trial is required")
+    if run.get("scope") == "direct-private-order-canary":
+        expected_instance = run.get("peer_instances", {}).get("aws", "")
+        completed = (run.get("passed") is True and run.get("cleanup_verified") is True
+                     and run.get("cleanup", {}).get("aws", {}).get("verified_absent") is True
+                     and run.get("local_access_keys", {}).get("aws", {}).get("verified_absent") is True
+                     and type(expected_instance) is str and re.fullmatch(r"i-(?:[0-9a-f]{8}|[0-9a-f]{17})", expected_instance))
+    else:
+        completed = (run.get("scope") == "aws-native-linux-vm" and run.get("aws_source_ready") is True
+                     and run.get("aws_cleanup_verified") is True)
+    if (not completed
             or run.get("aws_account") != ACCOUNT or run.get("aws_region") != REGION
-            or any(run.get(key) is not True for key in ("provisioning_started", "aws_source_ready", "aws_cleanup_verified"))
+            or run.get("provisioning_started") is not True
             or type(price_records) is not dict or price_records.keys() != METERS.keys()):
         raise ContractError("The cleaned personal AWS trial and all configured footprint rates are required")
     start, end = (_timestamp(run[key]) for key in ("started_at", "completed_at"))

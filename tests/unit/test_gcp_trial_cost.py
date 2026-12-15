@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,35 @@ def test_gcp_observed_footprint_estimates_only_the_three_verified_meters(inputs)
     assert report["authorizes_execution"] is False
     assert project not in str(report)
     assert "8.8.8.8" not in str(report)
+
+
+def test_completed_cross_cloud_run_uses_only_its_own_observed_gcp_footprint(inputs):
+    estimator, run, footprint, prices, project = inputs
+    earlier = run["instance"]
+    run.update(scope="direct-private-order-canary", peer_instances={"gcp": earlier}, passed=True, cleanup_verified=True,
+               cleanup={"gcp": {"verified_absent": True}}, local_access_keys={"gcp": {"verified_absent": True}})
+    now = datetime(2026, 12, 15, 1, tzinfo=UTC)
+    assert estimator.estimate(run, footprint, prices, project=project, now=now)["billed_cost_verified"] is False
+    for receipt in (run | {"peer_instances": {"gcp": "9999"}}, run | {"cleanup_verified": False}):
+        with pytest.raises(ContractError):
+            estimator.estimate(receipt, footprint, prices, project=project, now=now)
+
+
+def test_footprint_capture_reads_ownership_and_omits_vm_metadata(inputs):
+    _, run, footprint, _, _ = inputs
+    from capture_cloud_trial_footprint import observe
+
+    rows = footprint["provider_records"]
+    rows["instances"]["metadata"] = {"items": [{"key": "startup-script", "value": "private-fixture-input"}]}
+    calls = []
+    source = SimpleNamespace(resources=("instances", "disks"), run_id=run["run_id"], describe=rows.get,
+                             owned=lambda resource, row: calls.append((resource, row["name"])))
+    stamp = datetime(2026, 12, 15, 0, 3, tzinfo=UTC)
+    reported = observe(source, run["instance"], clock=lambda: stamp)
+    assert calls == [(kind, rows[kind]["name"]) for kind in ("instances", "disks")]
+    assert "private-fixture-input" not in str(reported)
+    with pytest.raises(RuntimeError, match="differs from the trial receipt"):
+        observe(source, "9999", clock=lambda: stamp)
 
 
 @pytest.mark.parametrize(("case", "message"), [

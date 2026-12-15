@@ -45,11 +45,20 @@ def pinned_input(path, fingerprint):
 
 def verified_footprint(run, sample, *, project, start, end):
     run_id = run["run_id"]
+    if run.get("scope") == "direct-private-order-canary":
+        completed = (run.get("passed") is True and run.get("cleanup_verified") is True
+                     and run.get("cleanup", {}).get("gcp", {}).get("verified_absent") is True
+                     and run.get("local_access_keys", {}).get("gcp", {}).get("verified_absent") is True)
+        expected_instance = run.get("peer_instances", {}).get("gcp")
+    else:
+        completed = (run.get("scope") == SCOPE and run.get("gcp_source_ready") is True
+                     and run.get("gcp_cleanup_verified") is True)
+        expected_instance = run.get("instance")
     if (not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project)
             or not re.fullmatch(r"[0-9a-f]{12}", run_id)
-            or (run["scope"], run["gcp_project"], run["gcp_zone"]) != (SCOPE, project, ZONE)
-            or any(run.get(key) is not True for key in
-                   ("provisioning_started", "gcp_source_ready", "gcp_cleanup_verified"))):
+            or (run["gcp_project"], run["gcp_zone"]) != (project, ZONE)
+            or run.get("provisioning_started") is not True or not completed
+            or type(expected_instance) is not str or not re.fullmatch(r"[0-9]{1,24}", expected_instance)):
         raise ContractError("An exact, cleaned personal Compute Engine trial is required")
     observed = timestamp(sample["observed_at"])
     if (sample["format"] != "gcp_owned_compute_footprint_observation_v1"
@@ -68,7 +77,7 @@ def verified_footprint(run, sample, *, project, start, end):
             raise ContractError("Provider resource scope differs")
     image = COMPUTE_API + "debian-cloud/global/images/" + GCE_IMAGE
     license = COMPUTE_API + "debian-cloud/global/licenses/debian-13-trixie"
-    if (vm["id"] != run["instance"] or vm["status"] != "RUNNING"
+    if (vm["id"] != expected_instance or vm["status"] != "RUNNING"
             or vm["machineType"] != zonal + "/machineTypes/e2-small"
             or vm["scheduling"]["provisioningModel"] != "STANDARD"
             or vm["scheduling"]["preemptible"] is not False
