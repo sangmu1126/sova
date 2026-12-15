@@ -108,3 +108,28 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 `00b9387`의 로컬 브라우저 시험은 원본에 계속 쓰는 동안 세 주문을 TLS 논리 복제로 목적지에서 읽었다. 이전과 별도 승인 복귀를 마친 뒤 주문 7건을 대조했고 임시 발행·슬롯·구독과 전용 DB를 제거했다. `local-online-cdc-recheck/browser/run.json`의 SHA-256은 `92bf142158367860424d3e940beb3772f76bf62cced3eb84f8d152d12bcb54c6`이다.
 
 같은 흐름을 개인 AWS에서 시작한 `5c569b4`의 첫 시험은 EC2 콘솔의 초기 비ASCII 출력 처리에서 멈췄다. 앱 기동·클라이언트 시험 전에 멈췄으며, 전용 AWS 자원과 로컬 임시 키의 회수를 확인했다. `e99a1b5`는 초기에는 형식이 섞인 출력이 나올 수 있으므로 정확한 실행의 호스트 키와 패키지 준비 표식이 나올 때까지 기다리게 했다. 현재 실제 AWS 온라인 복제 결과는 미검증으로 남겨 둔다. `aws-online-source/aws-source/result.json`의 SHA-256은 `6d4eb1a012d0cc4d340182901e5386c2d1486518d258e93ea60d7bdbeac778e6`이다.
+
+## 첫 상태 조회 62ms 지연에서 125ms 주문 시험 반복
+
+첫 상태 조회만 62ms 늦추고 네 Linux 발행기의 주문 도착 간격은 125ms로 유지했다. 두 실행 모두 주문 3,600건을 처음에 접수·확정했고 독립 목적지 DB에서 금액과 영수증이 일치했다. 기능 시험은 실행마다 15개를 통과했고 시험 전용 자원을 회수했다.
+
+| 실행 | 기한 내 첫 전송 | 최장 첫 전송 | 쓰기 정지 상한 |
+| --- | ---: | ---: | ---: |
+| `separated` | 3,590 / 3,600 | 362.01ms | 587ms |
+| `separated-repeat` | 3,591 / 3,600 | 294.92ms | 575ms |
+
+두 실행 모두 전송 시간 기준은 미충족이다. 두 번째 반복에서 늦은 9건은 모두 기존 연결을 사용했다. 타이머 실행이 늦은 요청과 발행 작업을 시작한 뒤 전송이 늦은 요청을 확인했다. 이 반복에서 발행기 CPU 할당량 제한은 기록되지 않았다. 첫 상태 조회 지연이 없는 대조 실행은 앞선 시계 교정에서 불확실성이 30ms를 초과해 실제 부하를 시작하지 않았다. 두 조건 간 개선 여부는 확인하지 못했다.
+
+원문은 `intake-status-pacing-comparison` 아래 각 실행의 `run.json`과 `durable-order-independent-arrivals.json`이다. 실행 SHA-256은 대조·첫 실행·반복 순으로 `293d88260a6dfe7bbfaf9af8cca7b6545af7845ee981b850cc4319463f1d2564`, `db45eb7a8879bee5911025ce466f0e0e55737cac962162d027e06dacc783a591`, `fe29524f693193a22ab607f7812e0fd38ad247bf35cf1d93c079d3ca8db3db47`이다. `7c4b89e`는 같은 30ms 기준 아래 사전에 정한 시간 범위에서 교정 표본을 추가로 받는다. 앞선 세 실행에 이 변경을 소급 적용하지 않는다.
+
+## Key Vault 버전 대조와 로컬 보호 API
+
+`eca8caa`의 전용 TLS PostgreSQL에서 통제된 Key Vault 관측값을 같은 계획의 버전 지문과 대조했다. 계획에 독립 검증 채널을 넣기 전 등록을 거부했다. 다른 실행·버전과 최근 보류 이후에 갱신되지 않은 증거를 거부했고, 검증자가 제출한 서명 파일을 `201`로 받은 뒤 같은 파일에 동일한 영수증을 반환했다. 감사자에게는 확인된 비밀 버전 1개의 건수만 표시했다. Azure API에 실제 요청을 보내거나 자원을 만들지 않았다.
+
+같은 모음의 별도 HTTPS 관측 하나가 등록된 요청 시간 기준을 넘겼다. 프로그램 전체 판정은 11개 중 10개 통과로 미충족이며 시험 DB를 제거했다. `azure-vault-gate-fixed/results/azure-vault-parity-acceptance.json`의 SHA-256은 `3374f379961a165dd16ec75f5547c58034b234150a6f55bca5a3bc33d9abf347`, 전체 실행은 `9c3e32a1e6ecf9e6124268e573d54cb89a018d0a6bddbb766450e6eeb1844ad4`다.
+
+## AWS와 GCP의 DNS 전환 보호 조건
+
+Route 53과 Cloud DNS에서 한 개 IPv4를 가진 단순 A 레코드만 전환 경로로 사용한다. 등록 주소와 공급자가 확인한 응답이 일치해야 변경을 시작한다. 전환 대상 밖 주소, 여러 주소를 반환하는 설정, 가중치·건강 검사 등 별도 정책, 아직 확정되지 않은 이전 변경은 쓰기를 막는다. 변경은 이전 레코드와 일치하는 삭제와 생성의 원자적 묶음으로 제출한다. 이 범위는 DNS 제어와 관측이며 고객 캐시와 HTTPS 요청 성공은 별도 근거가 필요하다. [Route 53 변경 API](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html) · [Cloud DNS 변경 API](https://cloud.google.com/dns/docs/reference/rest/v1/changes/create)
+
+개인 GCP의 전용 공개 존 두 개에서 전환 후 권한 서버 응답과 외부에서 바뀐 주소의 자동 덮어쓰기 거부를 확인했다. 두 시험을 통과하고 이번 존 0개를 조회로 확인했다. 개인 AWS의 첫 실행은 위임하지 않은 새 존에서 빈 주소를 확인하는 단계에서 멈췄다. 그 실행에서도 이번 존 0개를 확인했다. `dns-live-gcp/result.json`과 `dns-live-aws/result.json`의 SHA-256은 각각 `c94f26b8e1ff04b038ba014f59b7a557171c322650d9c92f193bc78f5a3822f6`, `e4de21e1c0160f5cc4a08a00eadba2b2d8c33a9fb787302ec5485da110db77a9`다. DNS 조회 비용과 GCP의 존 사용료는 공급자 과금 기준에 따른다. [Route 53 요금](https://aws.amazon.com/route53/pricing/) · [Cloud DNS 요금](https://cloud.google.com/dns/pricing)
