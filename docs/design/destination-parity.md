@@ -44,6 +44,10 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `12ffe43`은 등록된 GCS HTTPS 주소와 버킷으로 업로드 세션을 제한한다. `d020990`은 분할 전송마다 GCS가 확인한 마지막 바이트를 검사하고, 완료 응답의 버킷·객체명·바이트 수를 대조한다. 잘못된 주소로 본문을 보내려는 입력, 누락되거나 짧은 전송 확인, 다른 객체의 완료 응답을 포함해 단위 시험 28개가 통과했다. 고정된 `d020990`의 실제 S3↔GCS 복사에서 8,388,864바이트 파일의 분할 전송과 빈 파일도 검증했다. 양쪽 전용 버킷을 다시 모두 회수했다. 보고서 SHA-256은 `81c81abf7cba73692c3e31ae1ec758bec6672fe8ecdec3fc427482a7cca4c925`다. [Google Cloud Storage 분할 업로드](https://docs.cloud.google.com/storage/docs/performing-resumable-uploads)
 
+`1e87925`는 목적지가 태그를 지원하지 않으면 옮길 전체 객체 목록을 쓰기 전에 검사한다. 실제 HTTPS 시험에서 기존 코드는 뒤쪽의 태그 파일을 거부하기 전에 앞선 객체 네 개를 목적지에 올렸다. 수정 뒤에는 기존 목적지 파일만 남았고 내용도 유지됐다. 검증 XML SHA-256은 `042871e30c76950a9b65d79ebcacb7cf4dff031194d2da00835b231495a822cd`다.
+
+`e9c6b04`는 Cloud Storage의 반복 페이지와 잘못된 버킷·진행 중 업로드 목록을 거부한다. 단위 시험 77개가 통과했다. 고정 리비전으로 실제 S3와 GCS에서 왕복 복사했고, GCS 개별 페이지로 같은 객체의 두 버전을 읽었다. 진행 중인 시험 업로드를 실제로 조회·취소하고 목록이 빈 상태를 확인했다. 태그 제한에 걸린 복사에서는 먼저 정렬되는 태그 없는 파일도 목적지에 쓰이지 않았다. 두 비공개 버킷과 보존 버전을 모두 회수했다. 보고서 SHA-256은 `0e15f3d6ca1b330a2b8049ec68be39484fad9bb2d19e34d7d84c20ad5245fb09`다. [GCS 객체 목록 페이지 처리](https://docs.cloud.google.com/storage/docs/paginate-results) · [GCS 진행 중인 분할 업로드 조회](https://docs.cloud.google.com/storage/docs/xml-api/get-bucket-uploads)
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
