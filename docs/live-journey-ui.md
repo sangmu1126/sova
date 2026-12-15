@@ -20,3 +20,11 @@
 - 브라우저 재생은 UI 검증이다. 운영 이전·공유 앱 공격 대응·운영 SSE 인수 결과로 사용하지 않는다.
 
 비공개 증거는 `team-bravo/.local-notes/validation/live-journey-ui-20261108/`에 보존한다. 실제 자원 식별자와 화면 캡처는 공개 저장소에 포함하지 않는다.
+
+## 개인 Sova의 계획 상태 변경 알림
+
+콘솔은 계획을 열면 해당 계획의 SSE 연결을 시작한다. 서버는 권한과 토큰 유효 기간을 다시 확인하고, 바뀐 상태의 해시만 전송한다. 콘솔이 알림을 받으면 기존 인증 상태 API에서 최신 상태를 읽는다. 연결 오류가 나면 정기 조회가 계속되며, 다시 연결할 때 마지막으로 받은 변경 ID를 전달한다. 변경 알림에는 계획 데이터와 실행 권한을 넣지 않는다.
+
+`142b7dc`에서 Chromium, Keycloak, 전용 TLS PostgreSQL을 연결해 이전과 복귀를 실행했다. 첫 SSE 요청에 503을 반환해도 화면이 상태를 갱신했고, 재연결 뒤에는 독립 승인자의 변경 알림을 화면이 받았다. 인증 만료 뒤 다시 로그인하면 같은 계획을 열 수 있었다. 전용 DB를 정리했다.
+
+실행 기록은 `local-dev-records/sova-dec15-next.dGIJIc/live-plan-sse-verified-browser.DtGIex/browser-failback/run.json`에 있다. SHA-256은 `cf21b14e20deba5bc07c091dfb0caf8a15cc8e67431cf6a48e5aa5f11687c662`다. 고객 프록시의 응답 버퍼링과 동시 연결 한도는 배포 환경에서 별도로 확인한다.
