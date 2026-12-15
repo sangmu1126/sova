@@ -54,6 +54,10 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `1324e13`의 차단과 검증은 버킷이 같은 목록의 마지막 페이지까지 확보해야 진행한다. 진행 중인 멀티파트 업로드와 과거 버전의 키·식별자 중복을 거부한다. 버전 목록의 최신 객체와 실제 복사 대상도 대조한다. 버전 관리가 꺼져 있어도 기존 저장 세대를 확인한다. [Amazon S3 버전 목록](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) · [Amazon S3 분할 업로드 목록](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html)
 
+`3a98fa5`부터 객체 복사 직전에 목적지 쓰기 차단과 진행 중 업로드가 없는지 다시 확인한다. 오프라인 복사와 마지막 변경 반영은 원본의 쓰기 차단과 미완료 업로드도 다시 확인한다. 최초 동기화 동안에는 원본의 정상 업무 쓰기를 허용한다. 직전 조건을 재검증할 수 없으면 복사를 시작하지 않는다.
+
+기준 소스에서는 원본이나 목적지의 쓰기가 다시 열렸거나 목적지 업로드가 남아 있을 때 복사를 거부하는 시험 여섯 건이 실패했다. 수정본은 실제 HTTPS Versity 두 곳의 전체 43개 시험을 통과했다. 이미 있던 목적지 내용은 거부 뒤에도 유지됐고 진행 중이던 업로드는 시험 코드에서 회수했다. 두 실행의 컨테이너와 볼륨이 남지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff` 아래 `storage-copy-fence-baseline.csIaUa/results.xml`, `storage-copy-fence-verified.vjWbyM/results.xml`에 있다. SHA-256은 각각 `6a85cce6b78b5d8c96ccb4f0fee7ea4500e30735ece34147d9728e91dbbbffa2`, `56b2c9245516ab48791bb79087c66fa19a2c5bb43b10dbe5dfa758ccb2bb57a3`이다.
+
 실제 개인 GCS에서 버전 관리를 끈 뒤 한 객체의 최신·이전 세대 두 개가 모두 남았다. 현재 객체를 AWS에서 읽을 수 있었지만 보존 범위가 맞지 않아 최종 판정은 `UNKNOWN`이었다. 합성 객체를 담은 양쪽 비공개 버킷과 남은 버전은 회수했다. TLS Versity 회귀 37개에서 불완전한 목록, 다른 버킷의 목록, 현재 버전 누락을 거부했고 단위 시험 43개가 통과했다. 클라우드 보고서 SHA-256은 `1dfbe4fcfa1c7389e0a704f8f2a8616f78c561febfbfc27a110b823bf88833ef`, Versity 결과 XML은 `42c340f613a7896211022e9a46f15d3ec0ac69cecc25ae128e5b7f7833cb1063`다.
 
 ## 2026-11-02 구현 경계
