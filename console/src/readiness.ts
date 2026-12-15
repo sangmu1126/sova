@@ -18,6 +18,16 @@ export interface ServiceLevelProof {
   after: SloWindow;
 }
 
+interface RetainedRestoreProof {
+  recovered_rows: number;
+  excluded_later_rows: number;
+  recovery_ms: number;
+  maximum_recovery_ms: number;
+  recovery_point_gap_ms: number;
+  maximum_recovery_point_gap_ms: number;
+  retain_until: string;
+}
+
 export interface ReadinessRequirement {
   id: string;
   objective: string;
@@ -44,6 +54,7 @@ export interface ReadinessRequirement {
       };
     };
     service_level?: ServiceLevelProof;
+    retained_restore?: RetainedRestoreProof;
   };
 }
 export interface ReadinessArea {
@@ -235,6 +246,41 @@ function serviceLevel(value: unknown, observedAt: number) {
   );
 }
 
+function retainedRestore(value: unknown, proofExpires: number) {
+  if (!object(value) || Object.keys(value).length !== 7) return false;
+  const {
+    recovered_rows,
+    excluded_later_rows,
+    recovery_ms,
+    maximum_recovery_ms,
+    recovery_point_gap_ms,
+    maximum_recovery_point_gap_ms,
+    retain_until,
+  } = value;
+  return (
+    [
+      recovered_rows,
+      excluded_later_rows,
+      recovery_ms,
+      maximum_recovery_ms,
+      recovery_point_gap_ms,
+      maximum_recovery_point_gap_ms,
+    ].every(
+      (number) =>
+        typeof number === "number" &&
+        Number.isSafeInteger(number) &&
+        number >= 0,
+    ) &&
+    Number(recovered_rows) > 0 &&
+    Number(excluded_later_rows) > 0 &&
+    Number(recovery_ms) > 0 &&
+    Number(recovery_ms) <= Number(maximum_recovery_ms) &&
+    Number(recovery_point_gap_ms) <= Number(maximum_recovery_point_gap_ms) &&
+    typeof retain_until === "string" &&
+    Date.parse(retain_until) >= proofExpires
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -263,7 +309,12 @@ function currentProof(
       (req.id === "cost_observability:post-change-slo" &&
         p.verifier === "post-change-slo-v1" &&
         req.result === "pass" &&
-        serviceLevel(p.service_level, Date.parse(p.observed_at))))
+        serviceLevel(p.service_level, Date.parse(p.observed_at)))) &&
+    (p.retained_restore === undefined ||
+      (req.id === "destination:restore" &&
+        p.verifier === "destination-restore-v1" &&
+        req.result === "pass" &&
+        retainedRestore(p.retained_restore, Date.parse(p.valid_until))))
   );
 }
 

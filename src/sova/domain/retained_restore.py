@@ -1,6 +1,7 @@
 """Validate a run-bound, independently observed restore from retained backup bytes."""
 
 from datetime import datetime, timedelta
+from math import ceil
 
 from sova.domain.contracts import ContractError, digest, utc
 from sova.domain.evidence import VerificationResult
@@ -68,3 +69,13 @@ def require_bound_observation(record, program, operations, observation, *, captu
             or last_commit - recovery_point > timedelta(milliseconds=policy["maximum_recovery_point_gap_ms"])
             or retained - verified < timedelta(seconds=policy["minimum_retention_seconds"])):
         raise ContractError("Retained restore timing or retention does not meet the service contract")
+
+
+def public_summary(observation, operations):
+    policy = operations[POLICY_FIELD]
+    recovery_point, last_commit, start, verified, retained = (_time(observation, key) for key in _TIMESTAMPS)
+    millisecond = timedelta(milliseconds=1)
+    return {"recovered_rows": observation["recovered_rows"], "excluded_later_rows": observation["excluded_later_rows"],
+            "recovery_ms": ceil((verified - start) / millisecond), "maximum_recovery_ms": policy["maximum_recovery_ms"],
+            "recovery_point_gap_ms": ceil((last_commit - recovery_point) / millisecond),
+            "maximum_recovery_point_gap_ms": policy["maximum_recovery_point_gap_ms"], "retain_until": retained.isoformat()}

@@ -384,3 +384,53 @@ it("shows comparable service level windows only on the matching obligation", () 
   };
   expect(() => readiness(f, now)).toThrow();
 });
+
+it("shows retained restore proof only within the registered recovery limits", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const expected = {
+    ...f.catalog[2].requirements[0],
+    id: "destination:restore",
+    verifier: "destination-restore-v1",
+  };
+  f.catalog[2].requirements[0] = expected;
+  const area = f.report.areas[2];
+  area.fully_verified = true;
+  const observed = {
+    recovered_rows: 7,
+    excluded_later_rows: 1,
+    recovery_ms: 3000,
+    maximum_recovery_ms: 4000,
+    recovery_point_gap_ms: 900,
+    maximum_recovery_point_gap_ms: 1000,
+    retain_until: new Date(now + 60_000).toISOString(),
+  };
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: expected.verifier,
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    retained_restore: observed,
+  };
+  const result = {
+    ...expected,
+    result: "pass",
+    evidence_id: "retained-proof",
+    proof,
+  };
+  area.requirements[0] = result;
+  expect(
+    readiness(f, now).report?.areas[2].requirements[0].proof?.retained_restore
+      ?.recovered_rows,
+  ).toBe(7);
+  for (const invalid of [
+    { recovery_ms: 4001 },
+    { recovery_point_gap_ms: 1001 },
+    { retain_until: new Date(now + 8000).toISOString() },
+  ]) {
+    result.proof = { ...proof, retained_restore: { ...observed, ...invalid } };
+    expect(() => readiness(f, now)).toThrow();
+  }
+});

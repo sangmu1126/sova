@@ -372,7 +372,12 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
             submit(index, facts, 422)
         assert read()["result"] == "unknown"
         submit(len(invalid), measurement, 201)
-        assert read()["result"] == "pass"
+        result = read()
+        assert result["result"] == "pass"
+        assert result["proof"]["retained_restore"] == {
+            "recovered_rows": 12, "excluded_later_rows": 1, "recovery_ms": 3000, "maximum_recovery_ms": 4000,
+            "recovery_point_gap_ms": 900, "maximum_recovery_point_gap_ms": 1000, "retain_until": measurement["retain_until"],
+        }
         # A newer legacy-format artifact can also arrive through server-side
         # ingestion. The live query must not reuse the older accepted PASS.
         stale, raw = submit(len(invalid) + 1, invalid[0], 422)

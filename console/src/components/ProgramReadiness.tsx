@@ -226,6 +226,30 @@ export function ProgramReadiness({
                             value={req.proof.service_level}
                           />
                         )}
+                        {current && req.proof?.retained_restore && (
+                          <small>
+                            보존 백업 복구{" "}
+                            {req.proof.retained_restore.recovered_rows.toLocaleString(
+                              "ko-KR",
+                            )}
+                            건 · 지정 시점 이후{" "}
+                            {req.proof.retained_restore.excluded_later_rows.toLocaleString(
+                              "ko-KR",
+                            )}
+                            건 제외
+                            <br />
+                            복구 시간 {
+                              req.proof.retained_restore.recovery_ms
+                            } / {req.proof.retained_restore.maximum_recovery_ms}
+                            ms · 기준 시점 차이{" "}
+                            {req.proof.retained_restore.recovery_point_gap_ms} /{" "}
+                            {
+                              req.proof.retained_restore
+                                .maximum_recovery_point_gap_ms
+                            }
+                            ms
+                          </small>
+                        )}
                         {current && req.proof?.client_completion && (
                           <small>
                             요청 {req.proof.client_completion.requests}건 완료 ·
