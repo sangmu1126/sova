@@ -42,7 +42,7 @@ class ConsultationBrowser:
 
 
 @contextmanager
-def consultation_browser(stores, objects, invite, directory):
+def consultation_browser(stores, objects, invite, directory, *, attachments=None):
     node, executable, tools, haproxy = (os.environ[name] for name in (
         "SOVA_TEST_CONSULTATION_BROWSER_NODE", "SOVA_TEST_CONSULTATION_BROWSER_EXECUTABLE",
         "SOVA_TEST_CONSULTATION_BROWSER_TOOLS", "SOVA_TEST_WORKSPACE_HAPROXY",
@@ -121,7 +121,8 @@ backend unavailable
                 assert process.stdin is not None
                 with process.stdin as pipe:
                     json.dump({"tools": tools, "executable": executable, "certificate": str(leaf),
-                               "origin": origin, "invite": invite, "directory": str(directory)}, pipe)
+                               "origin": origin, "invite": invite, "directory": str(directory),
+                               "attachments": attachments}, pipe)
                 yield ConsultationBrowser(process, directory, edge)
             finally:
                 if process.poll() is None:

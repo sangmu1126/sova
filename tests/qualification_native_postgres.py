@@ -230,6 +230,19 @@ def owned_object_storage(parser):
     return env, ca
 
 
+def encrypted_attachment_environment(parser, openbao_sha256):
+    env, storage_ca = owned_object_storage(parser)
+    openbao = Path(os.environ.get("SOVA_TEST_OPENBAO_BINARY", ""))
+    if (not openbao.is_absolute() or not openbao.is_file()
+            or not re.fullmatch(r"[a-f0-9]{64}", openbao_sha256 or "")):
+        parser.error("Encrypted attachment tests require pinned native OpenBao")
+    with openbao.open("rb") as executable:
+        if file_digest(executable, "sha256").hexdigest() != openbao_sha256:
+            parser.error("OpenBao binary differs from the qualification pin")
+    env.update({"SOVA_TEST_OPENBAO_BINARY": str(openbao), "SOVA_TEST_AGENT_MTLS": "1"})
+    return env, storage_ca
+
+
 def main(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-bin", type=Path, required=True)
@@ -285,7 +298,11 @@ def main(argv=None):
     parser.add_argument("--local-model-config", type=Path)
     parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
     parser.add_argument("--openbao-sha256")
+    parser.add_argument("--encrypted-consultation", action="store_true",
+                        help="Verify browser WSS and encrypted attachments in the same transition")
     args = parser.parse_args(argv)
+    if args.encrypted_consultation and args.suite != "consultation-wss":
+        parser.error("The encrypted consultation browser profile requires the consultation-wss suite")
     if args.local_model_quality and args.suite != "ai-model":
         parser.error("Model quality assessment is supported only in the ai-model suite")
     if args.scanner_order_workload and args.suite != "scanned-runtime":
@@ -374,16 +391,7 @@ def main(argv=None):
         )
         selector = None
     elif args.suite in ("attachment-rotation", "attachment-browser", "consultation-transition"):
-        suite_env, storage_ca = owned_object_storage(parser)
-        openbao = Path(os.environ.get("SOVA_TEST_OPENBAO_BINARY", ""))
-        if (not openbao.is_absolute() or not openbao.is_file()
-                or not re.fullmatch(r"[a-f0-9]{64}", args.openbao_sha256 or "")):
-            parser.error("Encrypted attachment tests require pinned native OpenBao")
-        with openbao.open("rb") as executable:
-            if file_digest(executable, "sha256").hexdigest() != args.openbao_sha256:
-                parser.error("OpenBao binary differs from the qualification pin")
-        suite_env["SOVA_TEST_OPENBAO_BINARY"] = str(openbao)
-        suite_env["SOVA_TEST_AGENT_MTLS"] = "1"
+        suite_env, storage_ca = encrypted_attachment_environment(parser, args.openbao_sha256)
         if args.suite == "attachment-rotation":
             tests = ("tests/integration/test_onprem_object_encryption.py",)
             selector, suite_timeout = ("storage_credentials_rotate_without_restarting or "
@@ -421,14 +429,20 @@ def main(argv=None):
         if find_spec("websockets") is None:
             parser.error("Install the project's locked demo dependencies for native WebSocket serving")
         tests = ("tests/integration/test_consultation_data_transition.py",)
-        selector = "websocket-browser"
-        suite_env = {
+        if args.encrypted_consultation:
+            suite_env, storage_ca = encrypted_attachment_environment(parser, args.openbao_sha256)
+            if storage_ca is None:
+                parser.error("The encrypted consultation browser requires direct TLS object storage")
+            selector = "encrypted-websocket-browser"
+        else:
+            selector = "websocket-browser and not encrypted-websocket-browser"
+        suite_env.update({
             "SOVA_TEST_CONSULTATION_WSS": "1",
             "SOVA_TEST_WORKSPACE_HAPROXY": str(args.journey_haproxy),
             "SOVA_TEST_CONSULTATION_BROWSER_TOOLS": str(args.browser_tools),
             "SOVA_TEST_CONSULTATION_BROWSER_NODE": str(args.browser_node),
             "SOVA_TEST_CONSULTATION_BROWSER_EXECUTABLE": str(args.browser_executable),
-        }
+        })
     elif args.suite == "ai-transport":
         tests = ("tests/integration/test_hosted_ai_text.py", "tests/integration/test_private_model_transport.py",
                  "tests/unit/test_ai_local_route.py")
@@ -582,7 +596,7 @@ def main(argv=None):
         "missing_client_certificate_denied": transport_denials,
     }
     generated = []
-    if args.suite in ("attachment-rotation", "attachment-browser", "consultation-transition"):
+    if args.suite in ("attachment-rotation", "attachment-browser", "consultation-transition") or args.encrypted_consultation:
         report["s3_tls_path"] = "direct" if storage_ca is not None else "relay"
     if args.suite == "authority":
         report["s3_tls_path"] = "direct" if storage_ca is not None else "http-fixture"
@@ -706,7 +720,7 @@ def main(argv=None):
     if args.suite == "consultation":
         sources.extend(sorted((repo / "examples/consultation").glob("*.py")))
         sources.append(repo / "tests/postgres_fixtures.py")
-    if args.suite == "consultation-transition":
+    if args.suite == "consultation-transition" or args.encrypted_consultation:
         report["openbao_sha256"] = args.openbao_sha256
     if consultation_replication:
         sources.extend(sorted((repo / "examples/consultation").glob("*.py")))
@@ -1103,6 +1117,11 @@ def main(argv=None):
                                 and report["target_clock_checks"]["passed"] and evidence.is_file())
             if evidence.is_file():
                 report["consultation_wss_sha256"] = sha256(evidence.read_bytes()).hexdigest()
+            if args.encrypted_consultation:
+                transition = output / "encrypted-consultation-transition.json"
+                report["passed"] = report["passed"] and transition.is_file()
+                if transition.is_file():
+                    report["encrypted_consultation_transition_sha256"] = sha256(transition.read_bytes()).hexdigest()
         if args.suite == "alert-delivery":
             receipts = {}
             for key, label in (("database", "application"), ("attachment", "attachment")):

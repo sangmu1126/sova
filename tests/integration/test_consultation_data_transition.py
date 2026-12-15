@@ -8,6 +8,7 @@ uses explicit fixture-owner SQL.
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,7 @@ TABLES = tuple(
         pytest.param(True, False, False, id="independent-clusters"),
         pytest.param(True, True, False, id="independent-encrypted-destination"),
         pytest.param(True, False, True, id="independent-websocket-browser"),
+        pytest.param(True, True, True, id="independent-encrypted-websocket-browser"),
     ],
 )
 def test_committed_messages_files_and_sessions_survive_controlled_database_transition(
@@ -159,20 +161,9 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         }
         committed = source.post(f"/api/rooms/{room}/messages", json=first)
         assert committed.status_code == 200
-        browser = None
-        if websocket_browser:
-            from examples.consultation.operator import invite as issue_invite
-            from qualification_consultation_websocket import consultation_browser
-
-            directory = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "consultation-wss"
-            directory.mkdir(mode=0o700)
-            with psycopg.connect(pair.dsns["source"], autocommit=True) as owner:
-                browser_invite = issue_invite(owner, "consultation", invite["user_id"],
-                                              datetime.now(UTC) + timedelta(minutes=2))
-            browser = stack.enter_context(consultation_browser(stores, objects, browser_invite, directory))
-            browser.wait("source-stream-ready")
-        attachment = str(uuid4())
+        attachment, new_attachment = str(uuid4()), str(uuid4())
         file_data = b"synthetic customer attachment"
+        new_file = b"synthetic file created after target activation"
         assert (
             source.put(
                 f"/api/rooms/{room}/attachments/{attachment}",
@@ -184,6 +175,29 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             ).status_code
             == 200
         )
+        browser = None
+        if websocket_browser:
+            from examples.consultation.operator import invite as issue_invite
+            from qualification_consultation_websocket import consultation_browser
+
+            directory = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "consultation-wss"
+            directory.mkdir(mode=0o700)
+            with psycopg.connect(pair.dsns["source"], autocommit=True) as owner:
+                browser_invite = issue_invite(owner, "consultation", invite["user_id"],
+                                              datetime.now(UTC) + timedelta(minutes=2))
+            attachments = None
+            if encrypted_target:
+                attachments = {
+                    label: {"path": f"/api/rooms/{room}/attachments/{key}",
+                            "sha256": sha256(content).hexdigest()}
+                    for label, key, content in (
+                        ("original", attachment, file_data), ("target", new_attachment, new_file),
+                    )
+                }
+            browser = stack.enter_context(consultation_browser(
+                stores, objects, browser_invite, directory, attachments=attachments,
+            ))
+            browser.wait("source-stream-ready")
         staged = None
         late_attachment = None
         late_content = b"synthetic file committed after the online copy"
@@ -394,8 +408,6 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             )
         assert source.get("/health").status_code == 503
         # Newly created target file/data must survive recovery too.
-        new_attachment = str(uuid4())
-        new_file = b"synthetic file created after target activation"
         assert (
             target.put(
                 f"/api/rooms/{room}/attachments/{new_attachment}",
@@ -530,6 +542,12 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             assert observation["displayed_messages"] == 4 and observation["post_recovery_submission"] == 200
             assert observation["confirmed_revocation_cleared_session"] is True
             assert observation["additional_reconnects_after_revocation"] == 0
+            if encrypted_target:
+                assert observation["attachments"] == {
+                    "source_before": True, "target_with_source_offline": True,
+                    "source_after": True, "new_target_file_after_recovery": True,
+                    "download_after_revocation_denied": True,
+                }
             assert source.get(f"/api/rooms/{room}/messages").status_code == 403
         if encrypted_target and (directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS")):
             report = {
@@ -543,7 +561,7 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
                 "verified_recovery_objects": rollback_attachments["attachments_verified"],
                 "verified_prepositioned_objects": attachment_receipt["prepositioned_attachments_verified"],
                 "late_upload_included_in_fenced_copy": objects["source"].get(late_attachment) == late_content,
-                "application_transport": "internal HTTP test client",
+                "application_transport": "native HTTPS/WSS browser" if browser else "internal HTTP test client",
                 "recovery_controller": "fixture-owner SQL",
             }
             (Path(directory) / "encrypted-consultation-transition.json").write_text(

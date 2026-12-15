@@ -75,12 +75,29 @@ try {
     socket.after === after && socket.frames.some((frame) =>
       frame.environment === side && frame.messages.some((message) => message.sequence === sequence)));
   const frameTime = (socket, side) => socket.frames.find((frame) => frame.environment === side).time;
+  const attachments = config.attachments;
+  const verifiedAttachments = {};
+
+  async function verifyAttachment(observation, label) {
+    if (!attachments) return;
+    const { path, sha256 } = attachments[label];
+    const digest = await page.evaluate(async (url) => {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("Attachment returned HTTP " + response.status);
+      const bytes = await response.arrayBuffer();
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }, path);
+    assert.equal(digest, sha256);
+    verifiedAttachments[observation] = true;
+  }
 
   await page.goto(config.origin);
   await page.locator("#invite").fill(config.invite);
   await page.getByRole("button", { name: "접속", exact: true }).click();
   await page.locator("#messages li").first().waitFor();
   const original = await waitFor(() => delivers("source", "1", "0"), "initial source message");
+  await verifyAttachment("source_before", "original");
   await marker("source-stream-ready");
 
   await waitFor(() => original.closedAt, "original WebSocket closing after fencing");
@@ -89,12 +106,15 @@ try {
   await page.locator("#messages li").nth(1).waitFor();
   const forwardGap = frameTime(destination, "target") - original.closedAt;
   assert.ok(forwardGap >= 0 && forwardGap < 22000);
+  await verifyAttachment("target_with_source_offline", "original");
   await marker("target-stream-ready");
 
   await waitFor(() => destination.closedAt, "destination WebSocket closing after fencing");
   await marker("target-stream-closed");
   const returned = await waitFor(() => delivers("source", "3", "2"), "source replay from sequence 2");
   await page.locator("#messages li").nth(2).waitFor();
+  await verifyAttachment("source_after", "original");
+  await verifyAttachment("new_target_file_after_recovery", "target");
   const returnGap = frameTime(returned, "source") - destination.closedAt;
   assert.ok(returnGap >= 0 && returnGap < 22000);
 
@@ -125,6 +145,12 @@ try {
   assert.equal(sockets.length, socketCount);
   assert.equal(await page.locator("#messages li").count(), 0);
   assert.equal(await page.evaluate(() => sessionStorage.getItem("consultation-proof")), null);
+  if (attachments) {
+    const status = await page.evaluate(async (path) =>
+      (await fetch(path, { cache: "no-store" })).status, attachments.original.path);
+    assert.ok(status === 401 || status === 403);
+    verifiedAttachments.download_after_revocation_denied = true;
+  }
   const endings = await page.evaluate(() => window.qualificationSocketEndings);
   assert.equal(endings.filter((code) => code === 1013).length, 2);
   assert.equal(endings.at(-1), 1008);
@@ -135,6 +161,7 @@ try {
     temporary_backend_closures: 2, confirmed_revocation_cleared_session: true,
     revocation_close_code: 1008, additional_reconnects_after_revocation: 0,
     forward_reconnect_ms: Math.round(forwardGap), reverse_reconnect_ms: Math.round(returnGap),
+    ...(attachments ? { attachments: verifiedAttachments } : {}),
   }) + "\n", { flag: "wx", mode: 0o600 });
 } finally {
   await browser.close();
