@@ -516,14 +516,21 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         assert target.get("/health").status_code == 503
         if browser:
             browser.switch("source")
-            observation = browser.result()
-            assert observation["stream_sources"] == ["source", "target", "source"]
-            assert observation["resume_cursors"] == ["0", "1", "2"]
-            assert observation["displayed_messages"] == 4 and observation["post_recovery_submission"] == 200
+            browser.wait("browser-messages-confirmed")
             confirmed = source.get(f"/api/rooms/{room}/messages").json()
             assert confirmed[:3] == [committed.json(), written.json(), after_recovery.json()]
             assert len(confirmed) == 4 and len({row["client_request_id"] for row in confirmed}) == 4
             assert confirmed[-1]["content"] == "합성 상담: 브라우저에서 복귀 이후 확정"
+            with psycopg.connect(pair.dsns["source"], autocommit=True) as owner:
+                assert owner.execute("UPDATE consultation.users SET disabled=true WHERE user_id=%s",
+                                     (invite["user_id"],)).rowcount == 1
+            observation = browser.result()
+            assert observation["stream_sources"] == ["source", "target", "source"]
+            assert observation["resume_cursors"] == ["0", "1", "2"]
+            assert observation["displayed_messages"] == 4 and observation["post_recovery_submission"] == 200
+            assert observation["confirmed_revocation_cleared_session"] is True
+            assert observation["additional_reconnects_after_revocation"] == 0
+            assert source.get(f"/api/rooms/{room}/messages").status_code == 403
         if encrypted_target and (directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS")):
             report = {
                 "distinct_postgres_servers": True,

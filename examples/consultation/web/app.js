@@ -145,9 +145,14 @@ function stream() {
     cursor = data.cursor;
     $("environment").textContent = `현재 응답: ${data.environment}`;
   };
-  current.onclose = () => {
+  current.onclose = (event) => {
     if (version !== generation || socket !== current) return;
     socket=null;
+    if (event?.code === 1008) {
+      clearSession();
+      status("상담 접근 권한을 다시 확인하려면 로그인하세요.");
+      return;
+    }
     $("connection").textContent = "연결 끊김 · 마지막 수신 지점부터 재접속";
     setTimeout(() => {
       if (version === generation && socket === null) stream();
@@ -201,21 +206,33 @@ $("login-form").onsubmit = (event) => {
     .then(() => status(""))
     .catch((e) => status(e.message));
 };
-$("logout").onclick = async () => {
-  try {
-    await api("/api/logout", {});
-  } catch {}
+function clearSession() {
   generation++;
   room = null;
-  if (socket) socket.close();
+  if (socket) {
+    const previous = socket;
+    socket = null;
+    previous.close();
+  }
   proof = "";
+  cursor = "0";
   sessionStorage.removeItem("consultation-proof");
   resetAttachments();
   messages.clear();
   outbox.clear();
+  for (const id of ["messages", "rooms", "attachment"]) $(id).replaceChildren();
+  for (const id of ["identity", "environment", "connection", "room-title", "summary-result"]) $(id).textContent = "";
+  $("content").value = "";
+  $("file").value = "";
   $("workspace").hidden = true;
   $("login").hidden = false;
   $("logout").hidden = true;
+}
+$("logout").onclick = async () => {
+  try {
+    await api("/api/logout", {});
+  } catch {}
+  clearSession();
 };
 $("new-room").onclick = () =>
   void api("/api/rooms", {})

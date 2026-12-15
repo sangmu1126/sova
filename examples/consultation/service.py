@@ -499,7 +499,9 @@ def create_app(
                         return
                 except TimeoutError:
                     pass
-        except (AppError, psycopg.Error):
+        except psycopg.Error:
+            await websocket.close(code=1013)
+        except AppError:
             await websocket.close(code=1008)
         except (WebSocketDisconnect, RuntimeError, OSError):
             return

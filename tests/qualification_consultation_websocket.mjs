@@ -22,6 +22,16 @@ try {
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === config.origin ? route.continue() : route.abort());
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    window.qualificationSocketEndings = [];
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("close", (event) => window.qualificationSocketEndings.push(event.code));
+      }
+    };
+  });
   page.setDefaultTimeout(12000);
   const sockets = [];
   const pageErrors = [];
@@ -108,10 +118,22 @@ try {
     && cookie.secure && cookie.httpOnly && cookie.sameSite === "Strict").length, 1);
   assert.ok(sockets.every((socket) => socket.origin === config.origin.replace(/^https:/, "wss:")));
   assert.deepEqual(pageErrors, []);
+  await marker("browser-messages-confirmed");
+  await page.locator("#login").waitFor({ state: "visible" });
+  const socketCount = sockets.length;
+  await setTimeout(2200);
+  assert.equal(sockets.length, socketCount);
+  assert.equal(await page.locator("#messages li").count(), 0);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("consultation-proof")), null);
+  const endings = await page.evaluate(() => window.qualificationSocketEndings);
+  assert.equal(endings.filter((code) => code === 1013).length, 2);
+  assert.equal(endings.at(-1), 1008);
   await writeFile(join(config.directory, "browser.json"), JSON.stringify({
     browser_authenticated_once: true, stable_tls_origin: true, secure_session_cookie: true,
     stream_sources: ["source", "target", "source"], resume_cursors: ["0", "1", "2"],
     displayed_messages: 4, duplicate_frames: 0, browser_errors: 0, post_recovery_submission: 200,
+    temporary_backend_closures: 2, confirmed_revocation_cleared_session: true,
+    revocation_close_code: 1008, additional_reconnects_after_revocation: 0,
     forward_reconnect_ms: Math.round(forwardGap), reverse_reconnect_ms: Math.round(returnGap),
   }) + "\n", { flag: "wx", mode: 0o600 });
 } finally {

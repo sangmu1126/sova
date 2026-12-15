@@ -64,6 +64,30 @@ test('a pending reconnect cannot replace an already restored connection', async 
 });
 
 
+test("a temporary backend failure keeps the cursor and session for reconnection", async () => {
+  const storage = new Map([["consultation-proof", "synthetic-proof"]]);
+  const b = await browser(undefined, storage);
+  vm.runInContext('cursor = "7"', b.context);
+  b.stream();
+  b.sockets[0].onclose({ code: 1013 });
+  assert.equal(storage.get("consultation-proof"), "synthetic-proof");
+  assert.equal(vm.runInContext("cursor", b.context), "7");
+  assert.equal(b.timers.length, 1);
+});
+
+test("an established policy denial clears private content and stops reconnecting", async () => {
+  const storage = new Map([["consultation-proof", "synthetic-proof"]]);
+  const b = await browser(undefined, storage);
+  vm.runInContext('document.getElementById("messages").append({textContent:"private fixture"});', b.context);
+  b.stream();
+  b.sockets[0].onclose({ code: 1008 });
+  assert.equal(storage.has("consultation-proof"), false);
+  assert.equal(b.elements.get("messages").children.length, 0);
+  assert.equal(b.elements.get("workspace").hidden, true);
+  assert.equal(b.elements.get("login").hidden, false);
+  assert.equal(b.timers.length, 0);
+});
+
 test('adjacent PostgreSQL BIGINT values remain distinct and sort exactly', async () => {
   const b = await browser();
   const rows = ['9007199254740993','9007199254740992'].map(sequence => ({ id: sequence, sequence, content: sequence, environment: 'test', writer_epoch: '1', created_at: '2026-11-02T00:00:00Z' }));
