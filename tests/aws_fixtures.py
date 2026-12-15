@@ -23,6 +23,7 @@ import urllib.request
 from uuid import uuid4
 
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from kind_support import delete_namespace, kind_namespace, kubectl
 from managed_postgres import managed_business
 import pytest
@@ -458,6 +459,46 @@ def _private_alb_certificate(hostname):
     return server, key, ca
 
 
+def _delete_trial_resource(delete, *, retryable, missing, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            delete()
+            return
+        except ClientError as error:
+            code = error.response["Error"]["Code"]
+            if code in missing:
+                return
+            if code not in retryable or time.monotonic() >= deadline:
+                raise
+            time.sleep(3)
+
+
+def _retire_alb_fixture(created, *, ec2, elb, lam, iam, acm):
+    def retire_listener_host(arn):
+        elb.delete_load_balancer(LoadBalancerArn=arn)
+        elb.get_waiter("load_balancers_deleted").wait(LoadBalancerArns=[arn])
+
+    with ExitStack() as cleanup:
+        if group := created.get("sg"):
+            cleanup.callback(_delete_trial_resource, lambda: ec2.delete_security_group(GroupId=group),
+                             retryable={"DependencyViolation"}, missing={"InvalidGroup.NotFound"}, seconds=180)
+        if certificate := created.get("certificate"):
+            cleanup.callback(_delete_trial_resource, lambda: acm.delete_certificate(CertificateArn=certificate),
+                             retryable={"ResourceInUseException"}, missing={"ResourceNotFoundException"}, seconds=120)
+        if role := created.get("role"):
+            cleanup.callback(iam.delete_role, RoleName=role)
+        for name in created["functions"]:
+            cleanup.callback(lam.delete_function, FunctionName=name)
+        for target_group in created["groups"]:
+            cleanup.callback(_delete_trial_resource,
+                             lambda arn=target_group: elb.delete_target_group(TargetGroupArn=arn),
+                             retryable={"ResourceInUse", "ResourceInUseException"},
+                             missing={"TargetGroupNotFound", "TargetGroupNotFoundException"}, seconds=60)
+        if balancer := created.get("alb"):
+            cleanup.callback(retire_listener_host, balancer)
+
+
 @pytest.fixture
 def alb_pair(aws, request):
     """An internet-facing ALB, reachable from this machine only, with a
@@ -546,26 +587,4 @@ def alb_pair(aws, request):
         yield {"elb": elb, "listener": listener, "groups": arns, "url": url, "tokens": tokens,
                "suspend_source": suspend_source, "tls": tls}
     finally:
-        if created.get("alb"):
-            elb.delete_load_balancer(LoadBalancerArn=created["alb"])
-            elb.get_waiter("load_balancers_deleted").wait(LoadBalancerArns=[created["alb"]])
-        for target_group in created["groups"]:
-            for _ in range(12):
-                try:
-                    elb.delete_target_group(TargetGroupArn=target_group)
-                    break
-                except elb.exceptions.ResourceInUseException:
-                    time.sleep(5)
-        for name in created["functions"]:
-            lam.delete_function(FunctionName=name)
-        if created.get("role"):
-            iam.delete_role(RoleName=created["role"])
-        if created.get("certificate"):
-            acm.delete_certificate(CertificateArn=created["certificate"])
-        if created.get("sg"):
-            for _ in range(18):
-                try:
-                    ec2.delete_security_group(GroupId=created["sg"])
-                    break
-                except ec2.exceptions.ClientError:
-                    time.sleep(10)
+        _retire_alb_fixture(created, ec2=ec2, elb=elb, lam=lam, iam=iam, acm=acm)

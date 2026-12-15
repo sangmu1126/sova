@@ -1,7 +1,10 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
+from botocore.exceptions import ClientError
 import pytest
 
+from aws_fixtures import _retire_alb_fixture
 from sova.adapters.aws_alb_route import AlbListenerRoute
 from sova.domain.contracts import ContractError
 
@@ -90,3 +93,26 @@ def test_unowned_rule_and_action_shapes_neither_qualify_nor_change(kind):
     with pytest.raises(ContractError, match="listener does something else"):
         route(world).set("target")
     assert world.changes == []
+
+
+@pytest.mark.parametrize("certificate_error", ["ResourceInUseException", "AccessDeniedException"])
+def test_alb_fixture_cleanup_still_reconciles_other_owned_resources(monkeypatch, certificate_error):
+    calls = []
+
+    def delete_certificate(*, CertificateArn):
+        calls.append(CertificateArn)
+        if calls.count(CertificateArn) == 1:
+            raise ClientError({"Error": {"Code": certificate_error}}, "DeleteCertificate")
+
+    monkeypatch.setattr("aws_fixtures.time.sleep", lambda _: None)
+    options = {"ec2": SimpleNamespace(delete_security_group=lambda GroupId: calls.append(GroupId)),
+               "elb": None, "lam": None, "iam": None,
+               "acm": SimpleNamespace(delete_certificate=delete_certificate)}
+    created = {"certificate": "trial-certificate", "sg": "trial-group", "functions": [], "groups": []}
+    if certificate_error == "ResourceInUseException":
+        _retire_alb_fixture(created, **options)
+        assert calls == ["trial-certificate", "trial-certificate", "trial-group"]
+    else:
+        with pytest.raises(ClientError, match="AccessDeniedException"):
+            _retire_alb_fixture(created, **options)
+        assert calls == ["trial-certificate", "trial-group"]
