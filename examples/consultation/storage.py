@@ -410,3 +410,37 @@ class ConsultationStore:
                 "content_digest": row[2],
                 "byte_length": row[3],
             }
+
+    def attachments(self, actor, room_id, *, after=None):
+        room_id = uuid(room_id)
+        position = uuid(after) if after is not None else None
+        page_size = 25
+        with self.connect() as conn:
+            self.room(conn, actor, room_id)
+            params = (room_id,)
+            boundary = ""
+            if position is not None:
+                previous = self.query(
+                    conn,
+                    "SELECT created_at,attachment_id FROM {schema}.attachments "
+                    "WHERE room_id=%s AND attachment_id=%s AND state='ready'",
+                    (room_id, position),
+                ).fetchone()
+                if previous is None:
+                    raise AppError()
+                boundary = " AND (created_at,attachment_id)<(%s,%s)"
+                params += previous
+            rows = self.query(
+                conn,
+                "SELECT attachment_id,filename,byte_length,created_at FROM {schema}.attachments "
+                "WHERE room_id=%s AND state='ready'" + boundary
+                + " ORDER BY created_at DESC,attachment_id DESC LIMIT %s",
+                (*params, page_size + 1),
+            ).fetchall()
+        return {
+            "items": [
+                {"id": str(row[0]), "filename": row[1], "byte_length": row[2], "created_at": row[3].isoformat()}
+                for row in rows[:page_size]
+            ],
+            "next_after": str(rows[page_size - 1][0]) if len(rows) > page_size else None,
+        }

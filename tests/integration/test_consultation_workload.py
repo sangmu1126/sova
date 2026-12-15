@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import timedelta
 import hashlib
 from threading import Barrier, Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import sql
@@ -125,6 +125,43 @@ def test_customer_room_and_attachment_access_isolation(consultation):
     assert (
         counselor.get(f"/api/rooms/{room}/attachments/{attachment}").content == content
     )
+    listed = a.get(f"/api/rooms/{room}/attachments")
+    assert listed.headers["Cache-Control"] == "no-store"
+    items = listed.json()
+    assert items["next_after"] is None and len(items["items"]) == 1
+    assert items["items"][0]["id"] == attachment
+    assert set(items["items"][0]) == {"id", "filename", "byte_length", "created_at"}
+    assert counselor.get(f"/api/rooms/{room}/attachments").json() == items
+    assert b.get(f"/api/rooms/{room}/attachments").status_code == 403
+
+
+def test_ready_attachment_pages_are_ordered_and_bound_to_the_room(consultation, now):
+    c = consultation
+    customer, other_customer, counselor = c["clients"]
+    room, other_room = (user["room_id"] for user in c["users"][:2])
+    author = c["users"][0]["user_id"]
+    with psycopg.connect(c["dsn"], autocommit=True) as owner:
+        insert = sql.SQL(
+            "INSERT INTO {}.attachments(attachment_id,room_id,author_id,filename,"
+            "content_digest,byte_length,state,created_at) VALUES(%s,%s,%s,%s,%s,1,%s,%s)"
+        ).format(sql.Identifier(c["schema"]))
+        for index in range(1, 30):
+            owner.execute(insert, (
+                UUID(int=index), other_room if index == 29 else room, author,
+                f"synthetic-{index}.txt", "a" * 64,
+                "failed" if index == 28 else "prepared" if index == 27 else "ready", now,
+            ))
+    path = f"/api/rooms/{room}/attachments"
+    first = customer.get(path).json()
+    first_ids = [item["id"] for item in first["items"]]
+    assert first_ids == [str(UUID(int=index)) for index in range(26, 1, -1)]
+    assert first["next_after"] == first_ids[-1]
+    second = customer.get(path, params={"after": first["next_after"]}).json()
+    assert [item["id"] for item in second["items"]] == [str(UUID(int=1))]
+    assert second["next_after"] is None
+    for invalid in ("invalid", str(UUID(int=27)), str(UUID(int=28)), str(UUID(int=29))):
+        assert counselor.get(path, params={"after": invalid}).status_code == 400
+    assert other_customer.get(path, params={"after": first["next_after"]}).status_code == 403
 
 
 def test_attachment_saturation_preserves_messages_and_recovers(consultation, monkeypatch):

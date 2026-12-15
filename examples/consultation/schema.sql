@@ -56,6 +56,8 @@ CREATE TABLE consultation.attachments (
     state text NOT NULL CHECK (state IN ('prepared','ready','failed')),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+CREATE INDEX attachments_ready_room_order
+    ON consultation.attachments (room_id, created_at DESC, attachment_id DESC) WHERE state='ready';
 CREATE TABLE consultation.audit (
     event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     actor_id uuid NOT NULL REFERENCES consultation.users,

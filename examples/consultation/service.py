@@ -400,6 +400,13 @@ def create_app(
             data["content"],
         )
 
+    @app.get("/api/rooms/{room_id}/attachments")
+    async def attachments(request: Request, room_id: str, after: str | None = None):
+        current = await asyncio.to_thread(actor, request)
+        return await traced(
+            request, "/api/rooms/{room_id}/attachments", store.attachments, current, room_id, after=after,
+        )
+
     @app.put("/api/rooms/{room_id}/attachments/{attachment_id}")
     async def upload(request: Request, room_id: str, attachment_id: str):
         current = await asyncio.to_thread(actor, request)
