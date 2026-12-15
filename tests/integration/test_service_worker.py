@@ -36,6 +36,7 @@ from test_service_control_plane import feeds_complete, register_everything, requ
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import observation_text
+from sova.adapters.postgres_effects import PostgresEffectJournal
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
@@ -566,6 +567,27 @@ def test_worker_holds_before_target_activation_when_pause_budget_is_exhausted(
         )}
     assert "pause_admission" in actions and "activate_target" not in actions and "commit_route" not in actions
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])
+
+
+def test_worker_rejects_stabilization_when_recording_activation_exceeds_the_pause_budget(
+        postgres_database, now, business, tmp_path, monkeypatch):
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, pause_budget_ms=5000)
+    record_event = PostgresEffectJournal._event
+
+    def delayed_confirmation(journal, conn, command, revision, status, observation=None):
+        if command.action == "activate_target" and status == "confirmed_applied":
+            time.sleep(5.1)
+        return record_event(journal, conn, command, revision, status, observation)
+
+    monkeypatch.setattr(PostgresEffectJournal, "_event", delayed_confirmation)
+    result = worker(h, "worker-with-delayed-activation-confirmation").drive(h["tenant"], h["app"], h["unit"])
+    assert result.state == HandoffState.FAILBACK_REQUIRED and result.reason == "CONTRACT_BREACH"
+    assert h["route"].get() == business["names"]["tgt"] and result.owner_environment == result.target_environment
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    with lifecycle.transaction() as conn:
+        document, = conn.execute("""SELECT document FROM sova_control.evidence_observations
+            WHERE application_id=%s AND obligation_id='availability.write_admission_pause'""", (h["app"],)).fetchone()
+    assert json.loads(document)["spent_ms"] > 5000
 
 
 @pytest.mark.parametrize("delay_stage", ["pause_acknowledgement", "activation_dispatch"])

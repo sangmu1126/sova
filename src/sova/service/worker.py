@@ -25,7 +25,7 @@ for people.
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 import logging
 import threading
@@ -35,7 +35,7 @@ from uuid import uuid4
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_connections import ReusedConnections
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_pause_start
+from sova.adapters.postgres_effects import PostgresEffectJournal, read_confirmed_handoff_steps, read_handoff_pause_start
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
@@ -153,16 +153,17 @@ class HandoffWorker:
             raise ContractError("The admitted plan is not stored")
         return lifecycle.get_plan(application_id, row[0])
 
-    def _step_times(self, lifecycle, tenant, application_id, operation):
-        """When each adapter step was observed applied, from the effect ledger
-        (so a budget is measured the same after a worker restart)."""
+    def _confirmed_budget_times(self, lifecycle, plan):
+        """Availability evidence uses durable dispatch and confirmation of the approved plan."""
+        steps = {step.step_id: step.action for step in plan.steps if step.action in {"activate_target", "commit_route"}}
         with lifecycle.transaction() as conn:
-            rows = conn.execute(
-                """SELECT command_document->>'action', observation_document->>'observed_at'
-                FROM sova_control.effects WHERE tenant_id=%s AND application_id=%s
-                AND operation_id=%s AND status='confirmed_applied'""",
-                (tenant, application_id, operation)).fetchall()
-        return {action: datetime.fromisoformat(at) for action, at in rows if action and at}
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            try:
+                start = read_handoff_pause_start(conn, plan)
+                confirmations = read_confirmed_handoff_steps(conn, plan, set(steps))
+            except ContractError:
+                return {}
+        return {"pause_admission": start, **{steps[step_id]: receipt[2] for step_id, receipt in confirmations.items()}}
 
     def _current_write_window(self, lifecycle, plan):
         with lifecycle.transaction() as conn:
@@ -360,9 +361,10 @@ class HandoffWorker:
         for oid in op["required_evidence"]:
             if obligations[oid]["required_at"] != op["operation_id"]:
                 continue  # measured at an earlier step; re-checked, not re-taken
-            if times is None:
-                times = self._step_times(lifecycle, tenant, application_id, operation)
-            passed, observation = execution.measure(obligations[oid], times)
+            obligation = obligations[oid]
+            if obligation["kind"] == "measured_budget" and times is None:
+                times = self._confirmed_budget_times(lifecycle, plan)
+            passed, observation = execution.measure(obligation, times if times is not None else {})
             self._prove(lifecycle, application_id, plan, oid, passed, observation)
         if op["kind"] == "record_activation_intent":
             held = coordinator.hold_if_activation_budget_expired(
