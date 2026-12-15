@@ -67,6 +67,7 @@ MIGRATIONS = (
     "postgres_external_change_observers_v2.sql",
     "postgres_ai_dispatch_input_v1.sql",
     "postgres_external_change_observers_v3.sql",
+    "postgres_lifecycle_audit_export_v1.sql",
 )
 # (table, columns) the runtime role may UPDATE; None means the whole row.
 RUNTIME_UPDATES = (
@@ -199,6 +200,33 @@ def grant_external_change_observer(conn, role, *, tenant_id, application_id, env
                              "text, text, text, text, text, text, text, timestamptz) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_change_observation.require_binding("
                              "text, text, text, text, text, text) TO {}").format(who))
+
+
+def grant_lifecycle_audit_export(conn, role, *, tenant_id, application_id, expires_at):
+    """Bind a dedicated login to a fixed application audit export scope."""
+    identifier(role, "role", limit=63)
+    if len(role.encode()) > 63:
+        raise ContractError("Audit export login name exceeds the database limit")
+    tenant = identifier(tenant_id, "tenant_id")
+    application = identifier(application_id, "application_id")
+    expiry = utc(expires_at)
+    who = sql.Identifier(role)
+    with conn.transaction():
+        login = conn.execute("""SELECT oid FROM pg_roles AS role WHERE rolname=%s
+            AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole
+            AND NOT rolcreatedb AND NOT rolreplication
+            AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=role.oid)
+            AND NOT has_schema_privilege(role.oid, 'sova_control', 'USAGE')""", (role,)).fetchone()
+        if login is None:
+            raise ContractError("Dedicated lifecycle audit export login required")
+        row = conn.execute("""INSERT INTO sova_audit_export.bindings (role_id,tenant_id,application_id,expires_at)
+            SELECT %s,%s,%s,%s WHERE %s > statement_timestamp() AND %s <= statement_timestamp() + interval '30 days'
+            ON CONFLICT (role_id,tenant_id,application_id) DO UPDATE SET expires_at=EXCLUDED.expires_at RETURNING 1""",
+            (login[0], tenant, application, expiry, expiry, expiry)).fetchone()
+        if row is None:
+            raise ContractError("Audit export binding must expire within 30 days")
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sova_audit_export TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_audit_export.capture(text,text,timestamptz,timestamptz,integer) TO {}").format(who))
 
 
 def grant_workload_telemetry(conn, role, *, tenant_id, ingest=False, expire=False):
