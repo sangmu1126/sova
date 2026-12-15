@@ -13,6 +13,7 @@ from sova_security.adapters.signed_evidence_codec import decode_envelope
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.migration_codec import decode_migration_program
 from sova.adapters.postgres_evidence_observations import evidence_channel_key, lock_app_evidence
+from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 from sova.adapters.postgres_registrations import PostgresRegistrations, lock_service_contract
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.application.migration_phases import (
@@ -184,8 +185,12 @@ class PostgresMigrationProgramRepository:
         if binding.program.run_digest is not None and run_digest != binding.program.run_digest:
             raise ContractError("Phase evidence differs from the compiled migration run")
         cutover_at = self._require_operation_run(conn, binding, operation_id, run) if run is not None and operation_id is not None else None
-        if service_levels and (cutover_at is None or any(not post_change_slo.brackets_cutover(item, cutover_at) for item in service_levels)):
-            raise ContractError("Service level windows must bracket the verified cutover phase")
+        if service_levels:
+            if cutover_at is None or any(not post_change_slo.brackets_cutover(item, cutover_at) for item in service_levels):
+                raise ContractError("Service level windows must bracket the verified cutover phase")
+            holds, released_at = security_hold_snapshot(conn, self.lifecycle, app)
+            if holds or any(not post_change_slo.captured_after_release(item, released_at) for item in service_levels):
+                raise ContractError("Service level windows must reflect the current security hold state")
         return run_digest
 
     def _require_operation_run(self, conn, binding, operation_id, run):

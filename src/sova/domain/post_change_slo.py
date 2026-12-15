@@ -88,3 +88,7 @@ def brackets_cutover(observation, cutover_at, *, pause_at=None):
     baseline_cutoff = cutover_at if pause_at is None else pause_at
     return (utc(datetime.fromisoformat(observation["before"]["ended_at"])) <= baseline_cutoff <= cutover_at
             <= utc(datetime.fromisoformat(observation["after"]["started_at"])))
+
+
+def captured_after_release(observation, released_at):
+    return released_at is None or utc(datetime.fromisoformat(observation["after"]["started_at"])) > released_at

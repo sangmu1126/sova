@@ -304,7 +304,10 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
             now = utc(conn.execute("SELECT clock_timestamp()").fetchone()[0])
             evidence = tuple(verifier.verify(item, expected_record=item.evidence, now=now) for item in envelopes
                              if item.evidence.observed_at >= program.issued_at)
-            if released_at is not None and any(record.observed_at <= released_at for record in evidence):
+            if released_at is not None and (
+                any(record.observed_at <= released_at for record in evidence)
+                or any(not post_change_slo.captured_after_release(item, released_at) for item in service_levels.values())
+            ):
                 raise ContractError("Program evidence must be collected after the latest security hold release")
             if gate >= Gate.PREFLIGHT:
                 plan = lifecycle._get_plan(conn, application, operation)
@@ -517,10 +520,14 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             else:
                 verified.append(checked)
         holds, released_at = hold_snapshot
-        current = tuple(record for record in verified if released_at is None or released_at < record.observed_at)
+        stale = set()
         if released_at is not None:
-            issues.update((record.obligation_id, "evidence_predates_hold_release")
-                          for record in verified if record.observed_at <= released_at)
+            for record in verified:
+                slo = service_levels.get(record.evidence_id)
+                if record.observed_at <= released_at or (slo is not None and not post_change_slo.captured_after_release(slo, released_at)):
+                    issues[record.obligation_id] = "evidence_predates_hold_release"
+                    stale.add(record.evidence_id)
+        current = tuple(record for record in verified if record.evidence_id not in stale)
         # Cap the UI's lifetime at the first accepted evidence or trust expiry.
         report = program.assess(current, Gate.POSTFLIGHT, now=finish)
         listed = {record.evidence_id: record for record in current if record.observed_at <= finish < record.valid_until}
