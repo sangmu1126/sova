@@ -39,6 +39,7 @@ const runLedgerReasons = [
   "active_security_hold",
   "evidence_predates_hold_release",
   "hold_state_unverified",
+  "environment_profiles_changed",
 ] as const;
 
 export type RunVerification = {

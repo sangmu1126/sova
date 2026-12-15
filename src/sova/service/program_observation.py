@@ -237,6 +237,15 @@ def _security_hold_snapshot(conn, lifecycle, application):
     return holds, released_at
 
 
+def _current_handoff_profiles(conn, registrations, document, *, lock=False):
+    direction, inputs = document["environments"], document["inputs"]
+    source_id, target_id = direction["source"], direction["target"]
+    profiles = registrations._current_environment_pair(conn, source_id, target_id, lock=lock)
+    return (set(profiles) == {source_id, target_id}
+            and profiles[source_id].digest == inputs["source_profile_digest"]
+            and profiles[target_id].digest == inputs["target_profile_digest"])
+
+
 def require_handoff_program_gate(lifecycle, registrations, document, gate, *, worker_issuer, connection=None):
     """Read the exact contract and its signed, independent obligations for this effect."""
     reference = document["inputs"]["program_gate"]
@@ -272,6 +281,8 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                     or program.valid_until.isoformat() != reference["valid_until"]
                     or current is None or current.digest != spec["contract_sha256"]):
                 raise ContractError("Current program, directional service contract and independent verifier channels required")
+            if not _current_handoff_profiles(conn, registrations, document, lock=True):
+                raise ContractError("Current environment profiles differ from the approved handoff")
             due = {r.obligation.obligation_id for r in program.requirements if r.obligation.due_gate <= gate}
             scoped = {key: item for key, item in _channels(program, spec["issuers"]).items() if key in due}
             envelopes, completions, _ = _envelopes(lifecycle, application, scoped, spec,
@@ -304,7 +315,7 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
         raise ContractError("The current program evidence could not be verified") from None
 
 
-def _handoff_run_receipts(lifecycle, authority_for, application, program, run, observed_at, report):
+def _handoff_run_receipts(lifecycle, registrations, authority_for, application, program, run, observed_at, report):
     """Use the witnessed current handoff and its actual cutover readback when bound."""
     tenant = lifecycle.tenant_id
     with lifecycle.transaction() as conn:
@@ -364,6 +375,8 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
             for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT
         )):
             return "postcheck_unverified", None, None
+        if not _current_handoff_profiles(conn, registrations, document):
+            return "environment_profiles_changed", None, None
         return None, {
             "cutover": sha256(canonical_json({"command_sha256": fingerprint, "observation": observation,
                                              "confirmed_at": cutover_at.isoformat()}, limit=131072).encode()).hexdigest(),
@@ -376,7 +389,7 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
         }
 
 
-def _run_verification(programs, lifecycle, application, program, run, report, observed_at, *,
+def _run_verification(programs, lifecycle, registrations, application, program, run, report, observed_at, *,
                       authority_for=None, hold_recheck=None):
     result = {"run_id": run["run_id"], "status": "incomplete", "reason": "evidence_missing",
               "phase_receipts": None}
@@ -389,7 +402,7 @@ def _run_verification(programs, lifecycle, application, program, run, report, ob
                for row in migration["requirements"]):
         return dict(result, reason="client_completion_missing"), None
     try:
-        handoff = _handoff_run_receipts(lifecycle, authority_for, application, program, run, observed_at, report)
+        handoff = _handoff_run_receipts(lifecycle, registrations, authority_for, application, program, run, observed_at, report)
     except (ContractError, RecordNotFound, PostgresError, KeyError, TypeError, ValueError):
         return dict(result, reason="postcheck_unverified"), None
     if handoff is not None:
@@ -516,7 +529,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             elif len(current) != len(verified):
                 hold_recheck = "evidence_predates_hold_release"
             report["run_verification"], subject = _run_verification(
-                programs, lifecycle, application, program, spec["run"], report, finish, authority_for=authority_for,
+                programs, lifecycle, registrations, application, program, spec["run"], report, finish, authority_for=authority_for,
                 hold_recheck=hold_recheck,
             )
         # A newer result or trust revision may arrive while receipts are checked.

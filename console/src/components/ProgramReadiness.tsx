@@ -15,6 +15,7 @@ const runReasons: Record<
   active_security_hold: "활성 보안 보류",
   evidence_predates_hold_release: "보안 보류 해제 이후 다시 검증 필요",
   hold_state_unverified: "보안 보류 원장 미확인",
+  environment_profiles_changed: "환경 등록이 변경되어 새 계획에서 재검증 필요",
 };
 
 const loadPreview = (signal: AbortSignal) =>

@@ -146,16 +146,19 @@ class PostgresRegistrations:
             return self._current(conn, kind, subject_id)
 
     def current_environment_pair(self, source_id, target_id):
+        with self.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            return self._current_environment_pair(conn, source_id, target_id)
+
+    def _current_environment_pair(self, conn, source_id, target_id, *, lock=False):
         subjects = [identifier(source_id), identifier(target_id)]
         if source_id == target_id:
             raise ContractError("Two distinct environment profiles required")
-        with self.transaction() as conn:
-            conn.execute("SET LOCAL statement_timeout='2500ms'")
-            rows = conn.execute("""SELECT r.subject_id,r.revision,r.digest,r.canonical,r.registered_by,r.registered_at
-                FROM sova_control.registration_heads h JOIN sova_control.registrations r
-                USING (tenant_id,kind,subject_id,revision,digest)
-                WHERE h.tenant_id=%s AND h.kind='environment_profile' AND h.subject_id=ANY(%s::text[])""",
-                (self.tenant_id, subjects)).fetchall()
+        rows = conn.execute("""SELECT r.subject_id,r.revision,r.digest,r.canonical,r.registered_by,r.registered_at
+            FROM sova_control.registration_heads h JOIN sova_control.registrations r
+            USING (tenant_id,kind,subject_id,revision,digest)
+            WHERE h.tenant_id=%s AND h.kind='environment_profile' AND h.subject_id=ANY(%s::text[])
+            ORDER BY h.subject_id""" + (" FOR SHARE OF h" if lock else ""), (self.tenant_id, subjects)).fetchall()
         return {subject: self._load(row, "environment_profile", subject)
                 for subject, *row in rows}
 

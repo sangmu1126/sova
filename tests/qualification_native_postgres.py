@@ -481,7 +481,8 @@ def main(argv=None):
         tests, selector, suite_timeout = CORE_TESTS, None, 480
     elif args.suite == "program":
         tests = ("tests/integration/test_native_program_observation.py", "tests/integration/test_service_worker.py")
-        selector = "test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence"
+        selector = ("test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence "
+                    "or test_program_rejects_superseded_environment_before_target_writes")
         suite_timeout = 420
     elif args.suite == "cutover-budget":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
@@ -946,7 +947,7 @@ def main(argv=None):
             client_report = output / "independent-program-client-report.json"
             observation = json.loads((output / "independent-program-client-observation.json").read_text())
             report["program_client_report_sha256"] = sha256(client_report.read_bytes()).hexdigest()
-            report["passed"] = (counts["tests"] == 4 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 5 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["scheduled"] == observation["first_attempt_accepted"]
                                 == observation["client_confirmed"] == observation["database_reconciled"] == 2)

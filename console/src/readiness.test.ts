@@ -299,6 +299,17 @@ it("accepts a same-run result only with all evidence and both phase receipts", (
   f.catalog[0].requirements[0].due_gate =
     f.report.areas[0].requirements[0].due_gate = 8;
   expect(readiness(f, now).report?.run_verification).toEqual(run);
+  const changedEnvironment = {
+    ...run,
+    status: "incomplete",
+    reason: "environment_profiles_changed",
+    phase_receipts: null,
+  };
+  Object.assign(f.report, { run_verification: changedEnvironment });
+  expect(readiness(f, now).report?.run_verification).toEqual(
+    changedEnvironment,
+  );
+  Object.assign(f.report, { run_verification: run });
   const fixtureBoundary = { ...f, evidence_boundary: "preview" };
   expect(() => readiness(fixtureBoundary, now)).toThrow();
   run.phase_receipts.postcheck = "not-a-receipt";
