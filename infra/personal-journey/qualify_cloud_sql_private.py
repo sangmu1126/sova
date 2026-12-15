@@ -1,7 +1,7 @@
 """Qualify one temporary private Cloud SQL instance over a run-owned PSC endpoint."""
 
 from argparse import ArgumentParser
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Network
@@ -217,6 +217,36 @@ def cleanup_only(output):
         raise RuntimeError("Some run-owned trial resources remain")
 
 
+@contextmanager
+def private_cloud_sql_session(trial, client, result):
+    output = trial.directory
+    result["provisioning_started"] = True
+    save(output / "run.json", result)
+    password = uuid4().hex + uuid4().hex
+    row, attachment = trial.database(client, password)
+    trial.peer.provision(GCE_IMAGE)
+    address = trial.create_endpoint(attachment)
+    scope = CloudSqlBinding(ResourceScope("personal-test", "orders", "gcp", "postgresql"), PROJECT, trial.name,
+                            REGION, None, datetime.now(UTC) + timedelta(minutes=10))
+    result["inventory"] = inventory_cloud_sql(client, scope, authorize=lambda: True, clock=lambda: datetime.now(UTC))
+    dns, ca = server_trust(trial, row)
+    status = json.loads(private_text(output / "status.json"))
+    iap_port, database_port = reserve(2)
+    host_key = source_host_key(trial.peer, status)
+    ssh, destination = vm_ssh(SimpleNamespace(directory=output), "managed-cloud-sql", iap_port, CLIENT_USER,
+                              output / "source-ssh", host_key)
+    iap = ["gcloud", "compute", "start-iap-tunnel", trial.peer.name, "22", f"--project={PROJECT}",
+           f"--zone={ZONE}", f"--local-host-port=127.0.0.1:{iap_port}", "--quiet"]
+    remote = make_conninfo(host=dns, hostaddr="127.0.0.1", port=database_port, dbname="postgres",
+                           user="postgres", password=password, sslmode="verify-full", sslrootcert=str(ca),
+                           connect_timeout=7, gssencmode="disable")
+    with ExitStack() as stack:
+        stack.enter_context(daemon(iap, output / "iap.log", (iap_port,)))
+        stack.enter_context(daemon([*ssh, "-N", "-L", f"127.0.0.1:{database_port}:{address}:5432", destination],
+                                   output / "psc-ssh.log", (database_port,)))
+        yield remote
+
+
 def main():
     os.umask(0o077)
     parser = ArgumentParser(description=__doc__)
@@ -255,31 +285,8 @@ def main():
         save(record, result)
         if args.preflight_only:
             return
-        result["provisioning_started"] = True
-        save(record, result)
         try:
-            password = uuid4().hex + uuid4().hex
-            row, attachment = trial.database(client, password)
-            trial.peer.provision(GCE_IMAGE)
-            address = trial.create_endpoint(attachment)
-            scope = CloudSqlBinding(ResourceScope("personal-test", "orders", "gcp", "postgresql"), PROJECT, trial.name,
-                                    REGION, None, datetime.now(UTC) + timedelta(minutes=10))
-            result["inventory"] = inventory_cloud_sql(client, scope, authorize=lambda: True, clock=lambda: datetime.now(UTC))
-            dns, ca = server_trust(trial, row)
-            status = json.loads(private_text(output / "status.json"))
-            iap_port, database_port = reserve(2)
-            host_key = source_host_key(trial.peer, status)
-            ssh, destination = vm_ssh(SimpleNamespace(directory=output), "managed-cloud-sql", iap_port, CLIENT_USER,
-                                      output / "source-ssh", host_key)
-            iap = ["gcloud", "compute", "start-iap-tunnel", trial.peer.name, "22", f"--project={PROJECT}",
-                   f"--zone={ZONE}", f"--local-host-port=127.0.0.1:{iap_port}", "--quiet"]
-            remote = make_conninfo(host=dns, hostaddr="127.0.0.1", port=database_port, dbname="postgres",
-                                   user="postgres", password=password, sslmode="verify-full", sslrootcert=str(ca),
-                                   connect_timeout=7, gssencmode="disable")
-            with ExitStack() as stack:
-                stack.enter_context(daemon(iap, output / "iap.log", (iap_port,)))
-                stack.enter_context(daemon([*ssh, "-N", "-L", f"127.0.0.1:{database_port}:{address}:5432", destination],
-                                           output / "psc-ssh.log", (database_port,)))
+            with private_cloud_sql_session(trial, client, result) as remote:
                 qualify_local_destination(remote, args.postgres_bin, output, result)
         finally:
             for sig in (signal.SIGINT, signal.SIGTERM):

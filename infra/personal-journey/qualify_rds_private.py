@@ -1,7 +1,7 @@
 """Qualify RDS PostgreSQL in private subnets through the owned EC2 access path."""
 
 from argparse import ArgumentParser
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
@@ -195,11 +195,8 @@ class PrivateRds:
             "parameter_group_absent", "relay_resources_absent", "temporary_role_absent", "access_key_absent"))
 
 
-def run_trial(trial, args, record):
-    image, version = trial.preflight()
-    record.update(preflight_passed=True, engine_version=version)
-    if args.preflight_only:
-        return
+@contextmanager
+def private_rds_session(trial, image, version, record):
     ca = trial.directory / "provider-ca.pem"
     with httpx.Client(follow_redirects=False, trust_env=False, timeout=20) as client:
         response = client.get(_CA_URL)
@@ -226,6 +223,15 @@ def run_trial(trial, args, record):
         tunnel.enter_context(daemon(eice, trial.directory / "eice.log", (eice_port,)))
         tunnel.enter_context(daemon([*base, "-N", "-L", f"127.0.0.1:{target_port}:{host}:5432", ssh_target],
                                     trial.directory / "private-rds.log", (target_port,)))
+        yield dsn
+
+
+def run_trial(trial, args, record):
+    image, version = trial.preflight()
+    record.update(preflight_passed=True, engine_version=version)
+    if args.preflight_only:
+        return
+    with private_rds_session(trial, image, version, record) as dsn:
         qualify_local_destination(dsn, args.postgres_bin, trial.directory, record)
 
 
