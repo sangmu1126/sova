@@ -12,6 +12,7 @@ import psycopg
 from handoff_drive import run_handoff
 from managed_postgres import managed_business
 from postgres_business import TABLES
+from postgres_fixtures import registered_runtime_database
 from qualification_native_postgres import start
 from sova.domain.handoff_authority import HandoffState
 
@@ -39,7 +40,8 @@ def handoff_to_local(remote, local, control, result):
         def availability(data):
             data["spec"]["availability"]["max_write_admission_pause_ms"] = 60_000
 
-        run = run_handoff((control, "postgres"), datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
+        runtime = registered_runtime_database(control)
+        run = run_handoff(runtime, datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
         if run["record"].state != HandoffState.HANDOFF_COMPLETE:
             raise RuntimeError(f"Managed PostgreSQL handoff stopped in {run['record'].state}: {run['record'].reason}")
         probes = run["probes"]

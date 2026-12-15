@@ -19,11 +19,8 @@ from sova.domain.plans import (
 )
 
 
-@pytest.fixture(scope="session")
-def postgres_database():
-    dsn = os.environ.get("SOVA_TEST_POSTGRES_DSN")
-    if not dsn:
-        pytest.skip("SOVA_TEST_POSTGRES_DSN is required for real PostgreSQL tests")
+def registered_runtime_database(dsn):
+    """Create the service's least-privilege login in the owned control fixture."""
     role = "sova_runtime_" + uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.execute(
@@ -38,6 +35,14 @@ def postgres_database():
         )
         schema.grant_runtime(admin, role)
     return dsn, role
+
+
+@pytest.fixture(scope="session")
+def postgres_database():
+    dsn = os.environ.get("SOVA_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("SOVA_TEST_POSTGRES_DSN is required for real PostgreSQL tests")
+    return registered_runtime_database(dsn)
 
 
 @pytest.fixture
