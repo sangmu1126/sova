@@ -190,6 +190,14 @@ SKU의 선언은 전역, 공급자가 지정한 데이터 영역, Azure 지리 �
 
 원문은 `local-dev-records/sova-vllm-warmup-budget-dec12-20dov7/vllm`이다. 모델 로그 SHA-256은 `2da31115d1f5b1edcc0ddb730ccefd1764a4abcd740b994f82f9c1a192abcb04`다. 이 실행에서 모델 응답이나 위치 운영 자격을 발급하지 않았다.
 
+### 이전 계획에 묶인 실제 모델 응답
+
+`8324124`에서 인터넷 송신을 막은 로컬 ARM64 llama.cpp의 고정 Qwen2.5 모델과 전용 TLS PostgreSQL을 사용했다. 위치 정책과 맞지 않는 요청은 모델을 호출하기 전에 거부됐다. 등록한 계획의 합성 요청 한 건은 응답·검증에 성공했고 원장에 한 건만 남았다. 같은 요청을 다시 보내면 HTTP `409`를 반환했다. 모델의 생성 토큰 지표는 9 증가했고, 원장에 입력 문장은 저장되지 않았다. 검증자가 그 원장의 영수증을 서명했고 같은 이전 계획의 AI 증거는 PASS였다. 전용 프로세스와 DB, 자격 파일을 정리했다.
+
+같은 고정본의 로컬 vLLM은 준비 확인 이후 첫 요청이 시간 제한 내에 끝나지 않았다. 해당 실행의 모델 응답은 미검증으로 유지했다. 역할, 등록 설정, 외부 트래픽이 다른 실제 운영 모델에는 별도 인수가 필요하다.
+
+원문은 `local-dev-records/sova-dec16.2lR2SZ`에 있다. `llama-private-receipt/qualification/run.json` 지문은 `03c96ff538dc5dd996a6ee435e555a415a879d225d537ad6ab9c5488b257efa9`이고, `model-exact/local-model/qualification/run.json` 지문은 `1052426aeaa5ef58f38df35ceadff085d9a62a6f38969079b0bea4b3d46626ed`이다.
+
 같은 격리 환경에서 `TORCH_COMPILE_DISABLE=1`을 주고 재실행했다. CPU 샘플러의 Inductor 매핑 오류는 이번 로그에 없었다. 가중치는 로더 단계에서 23.35초에 읽혔고 API는 엔진 준비를 기다리다 1,500초 상한에 도달했다. 종료 직전 컨테이너는 실행 중이었으며 메모리 초과 종료는 관측되지 않았다. TLS 진입점과 추론 응답은 검증하지 못했다. 네트워크 차단과 `noexec` 제한은 유지했고 시험 컨테이너와 릴레이를 정리했다. 원문은 `local-dev-records/sova-vllm-eager-native-dec12-cZ89u6/vllm`, 로그 SHA-256은 `8098a58712969be48daaf200f635c31e76c77df41a03135c748af796ed269420`이다. [PyTorch의 컴파일 제어 설정](https://github.com/pytorch/pytorch/blob/main/torch/_dynamo/config.py)
 
 `71f517c`에서 같은 이미지·모델과 격리를 유지하면서 `--no-async-scheduling`을 추가했다. 토크나이저와 모델 가중치 로딩에 도달했다. 가중치 로더가 기록한 시간은 15.71초다. 1,750초 상한에 도달할 때까지 내부 TCP와 TLS API가 준비되지 않아 추론 검증을 시작하지 못했다. 컨테이너와 루프백 릴레이는 정리했다. 원문은 `local-dev-records/sova-vllm-sync-scheduler-dec12-CZWp5K/vllm`, 모델 로그 SHA-256은 `4bc2075138c8eb311ddd255dac82aec23211fc1044dc67b31cf524740c49962c`다. [vLLM 0.21 제공 옵션](https://docs.vllm.ai/en/v0.21.0/cli/serve/#-async-scheduling-no-async-scheduling)
