@@ -853,6 +853,25 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
 
 @pytest.mark.postgres_tls
 def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp_path, now):
+    from dataclasses import replace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+    from sova.adapters.postgres_evidence_observations import observation_text
+    from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
+    from sova.adapters.postgres_plans import PostgresLifecycleRepository
+    from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
+    from sova.adapters.registration.registry_codec import encode
+    from sova.application.service_contracts import example_service_contract
+    from sova.domain import ai_dispatch_evidence
+    from sova.domain.evidence import EvidenceRecord, Gate, VerificationObligation, VerificationResult
+    from sova.domain.migration_program import MigrationArea, ProgramRequirement, bind_program_observation, six_area_program
+    from sova.domain.service_contracts import ServiceContract
+    from sova.domain.signed_evidence import VerifierTrust
+    from sova.domain.verifier_registry import VerifierTrustChange
+    from sova.service.ai_text import _binding
+    from sova.service.operational_reads import OperationalReadModels
+
     location = os.environ.get("SOVA_TEST_LOCAL_MODEL_CONFIG")
     if not location:
         pytest.skip("An isolated, run-owned local model serving configuration is required")
@@ -891,8 +910,37 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
                           evidence_sha256=config["evidence_sha256"], provider=provider, tenant=tenant)
     save(good)
     actor = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
-    hosted = HostedTextAI(str(source), ledger=PostgresAIDispatch(connect), clock=lambda: now)
-    app = create_app(ControlPlane(connect, settings=None, clock=lambda: now), lambda _: actor, ai_text=hosted)
+    ledger = PostgresAIDispatch(connect)
+    hosted = HostedTextAI(str(source), ledger=ledger, clock=lambda: now)
+    control = ControlPlane(connect, settings=None, clock=lambda: datetime.now(UTC))
+    app = create_app(control, lambda _: actor, ai_text=hosted)
+    configured = _binding(good["routes"][0])
+    target = ResourceScope(tenant, APP, ENV, "orders")
+    ai_policy = {"endpoint_id": ROUTE, "policy_digest": configured.policy.fingerprint,
+                 "deployment_revision": configured.endpoint.deployment_revision, "samples": 1, "max_age_seconds": 60}
+    document = example_service_contract().document
+    document["metadata"].update(tenant_id=tenant, id=APP)
+    document["spec"]["security"]["program_gate_required"] = True
+    document["spec"]["operations"][ai_dispatch_evidence.POLICY_FIELD] = ai_policy
+    contract = ServiceContract.from_document(document)
+    control.register(Principal("registrar", tenant, frozenset({Role.REGISTRAR})), "service_contract", APP,
+                     encode(contract), expected_revision=0)
+    run = {"run_id": "local-ai-policy-qualification", "cutover_operation_id": "local-ai-shift", "postcheck_operation_id": "local-ai-watch"}
+    issued, deadline = datetime.now(UTC) - timedelta(seconds=1), datetime.now(UTC) + timedelta(minutes=2)
+    base = six_area_program(replace(target, environment_id="source"), target, RevisionSet(*("a" * 64,) * 4),
+                            issued_at=issued, valid_until=deadline, run=run)
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="local-ai-qualifier", key_id="qualified-ai")
+    obligation = VerificationObligation(ai_dispatch_evidence.OBLIGATION, target, Gate.BEHAVIOR, ai_dispatch_evidence.VERIFIER)
+    issuers = {item.obligation.verifier_version: "other-observer" for item in base.requirements}
+    issuers[obligation.verifier_version] = signer.issuer_id
+    program = replace(base, requirements=base.requirements + (ProgramRequirement(MigrationArea.AI_RESIDENCY, obligation, "Local AI dispatch"),),
+        verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.fingerprint)
+    PostgresMigrationProgramRepository(PostgresLifecycleRepository(connect, tenant_id=tenant)).save_program(program, actor_id="registrar")
+    PostgresVerifierRegistry(connect, tenant_id=tenant, application_id=APP).publish(VerifierTrustChange(
+        tenant, APP, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (obligation.verifier_version,), issued, deadline), "security-requester", "security-approver",
+        "Independent local AI observation", issued, deadline))
+    request_id, = ai_dispatch_evidence.request_ids(program, ai_policy)
     prompt = "Reply with one short sentence: an apple and a pear are fruits."
     before = completion_counter()
     with TestClient(app) as api:
@@ -900,7 +948,7 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
         registered = api.get(live_url, headers=headers)
         assert registered.status_code == 200, registered.text
         route = registered.json()
-        body = {"request_id": "local-inference", "text": prompt,
+        body = {"request_id": request_id, "text": prompt,
                 **{field: route[field] for field in ("deployment_revision", "policy_digest")}}
         denied = json.loads(json.dumps(good))
         denied["routes"][0]["facts"]["rules"]["storage"] = ["outside-fixture-zone"]
@@ -924,12 +972,29 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
     with connect() as conn:
         conn.execute("SELECT set_config('sova.tenant_id', %s, true)", (tenant,))
         rows = conn.execute("SELECT to_jsonb(d) FROM sova_control.ai_text_dispatches d").fetchall()
-        assert [row[0]["request_id"] for row in rows] == ["local-inference"]
+        assert [row[0]["request_id"] for row in rows] == [request_id]
         assert prompt not in json.dumps(rows)
+    observed = ai_dispatch_evidence.summarize_receipts([ledger.read_receipt(configured.endpoint.scope, request_id)],
+                                                        program, ai_policy)
+    observed_at = datetime.fromisoformat(observed["last_validated_at"])
+    artifact = bind_program_observation(program, contract.fingerprint, obligation.obligation_id, observed, run=run)
+    record = EvidenceRecord("local-ai-attempt", obligation.obligation_id, target, program.revisions, obligation.verifier_version,
+        observed_at, ai_dispatch_evidence.expiry(observed, program, ai_policy), VerificationResult.PASS, ai_dispatch_evidence.METHOD,
+        hashlib.sha256(observation_text(artifact).encode()).hexdigest())
+    readers = OperationalReadModels([{"tenant_id": tenant, "application_id": APP, "health": None, "cost": None,
+        "migration_program": {"program_sha256": program.fingerprint, "run": run, "issuers": issuers,
+                              "contract_sha256": contract.fingerprint}}])
+    attestor = Principal("observer", tenant, frozenset({Role.ATTESTOR}))
+    control.publish_migration_observation(attestor, APP, readers,
+        {"envelope": signer.sign(record, issued_at=observed_at).document, "artifact": artifact})
+    readback = control.migration_readiness(Principal("auditor", tenant, frozenset({Role.AUDITOR})), APP, readers)["report"]
+    result = next(row for area in readback["areas"] for row in area["requirements"] if row["id"] == obligation.obligation_id)
+    assert result["result"] == "pass" and result["proof"]["ai_dispatch_evidence"]["verified_requests"] == 1
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         evidence = {"block_before_dispatch": True, "duplicate_http_status": 409, "provider": provider,
                     "provider_counter": metric, "provider_counter_delta": after - before,
                     "reservation_count": len(rows), "prompt_in_reservation": False,
+                    "program_bound_receipt": observed["receipt_set_sha256"],
                     "deployment_sha256": config["deployment_sha256"], "evidence_sha256": config["evidence_sha256"],
                     "customer_residency_qualified": False}
         dest = Path(directory) / "local-model-dispatch.json"

@@ -12,7 +12,7 @@ from enum import StrEnum
 import hashlib
 from math import ceil
 
-from sova.domain import azure_blob_parity, post_change_slo, retained_restore, telemetry_window
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, post_change_slo, retained_restore, telemetry_window
 from sova.domain.contracts import (
     ContractError,
     ResourceScope,
@@ -538,18 +538,24 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if azure_blob_parity.applies(record, operations):
         azure_blob_parity.check_observation(observation, operations[azure_blob_parity.POLICY_FIELD], program,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
+    if ai_dispatch_evidence.applies(record, operations):
+        ai_dispatch_evidence.check_observation(observation, operations[ai_dispatch_evidence.POLICY_FIELD], program,
+            observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
 
 
 def require_program_policy_channels(program, spec):
-    enabled = azure_blob_parity.POLICY_FIELD in spec["operations"]
-    channel = next((item for item in program.requirements if item.obligation.obligation_id == azure_blob_parity.OBLIGATION), None)
-    if not enabled and channel is None:
-        return
-    if (not enabled or not program.verifier_issuers or channel is None or channel.area != MigrationArea.DESTINATION
-            or channel.obligation != VerificationObligation(azure_blob_parity.OBLIGATION, program.target_scope,
-                                                            Gate.PROTECTION, azure_blob_parity.VERIFIER)
+    requirements = {item.obligation.obligation_id: item for item in program.requirements}
+    for policy, area, gate, title in (
+        (azure_blob_parity, MigrationArea.DESTINATION, Gate.PROTECTION, "Azure Blob parity"),
+        (ai_dispatch_evidence, MigrationArea.AI_RESIDENCY, Gate.BEHAVIOR, "AI dispatch evidence"),
     ):
-        raise ContractError("Azure Blob parity requires its own pinned destination verification channel")
+        enabled = policy.POLICY_FIELD in spec["operations"]
+        channel = requirements.get(policy.OBLIGATION)
+        if not enabled and channel is None:
+            continue
+        if (not enabled or not program.verifier_issuers or channel is None or channel.area != area
+                or channel.obligation != VerificationObligation(policy.OBLIGATION, program.target_scope, gate, policy.VERIFIER)):
+            raise ContractError(f"{title} requires its own pinned destination verification channel")
 
 
 def _within_client_completion_budget(observation, availability):

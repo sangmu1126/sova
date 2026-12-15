@@ -8,6 +8,7 @@ from psycopg import Error as PostgresError
 from psycopg.types.json import Jsonb
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
+from sova.adapters.postgres_ai_dispatch import read_program_ai_dispatch
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
 from sova.adapters.postgres_effects import read_confirmed_handoff_steps, read_handoff_admission_window, read_handoff_source_fence
@@ -22,7 +23,7 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import azure_blob_parity, post_change_slo, retained_restore, telemetry_window
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, post_change_slo, retained_restore, telemetry_window
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
     require_program_policy_channels, require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
@@ -166,7 +167,12 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
         typed_summary = (post_change_slo.applies(record, contract["availability"])
                          or telemetry_window.applies(record, contract["availability"])
                          or azure_blob_parity.applies(record, contract["operations"])
+                         or ai_dispatch_evidence.applies(record, contract["operations"])
                          or retained_restore.applies(record, contract["operations"]))
+        if ai_dispatch_evidence.applies(record, contract["operations"]) and read_program_ai_dispatch(
+            conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD],
+        ) != persisted["observation"]:
+            raise ContractError("The signed AI summary differs from the same run's recorded provider attempts")
         if not typed_summary and (
             item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
         ):
@@ -189,12 +195,16 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
     if not channels:
         return (), {}, {}, {}, {}
     refs = [_channel_ref(key, scope, issuer) for key, (scope, issuer) in channels.items()]
+    ai_dispatch = None
     with (lifecycle.transaction() if connection is None else nullcontext(connection)) as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         rows = conn.execute(
             _CHANNEL_EVIDENCE_SQL,
             {"refs": Jsonb(refs), "tenant": lifecycle.tenant_id, "app": application},
         ).fetchall()
+        if (ai_dispatch_evidence.POLICY_FIELD in contract["operations"]
+                and any(row[0] == ai_dispatch_evidence.OBLIGATION for row in rows)):
+            ai_dispatch = read_program_ai_dispatch(conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD])
     # UTC is encoded at second or microsecond precision. In the C collation,
     # the UTC suffix sorts before a fractional component of the same second.
     latest, ambiguous = {}, set()
@@ -219,7 +229,8 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
             document = _bound_artifact(record, artifact_for, artifact, spec, program, contract, captured_after=captured_after)
-            if document is None:
+            if document is None or (ai_dispatch_evidence.applies(record, contract["operations"])
+                                    and ai_dispatch != document["observation"]):
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
             result.append(envelope)
@@ -236,6 +247,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if azure_blob_parity.applies(record, contract["operations"]):
                 summaries[record.evidence_id] = {"azure_blob_parity": {
                     field: document["observation"][field] for field in ("objects_verified", "bytes_verified")
+                }}
+            if ai_dispatch_evidence.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"ai_dispatch_evidence": {
+                    "verified_requests": document["observation"]["verified_requests"], "delivery_confirmed": False,
                 }}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"

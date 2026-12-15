@@ -27,7 +27,7 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
-from sova.domain import azure_blob_parity, retained_restore
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import HoldRelease, SecurityHold
@@ -539,6 +539,100 @@ def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service,
             "input": "controlled_provider_observation", "wrong_digest_denied": True, "auditor_publication_denied": True,
             "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False,
         }, sort_keys=True))
+
+
+def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys):
+    from test_hosted_ai_text import route_document
+
+    from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification.__main__ import main as cli
+    from sova.service.ai_text import _binding
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    now = datetime.now(UTC)
+    source = ResourceScope(tenant, app, "cloud", "orders")
+    target = replace(source, environment_id="private-vm")
+    model = {"model_arn": "arn:aws:bedrock:ap-northeast-2::foundation-model/amazon.nova-lite-v1:0",
+             "profile_models": [], "max_tokens": 16}
+    configured = route_document(model, now, deployment_sha256="b" * 64, evidence_sha256="a" * 64,
+                                provider="bedrock", tenant=tenant)["routes"][0]
+    binding = _binding(configured | {"application_id": app})
+    scope = binding.endpoint.scope
+    policy = {"endpoint_id": scope.resource_id, "policy_digest": binding.policy.fingerprint,
+              "deployment_revision": binding.endpoint.deployment_revision, "samples": 1, "max_age_seconds": 60}
+    document = service["world"]["contract"].document
+    document["spec"]["security"]["program_gate_required"] = True
+    document["spec"]["operations"][ai_dispatch_evidence.POLICY_FIELD] = policy
+    contract = ServiceContract.from_document(document)
+    plane.register(service["people"][Role.REGISTRAR], "service_contract", app, registry_codec.encode(contract), expected_revision=0)
+    run = {"run_id": "local-ai-bound", "cutover_operation_id": "local-ai-cutover", "postcheck_operation_id": "local-ai-watch"}
+    issued, expires = now - timedelta(seconds=1), now + timedelta(minutes=2)
+    base = six_area_program(source, target, RevisionSet(*("c" * 64,) * 4), issued_at=issued, valid_until=expires, run=run)
+    obligation = VerificationObligation(ai_dispatch_evidence.OBLIGATION, target, Gate.BEHAVIOR, ai_dispatch_evidence.VERIFIER)
+    key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(key, issuer_id="inference-auditor", key_id="inference-key")
+    channels = {item.obligation.verifier_version: "another-verifier" for item in base.requirements}
+    channels[ai_dispatch_evidence.VERIFIER] = signer.issuer_id
+    program = replace(base, requirements=base.requirements + (ProgramRequirement(MigrationArea.AI_RESIDENCY, obligation, "Recorded AI attempt"),),
+        verifier_issuers=tuple(sorted(channels.items())), service_contract_digest=contract.fingerprint)
+    lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+    programs = PostgresMigrationProgramRepository(lifecycle)
+    programs.save_program(program, actor_id="registrar")
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (ai_dispatch_evidence.VERIFIER,), issued, expires), "requester", "approver", "Independent AI observer", issued, expires))
+    reference = {"program_sha256": program.fingerprint, "run": run}
+    spec = reference | {"contract_sha256": contract.fingerprint, "issuers": channels}
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None, "migration_program": spec}])
+
+    def file(name, content):
+        from qualification_private_files import private_file
+
+        return str(private_file(tmp_path / name, content))
+
+    enrolled = ["--program", file("ai-program", json.dumps(program.document)), "--contract", file("ai-contract", contract.canonical),
+                "--run-binding", file("ai-run", json.dumps(reference))]
+    assert cli(["ai-dispatch-request-ids", *enrolled]) == 0
+    request_id, = json.loads(capsys.readouterr().out)["request_ids"]
+    assert request_id == ai_dispatch_evidence.request_ids(program, policy)[0]
+    ledger = PostgresAIDispatch(service["connect"])
+
+    def validated(request):
+        context = {"request_id": request, "endpoint": binding.endpoint, "policy": binding.policy}
+        ledger.reserve(scope, daily_limit=4, input_bytes=18, output_tokens=16, **context)
+        ledger.begin_provider_attempt(scope, **context)
+        ledger.record_validated(scope, **context)
+        return ledger.read_receipt(scope, request)
+
+    unrelated = validated("another-request")
+    wrong = ai_dispatch_evidence.summarize_receipts([unrelated | {"request_id": request_id}], program, policy)
+    artifact = bind_program_observation(program, contract.fingerprint, obligation.obligation_id, wrong, run=run)
+    stamp = datetime.fromisoformat(wrong["last_validated_at"])
+    incorrect = EvidenceRecord("not-the-recorded-attempt", obligation.obligation_id, target, program.revisions,
+        obligation.verifier_version, stamp, stamp + timedelta(seconds=30), VerificationResult.PASS, ai_dispatch_evidence.METHOD,
+        sha256(observation_text(artifact).encode()).hexdigest())
+    wrong_submission = {"envelope": signer.sign(incorrect, issued_at=stamp).document, "artifact": artifact}
+    oidc = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}"
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as api:
+        publish, authorization = url + "/migration-observations", oidc.token(tenant, "attestor")
+        assert api.post(publish, headers=authorization, json=wrong_submission).status_code == 422
+        receipt = validated(request_id)
+        raw = json.dumps({"version": 1, "reference": reference, "receipts": [receipt]})
+        signed_path = tmp_path / "signed-ai.json"
+        sign = ["sign-ai-dispatch-receipts", *enrolled, "--ai-receipts", file("ai-receipts", raw), "--ai-receipts-sha256",
+            sha256(raw.encode()).hexdigest(), "--key-file", file("ai-key", key.private_bytes_raw().hex()),
+            "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--output", str(signed_path)]
+        assert cli(sign) == 0
+        signed = json.loads(signed_path.read_text())
+        assert api.post(publish, headers=authorization, json=signed).status_code == 201
+        result = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor")).json()["report"]
+        row = next(row for area in result["areas"] for row in area["requirements"] if row["id"] == obligation.obligation_id)
+        assert row["result"] == "pass" and result["execution_authorized"] is False
+        assert row["proof"]["ai_dispatch_evidence"] == {"verified_requests": 1, "delivery_confirmed": False}
+        assert request_id not in json.dumps(row)
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

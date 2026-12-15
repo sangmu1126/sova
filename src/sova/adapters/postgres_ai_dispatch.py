@@ -4,7 +4,8 @@ from sova_security.adapters.postgres_session import ScopedPostgresSession
 
 from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
-from sova.domain.contracts import ContractError, digest, identifier, utc
+from sova.domain import ai_dispatch_evidence
+from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 from sova.ports.plans import RepositoryConflict
 
 
@@ -167,25 +168,37 @@ class PostgresAIDispatch:
         request = identifier(request_id, "AI request", limit=256)
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
-            row = conn.execute(
-                """SELECT d.reserved_at, v.validated_at, d.policy_digest, d.deployment_revision, d.reserved_output_tokens,
-                          d.reserved_input_bytes, attempt.authorized_at,
-                          clock_timestamp()
-                   FROM sova_control.ai_text_dispatches d LEFT JOIN sova_control.ai_text_validations v
-                     USING (tenant_id, application_id, request_id)
-                   LEFT JOIN sova_control.ai_provider_attempts attempt USING (tenant_id, application_id, request_id)
-                   WHERE d.tenant_id=%s AND d.application_id=%s AND d.request_id=%s
-                     AND d.environment_id=%s AND d.endpoint_id=%s""",
-                (scope.tenant_id, scope.application_id, request, scope.environment_id, scope.resource_id),
-            ).fetchone()
-        if row is None:
-            return None
-        reserved, validated, policy, deployment, output_tokens, input_bytes, attempted, now = row
-        if not utc(reserved) <= utc(attempted or reserved) <= utc(validated or now) <= utc(now):
-            raise ContractError("Invalid persisted AI receipt timestamps")
-        return {"request_id": request, "environment_id": scope.environment_id, "endpoint_id": scope.resource_id,
-                "reserved_at": reserved.isoformat(), "validated_at": validated.isoformat() if validated else None,
-                "policy_digest": digest(policy), "deployment_revision": digest(deployment),
-                "reserved_output_tokens": output_tokens, "reserved_input_bytes": input_bytes,
-                "provider_attempt_authorized_at": utc(attempted).isoformat() if attempted else None,
-                "state": "validated" if validated else "reserved", "delivery_confirmed": False}
+            return next(iter(self._read_receipts(conn, scope, (request,))), None)
+
+    @staticmethod
+    def _read_receipts(conn, scope, requests):
+        rows = conn.execute(
+            """SELECT d.request_id, d.reserved_at, v.validated_at, d.policy_digest, d.deployment_revision,
+                      d.reserved_output_tokens, d.reserved_input_bytes, attempt.authorized_at, clock_timestamp()
+               FROM sova_control.ai_text_dispatches d LEFT JOIN sova_control.ai_text_validations v
+                 USING (tenant_id, application_id, request_id)
+               LEFT JOIN sova_control.ai_provider_attempts attempt USING (tenant_id, application_id, request_id)
+               WHERE d.tenant_id=%s AND d.application_id=%s AND d.request_id=ANY(%s::text[])
+                 AND d.environment_id=%s AND d.endpoint_id=%s""",
+            (scope.tenant_id, scope.application_id, list(requests), scope.environment_id, scope.resource_id),
+        ).fetchall()
+        for request, reserved, validated, policy, deployment, output_tokens, input_bytes, attempted, now in rows:
+            if not utc(reserved) <= utc(attempted or reserved) <= utc(validated or now) <= utc(now):
+                raise ContractError("Invalid persisted AI receipt timestamps")
+            yield {"request_id": request, "environment_id": scope.environment_id, "endpoint_id": scope.resource_id,
+                   "reserved_at": utc(reserved).isoformat(), "validated_at": utc(validated).isoformat() if validated else None,
+                   "policy_digest": digest(policy), "deployment_revision": digest(deployment),
+                   "reserved_output_tokens": output_tokens, "reserved_input_bytes": input_bytes,
+                   "provider_attempt_authorized_at": utc(attempted).isoformat() if attempted else None,
+                   "state": "validated" if validated else "reserved", "delivery_confirmed": False}
+
+
+def read_program_ai_dispatch(conn, program, policy):
+    target = program.target_scope
+    requests = ai_dispatch_evidence.request_ids(program, policy)
+    scope = ResourceScope(target.tenant_id, target.application_id, target.environment_id, policy["endpoint_id"])
+    try:
+        rows = tuple(PostgresAIDispatch._read_receipts(conn, scope, requests))
+        return ai_dispatch_evidence.summarize_receipts(rows, program, policy)
+    except ContractError:
+        return None

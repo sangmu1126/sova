@@ -251,6 +251,12 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 
 ### 모델 호출의 단일 승인 기록
 
+`operations.ai_dispatch_evidence`를 활성화한 이전 계약은 `endpoint_id`, `policy_digest`, `deployment_revision`, `samples`, `max_age_seconds`를 고정한다. 프로그램은 목적지 범위의 `ai_residency:approved-dispatch` 시험을 `BEHAVIOR` 단계에 등록하고 별도 검증기 `ai-approved-dispatch-v1`을 지정한다.
+
+`python -m sova.qualification ai-dispatch-request-ids`는 등록 프로그램·계약·실행 참조로 해당 계획의 요청 ID만 표시한다. 인가된 시험 주체가 그 ID로 승인된 모델 경로를 호출하면 감사자는 기존 AI 영수증 API에서 응답 검증 기록을 조회한다. 비공개 JSON에 `version: 1`, `reference`, `receipts`를 저장하고 `sign-ai-dispatch-receipts`에 파일과 해시를 전달한다. 플랫폼은 서명 제출과 게이트 판정에서 현재 DB의 예약·공급자 시도·응답 검증 기록을 다시 대조한다. 콘솔에는 검증 건수만 표시한다.
+
+이 증거는 동일 계획의 승인된 경로에서 공급자 시도와 응답 검증이 기록됐음을 확인한다. 사용자에게 응답이 전달됐는지, 관할의 모든 데이터 통제가 유지되는지, 업무에 필요한 모델 품질을 충족하는지는 각각 별도 증거로 확인한다.
+
 호스팅 API는 공급자의 텍스트 호출 직전에 전용 원장에 한 번만 승인 시각을 남긴다. 전송 전 준비 과정과 응답 검사에서는 기존 승인·시각 검증을 유지한다. 새로운 원장 행은 실제 공급자 호출이 시작됐거나 완료됐음을 보장하지 않는다. 호출 준비 직후 프로세스가 종료될 수도 있다. 감사 영수증의 `provider_attempt_authorized_at`은 전송 승인 시각이며, 예전 실행과 전송 승인 이전에 거부된 기록은 이 항목이 비어 있다. 같은 요청 ID를 재사용하거나 일일 예산을 돌려주지 않는다.
 
 `8798eb4`에서 실제 TLS PostgreSQL과 로컬 HTTPS·합성 공급자 계약 시험 37개가 통과했다. 같은 예약을 두 주체가 동시에 승인하려 할 때 하나만 기록됐고, 다른 환경과 기한 만료가 차단됐다. 기존 원장을 실제 DB에서 마이그레이션한 `129db4b` 계열의 시험 한 건도 통과했다. 스키마와 서비스 역할의 권한은 배포 마이그레이션 한 트랜잭션에서 적용한다. 실제 관리형 모델에 추가 요청을 보내지 않았다. 원문 `local-dev-records/sova-dec15-next.dGIJIc`의 `ai-transport-verified.KRwmuF/results/run.json`, `ai-upgrade-transaction-witness.Vu1vks/results/run.json` 지문은 각각 `fd7c964022f298003f95f07ce8029ea13eb51d86b4fdab1e9aadc75c5ac25c71`, `466be3817d002c4a616c309a02335a0857587b775fe76813a4774ca099add5ba`다.

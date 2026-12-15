@@ -812,6 +812,8 @@ def main(argv=None):
         sources.extend(repo / path for path in (
             "src/sova/qualification/client_completion.py", "src/sova/qualification/http_orders.py",
             "src/sova/qualification/requests.py", "src/sova/qualification/azure_blob_parity.py",
+            "src/sova/qualification/ai_dispatch_receipts.py", "src/sova/domain/ai_dispatch_evidence.py",
+            "src/sova/adapters/postgres_ai_dispatch.py", "tests/integration/test_hosted_ai_text.py",
             "src/sova/domain/azure_blob_parity.py", "src/sova/domain/service_contracts.py", "src/sova/domain/migration_program.py",
             "src/sova/interfaces/azure_blob_inventory.py",
             "src/sova/qualification/service_level.py",
@@ -1202,7 +1204,7 @@ def main(argv=None):
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
-            report["passed"] = (counts["tests"] == 8 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 9 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["workload_profile_sha256"] == profile["sha256"]
                                 and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]
@@ -1223,6 +1225,9 @@ def main(argv=None):
                                 and evidence.is_file())
             if evidence.is_file():
                 report["local_model_dispatch_sha256"] = sha256(evidence.read_bytes()).hexdigest()
+                dispatch = json.loads(evidence.read_bytes())
+                report["passed"] = (report["passed"] and re.fullmatch(r"[a-f0-9]{64}", dispatch.get("program_bound_receipt", "")) is not None
+                                    and dispatch["customer_residency_qualified"] is False)
             if args.local_model_quality:
                 assessment = output / "local-model-classification.json"
                 report["local_model_quality_profile"] = args.local_model_quality
