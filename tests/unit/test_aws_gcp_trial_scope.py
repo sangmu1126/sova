@@ -1,6 +1,7 @@
 """Provider boundaries for the disposable direct cloud qualification."""
 
 from base64 import b64encode
+from contextlib import contextmanager
 from importlib import import_module
 import json
 from pathlib import Path
@@ -96,6 +97,48 @@ def test_direct_eice_failure_does_not_start_gce_and_retires_its_local_key(runner
     assert all(state["verified_absent"] for state in report["local_access_keys"].values())
 
 
+@pytest.mark.parametrize("direction, aws_side", [("aws-to-gcp", "source"), ("gcp-to-aws", "target")])
+def test_second_cloud_does_not_start_until_the_aws_workload_proves_private_readiness(
+    runner, tmp_path, monkeypatch, direction, aws_side,
+):
+    directory = tmp_path / "direct"
+    calls = []
+
+    @contextmanager
+    def aws_workload(config, side, instance, endpoint, port):
+        assert (side, instance, endpoint, port) == (aws_side, "aws-instance", "endpoint", 7000)
+        calls.append(("aws-workload", side))
+        yield
+
+    def deny_readiness(config, side, digest):
+        assert (side, digest) == (aws_side, config.source_digest)
+        receipt = json.loads((directory / "result.json").read_text())
+        assert receipt["phase"] == "aws_workload_preparing"
+        calls.append(("aws-readiness", side))
+        raise RuntimeError("AWS private workload is unavailable")
+
+    aws = SimpleNamespace(preflight=lambda: {"ImageId": "fixture-ami"}, get_eice_role=lambda: object(),
+                          inventory=lambda: {}, provision=lambda _: ("aws-instance", "endpoint"),
+                          workload=aws_workload, cleanup=lambda: {})
+    gcp = SimpleNamespace(preflight=lambda: None,
+                          provision=lambda _: pytest.fail("GCE launch preceded AWS workload readiness"), cleanup=lambda: {})
+    monkeypatch.setattr(runner, "AWSPeer", lambda *_: aws)
+    monkeypatch.setattr(runner, "Source", lambda *_, **__: gcp)
+    monkeypatch.setattr(runner, "cloud", lambda *_, **__: {"name": runner.GCE_IMAGE, "status": "READY",
+                                                         "architecture": "X86_64"})
+    monkeypatch.setattr(runner, "TrialConfig", lambda *_, **__: SimpleNamespace(
+        source_digest="fixture-image", iap_port=7001, ports={}))
+    monkeypatch.setattr(runner, "reserve", lambda _: (7000,))
+    monkeypatch.setattr(runner, "confirm_private_peer", deny_readiness)
+    with pytest.raises(RuntimeError, match="AWS private workload is unavailable"):
+        runner.run(directory, direction, "default")
+    assert calls == [("aws-workload", aws_side), ("aws-readiness", aws_side)]
+    receipt = json.loads((directory / "result.json").read_text())
+    assert (receipt["phase"], receipt["outcome_phase"], receipt["cleanup_verified"]) == (
+        "finished", "aws_workload_preparing", True,
+    )
+
+
 def test_run_retires_the_other_key_even_when_one_path_is_not_its_own_key(runner, tmp_path):
     aws = tmp_path / "aws-ssh"
     gcp = tmp_path / "source-ssh"
@@ -106,6 +149,32 @@ def test_run_retires_the_other_key_even_when_one_path_is_not_its_own_key(runner,
         "gcp": {"verified_absent": True},
     }
     assert aws.is_dir() and not gcp.exists()
+
+
+def test_cleanup_runs_even_if_its_progress_checkpoint_cannot_be_written(runner, tmp_path, monkeypatch):
+    called = []
+    original_save = runner.save
+
+    def unavailable(path, receipt):
+        if receipt.get("phase") == "cleanup":
+            raise OSError("checkpoint storage unavailable")
+        original_save(path, receipt)
+
+    def fail_provisioning(_image):
+        raise RuntimeError("AWS setup is unavailable")
+
+    aws = SimpleNamespace(preflight=lambda: {"ImageId": "fixture-ami"}, get_eice_role=lambda: object(),
+                          inventory=lambda: {}, provision=fail_provisioning,
+                          cleanup=lambda: called.append("aws") or {})
+    gcp = SimpleNamespace(preflight=lambda: None, cleanup=lambda: called.append("gcp") or {})
+    monkeypatch.setattr(runner, "AWSPeer", lambda *_: aws)
+    monkeypatch.setattr(runner, "Source", lambda *_, **__: gcp)
+    monkeypatch.setattr(runner, "cloud", lambda *_, **__: {"name": runner.GCE_IMAGE, "status": "READY",
+                                                         "architecture": "X86_64"})
+    monkeypatch.setattr(runner, "save", unavailable)
+    with pytest.raises(OSError, match="checkpoint storage unavailable"):
+        runner.run(tmp_path / "trial", "aws-to-gcp", "default")
+    assert sorted(called) == ["aws", "gcp"]
 
 
 @pytest.mark.parametrize("mode", ["symbolic-receipt", "unsafe-directory", "wrong-provider", "pending-preflight"])

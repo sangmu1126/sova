@@ -210,7 +210,8 @@ def observe_http(report, action, *args, **kwargs):
     return receipt
 
 
-def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_http=False, monitor=None):
+def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_http=False, monitor=None,
+            checkpoint=lambda: None):
     apps = Apps(config, target_digest)
     origin, destination = providers
     original_key, new_key = f"{origin}-before", f"{destination}-after"
@@ -281,6 +282,7 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
                         (time.monotonic() - pause_started[direction]) * 1000, 3)
                 report["steps"].append({"direction": direction, "action": name, "readback": "APPLIED",
                                         "elapsed_ms": round((time.monotonic() - at) * 1000, 3)})
+                checkpoint()
 
             for action in SEQUENCES["offline-copy"]:
                 step(world.adapter, action, "forward")
@@ -316,9 +318,10 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
                 raise RuntimeError("Acceptance checks failed")
             report["orders"] = {"before": original_id, f"new_on_{destination}": created_id}
             report["database_route_passed"] = True
-            returned = request(f"{destination}_order_found_through_{origin}_app_after_failback", entry, config, new_key, side="source", lookup=True)
+            return_check = f"{destination}_order_found_through_{origin}_app_after_failback"
+            returned = request(return_check, entry, config, new_key, side="source", lookup=True)
             if returned and returned["order_id"] != created_id:
-                report["http_checks"]["rke2_order_found_through_gcp_app_after_failback"] = False
+                report["http_checks"][return_check] = False
             if not all(report["http_checks"].values()):
                 raise RuntimeError("Database cutover passed, but HTTP application acceptance is incomplete")
     finally:
@@ -344,22 +347,26 @@ def await_status(artifacts, phases):
     raise RuntimeError("GCE readiness window expired")
 
 
-def prepare_rke2_before_billing(config, target):
-    apps = Apps(config, target["images"]["app"])
+def confirm_private_peer(config, side, target_digest):
+    apps = Apps(config, target_digest)
     deadline = time.monotonic() + 50
     while True:
         try:
-            status, _ = apps.request("target", "GET", "/healthz")
-            if status != 200:
-                raise RuntimeError("Expected RKE2 HTTPS readiness")
-            with reconnect(config, "target") as conn:
+            status, body = apps.request(side, "GET", "/healthz")
+            if status != 200 or json.loads(body) != {"application_id": config.application, "side": side}:
+                raise RuntimeError("Expected registered HTTPS workload readiness")
+            with reconnect(config, side) as conn:
                 if conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() != (True,):
-                    raise RuntimeError("Expected verified PostgreSQL TLS on RKE2")
+                    raise RuntimeError("Expected verified PostgreSQL TLS on the registered private peer")
             return
         except (OSError, psycopg.OperationalError, http.client.HTTPException):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(2)
+
+
+def prepare_rke2_before_billing(config, target):
+    confirm_private_peer(config, "target", target["images"]["app"])
 
 
 def main():

@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer, aws_trial_role_lock
 from gcp_rke2_canary import TENANT, TrialConfig, gce, reserve
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
-from qualify_gcp_rke2 import interrupted, perform
+from qualify_gcp_rke2 import confirm_private_peer, interrupted, perform
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.json_documents import json_document
 from workspace_source_orders import retire_workspace_access_key
@@ -102,6 +102,11 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
     def make_aws():
         return AWSPeer(directory, report["run_id"], profile)
 
+    def phase(name):
+        report["phase"] = name
+        report["phase_at"] = datetime.now(UTC).isoformat()
+        save(path, report)
+
     try:
         if not cleanup_only:
             if measure:
@@ -130,23 +135,15 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                            "aws_image": image["ImageId"], "gcp_image": GCE_IMAGE})
             if not preflight_only:
                 report["provisioning_started"] = True
-                save(path, report)
+                phase("aws_provisioning")
                 if role is None:
                     report["aws_temporary_role_id"] = aws.prepare_temporary_role()
                     save(path, report)
                 instance, endpoint = aws.provision(image)
                 report["peer_instances"] = {"aws": instance}
-                save(path, report)
-                gcp.provision(GCE_IMAGE)
-                gcp_status = json.loads((directory / "status.json").read_text())
-                if (gcp_status["phase"], gcp_status["project"], gcp_status["zone"], gcp_status["run_id"]) != (
-                    "INSTANCE_READY", PROJECT, ZONE, report["run_id"]
-                ):
-                    raise RuntimeError("Unexpected personal GCE instance receipt")
-                report["peer_instances"]["gcp"] = gcp_status["instance_id"]
                 config = TrialConfig(directory, report["run_id"], scope="aws-gcp")
                 report["workload_bundle"] = config.source_digest
-                save(path, report)
+                phase("aws_workload_preparing")
                 aws_port, = reserve(1)
                 if aws_port in {config.iap_port, *config.ports.values()}:
                     raise RuntimeError("Loopback tunnel ports overlap")
@@ -156,16 +153,26 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                     monitor = DirectCloudMonitor(tenant=TENANT, application=config.application, run_id=config.run_id,
                                                  providers=providers, bundle=config.source_digest)
                 with ExitStack() as stack:
-                    for side, provider in zip(("source", "target"), providers):
-                        if provider == "aws":
-                            stack.enter_context(aws.workload(config, side, instance, endpoint, aws_port))
-                        else:
-                            stack.enter_context(gce(config, gcp_status, side=side, source=gcp))
+                    aws_side = "source" if providers[0] == "aws" else "target"
+                    gcp_side = "target" if aws_side == "source" else "source"
+                    stack.enter_context(aws.workload(config, aws_side, instance, endpoint, aws_port))
+                    confirm_private_peer(config, aws_side, config.source_digest)
+                    phase("gcp_provisioning")
+                    gcp.provision(GCE_IMAGE)
+                    gcp_status = json.loads((directory / "status.json").read_text())
+                    if (gcp_status["phase"], gcp_status["project"], gcp_status["zone"], gcp_status["run_id"]) != (
+                        "INSTANCE_READY", PROJECT, ZONE, report["run_id"]
+                    ):
+                        raise RuntimeError("Unexpected personal GCE instance receipt")
+                    report["peer_instances"]["gcp"] = gcp_status["instance_id"]
+                    phase("gcp_workload_preparing")
+                    stack.enter_context(gce(config, gcp_status, side=gcp_side, source=gcp))
+                    phase("business_verification")
                     if periodic:
                         stack.enter_context(periodic_trial(config, providers, report))
                     try:
                         perform(config, config.source_digest, report, providers=providers, strict_http=True,
-                                monitor=monitor)
+                                monitor=monitor, checkpoint=lambda: save(path, report))
                     finally:
                         if monitor is not None:
                             save(directory / "monitoring.json", monitor.snapshot(report.get("observed_write_gate_window_ms", {})))
@@ -182,15 +189,19 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                 signals = (signal.SIGINT, signal.SIGTERM)
                 previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in signals}
                 try:
-                    report["local_access_keys"] = retire_access_keys(directory)
-                    cloud_absent = reconcile(make_aws, gcp, report)
-                    report["cleanup_verified"] = cloud_absent and all(
-                        state["verified_absent"] for state in report["local_access_keys"].values())
+                    report["outcome_phase"] = report.get("outcome_phase", report.get("phase"))
+                    try:
+                        phase("cleanup")
+                    finally:
+                        report["local_access_keys"] = retire_access_keys(directory)
+                        cloud_absent = reconcile(make_aws, gcp, report)
+                        report["cleanup_verified"] = cloud_absent and all(
+                            state["verified_absent"] for state in report["local_access_keys"].values())
                 finally:
                     for sig, handler in previous.items():
                         signal.signal(sig, handler)
             report["completed_at"] = datetime.now(UTC).isoformat()
-            save(path, report)
+            phase("finished")
     if report["provisioning_started"] and not report.get("cleanup_verified"):
         raise RuntimeError("Cloud inventory reconciliation is incomplete")
     return report
