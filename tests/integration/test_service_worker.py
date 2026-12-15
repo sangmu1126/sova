@@ -265,8 +265,8 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])  # done: nothing to take
 
 
-@pytest.mark.parametrize("outside", [False, True])
-def test_independent_placement_evidence_gates_the_real_worker(postgres_database, now, business, tmp_path, outside):
+@pytest.mark.parametrize("scenario", ["approved", "outside", "revoked"])
+def test_independent_placement_evidence_gates_the_real_worker(postgres_database, now, business, tmp_path, scenario):
     from oidc_fixture import AUDIENCE, ISSUER, Issuer
     from sova.service.auth import BearerAuthenticator
 
@@ -320,10 +320,11 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
         for invalid in (body(audit, producer=h["signer"]), body(audit, wrong_plan=True),
                         body(audit, expired=True), body(audit, coverage="incomplete"),
                         body(audit, zone="forbidden-zone")):
-            assert client.post(path, headers=attest_headers, json=invalid).status_code == 400
+            rejected = client.post(path, headers=attest_headers, json=invalid)
+            assert rejected.status_code == 422, rejected.json()
         forged = body(audit)
         forged["artifact"]["assets"][0]["observation_sha256"] = "b" * 64
-        assert client.post(path, headers=attest_headers, json=forged).status_code == 400
+        assert client.post(path, headers=attest_headers, json=forged).status_code == 422
         with pytest.raises(ContractError, match="plan inventory"):
             plane.attest(p[Role.ATTESTOR], body(audit)["envelope"])
 
@@ -331,17 +332,25 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
         assert client.post(path, headers=attest_headers, json=unknown).status_code == 201
         assert w.drive(tenant, app, h["unit"]).next_operation == waiting.next_operation
         for ob in requirements:
-            wrong_zone = outside and ob == audit
+            wrong_zone = scenario == "outside" and ob == audit
             payload = body(ob, zone="forbidden-zone" if wrong_zone else "approved-zone-a",
                            result=VerificationResult.FAIL if wrong_zone else VerificationResult.PASS)
             receipt = client.post(path, headers=attest_headers, json=payload)
             assert receipt.status_code == 201, receipt.text
             assert client.post(path, headers=attest_headers, json=payload).json() == receipt.json()
-        assert report() == {ob: "fail" if outside and ob == audit else "pass" for ob in requirements}
+        assert report() == {ob: "fail" if scenario == "outside" and ob == audit else "pass" for ob in requirements}
+        if scenario == "revoked":
+            rotated_at = datetime.now(UTC) - timedelta(milliseconds=1)
+            registry.publish(VerifierTrustChange(tenant, app, 2, replace(trust, revoked=True), "security-requester",
+                                                 "security-approver", "Revoke the placement key", rotated_at,
+                                                 rotated_at + timedelta(minutes=1)))
+            assert report() == dict.fromkeys(requirements, "unknown")
 
     result = w.drive(tenant, app, h["unit"])
-    assert result.state == (HandoffState.SAFE_HOLD if outside else HandoffState.HANDOFF_COMPLETE), result
-    assert h["route"].get() == business["names"]["src" if outside else "tgt"]
+    expected = {"approved": HandoffState.HANDOFF_COMPLETE, "outside": HandoffState.SAFE_HOLD,
+                "revoked": HandoffState.SOURCE_ACTIVE}
+    assert result.state == expected[scenario], result
+    assert h["route"].get() == business["names"]["tgt" if scenario == "approved" else "src"]
 
 
 def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles, capsys):

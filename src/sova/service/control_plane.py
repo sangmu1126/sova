@@ -651,6 +651,8 @@ class ControlPlane:
         plan = lifecycle.get_plan(identifier(application_id, "application_id"), identifier(plan_id, "plan_id"))
         placement = self._placement(lifecycle, application_id)
         requirements = placement.requirements(plan)
+        checked_at = utc(self.clock())
+        expires_at = checked_at + timedelta(seconds=15)
         items = []
         for obligation in plan.obligations:
             if obligation.verifier_version != PLACEMENT_VERIFIER:
@@ -658,14 +660,18 @@ class ControlPlane:
             rule = requirements[obligation.obligation_id]
             current = placement.current(plan, obligation, requirement=rule)
             record = current[0] if current else None
+            if record is not None:
+                expires_at = min(expires_at, record.valid_until, plan.valid_until)
             items.append({"obligation_id": obligation.obligation_id, "verifier": obligation.verifier_version,
                           "category": rule["category"], "allowed_zones": rule["allowed_zones"],
                           "environment_id": obligation.scope.environment_id,
                           "resource_id": obligation.scope.resource_id,
                           "observation_result": str(record.result) if record else "unknown",
                           "evidence_id": record.evidence_id if record else None,
+                          "artifact_sha256": record.artifact_digest if record else None,
                           "valid_until": record.valid_until.isoformat() if record else None})
-        return {"plan_digest": plan.fingerprint, "compiled_digest": plan.origin_plan_digest,
+        return {"plan_id": plan.plan_id, "plan_digest": plan.fingerprint, "compiled_digest": plan.origin_plan_digest,
+                "evaluated_at": checked_at.isoformat(), "usable_until": expires_at.isoformat(),
                 "requirements": items, "authorizes_execution": False}
 
     # -- planning ------------------------------------------------------------------
