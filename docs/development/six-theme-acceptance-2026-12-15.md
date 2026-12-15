@@ -43,4 +43,6 @@ PostgreSQL 복사에는 원본의 단일 스냅샷, 외래 키를 보존하는 �
 
 브라우저 첨부 재전송은 실제 TLS 객체 저장소·OpenBao·PostgreSQL에서 회귀를 확인했다. 저장됐지만 응답을 확인하지 못한 첨부는 같은 첨부 ID를 사용해 재전송했고, 읽어 온 파일과 접근 제한을 확인했다. [브라우저 첨부 재전송](onprem-encrypted-attachments-2026-12-05.md#12월-15일-실제-브라우저-첨부-재전송)
 
+이번 작업의 개인 AWS·GCP 컴퓨팅 시험 기록 가운데 실제 자원 생성을 시작한 경우를 7건씩 다시 조회했다. 관련 VM·디스크·네트워크·전용 접속 엔드포인트·임시 EC2 Instance Connect 서비스 역할이 남지 않았다. 점검 대상은 이번 실행에 등록된 컴퓨팅 자원이다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/owned-compute-scope-readback.aXOQHY/report.json`의 SHA-256은 `6bf9df828ee7a8b70779e4cde0e91ea8279f727e035159996fc31fac609c99e1`이다.
+
 실행 원문, 종료 상태, 명령 결과의 지문은 각 검증 문서에서 연결한다. 개인 환경의 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`에 있다.

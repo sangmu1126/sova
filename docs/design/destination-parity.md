@@ -134,6 +134,8 @@ Sova의 Cloud Storage 이전은 균일한 버킷 수준 접근과 공개 접근 
 
 `90061e3`에서 개인 GCP 전용 버킷과 전용 서비스 계정으로 검증했다. 등록한 계정이 메타데이터 수정을 먼저 성공했고, 권한 회수와 420초 대기 뒤 같은 자격과 객체로 보낸 수정은 HTTP 403이었다. 차단 뒤 동기화 표시를 썼을 때도 차단 근거와 기존 객체 내용이 유지됐다. 첫 실행의 정상 대조군은 비용 귀속 헤더가 있는 요청에서 403이어서 회수 근거에 포함하지 않았다. 헤더 없이 실행한 정상 대조군과 회수 검증을 마친 뒤 두 실행의 버킷과 계정을 모두 회수했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/gcs-policy-direct-correct-quota.dlj4Dx/report.json`이며 SHA-256은 `66a667df55a95d152f25a2212c85ce2851e732a2ed060c6f8e09507a5f53bea1`이다.
 
+쓰기 주체는 개인 사용자 또는 서비스 계정 단위로 등록한다. 같은 신원을 두 논리 주체로 등록하거나 그룹 전체를 하나의 쓰기 주체로 넣으면 정책을 변경하기 전에 거부한다. 개인의 그룹 소속으로 생긴 권한도 최종 권한 평가에 포함하며, 평가할 수 없는 권한은 차단으로 인정하지 않는다. 정책 확인 응답이 요청한 계정·버킷·권한과 일치할 때만 허용 또는 거부로 사용한다. 개인 전용 버킷의 실제 API가 이 세 값을 함께 반환함을 읽기 전용으로 확인했다. 원문 `gcs-iam-witness-shape.c0Q5q8/report.json`의 SHA-256은 `ceba106ad6fbe29f7502d8caf469990f0b1894250284238d9e1e674f14867a48`다. [Policy Troubleshooter의 검사 대상과 그룹 구성원 조회](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access#troubleshoot-access)
+
 ### Azure Blob의 버전 보존과 복원 설정 조사
 
 Storage Account 등록에 `"inspect_blob_service": true`를 지정하면 계정·리전을 확인한 뒤 같은 계정의 `blobServices/default`를 읽는다. 읽기 역할의 범위는 등록 계정과 이 하위 리소스로 제한한다. 하위 조회 직전과 결과를 반환하기 전에 등록 지문과 토큰 유효기간을 다시 확인한다. [Blob Services 조회 API](https://learn.microsoft.com/en-us/rest/api/storagerp/blob-services/get-service-properties?view=rest-storagerp-2025-08-01)

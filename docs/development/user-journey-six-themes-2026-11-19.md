@@ -273,6 +273,12 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/intake-double-current.966Aez` 아래의 네 실행에 있다. 결과 SHA-256은 실행 순서대로 `4a1740923487f0bbfce5f710d6f07504679f6e529f1f4ca976d29ddb5319a0b5`, `98d977784f01318835ca7bb24b5fd5b7994abe73cb3b0be279b4c79a285e25b4`, `d75f0cc6744a0b2d21c59cfb6b7815c89f3f101b27a66c8254dc52669315383f`, `850bf95beae1b7f74f6cf32b9cc6dc9b776fab371c8468d297c932238acffc05`다.
 
+### 12월 15일 최신 콘솔의 정상 이전·보류·복귀
+
+`b23f575`에서 잠긴 의존성으로 Sova 콘솔을 빌드하고 실제 Chromium·Keycloak, 독립 TLS PostgreSQL과 비루트 Linux 목적지 이미지로 세 실행을 진행했다. 정상 이전에서는 목적지로 바뀐 같은 HTTPS 주소와 HAProxy 재시작을 확인했다. 작업 결과가 불명확한 실행은 원본 경로에 머물렀고, 원본 HAProxy 재시작 뒤에도 같은 경로를 확인했다. 복귀에서는 목적지와 원본 HAProxy 양쪽을 각각 재시작하고 최종 원본 경로를 검증했다. 세 실행 모두 소스 변경 없이 통과했고 시험 DB를 제거했다. 이 세 실행의 출발지는 로컬이며 앞의 AWS·GCP 실측과 별도로 보존한다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/latest-browser-built.jCNwkE`다. 정상 이전·보류·복귀 실행 보고서의 SHA-256은 각각 `d884b7df781ea27a787c9a39761940136886be44b189ed0a31a78e40af3b3959`, `653dba46dadc66f93aa04d6a711893533fe63b8dcdb4ae1c11b484fb618b07c2`, `202a22da9f301a5f528cb89cb00bc1bf780977d0f29f914cea1e7db0e3549f49`다.
+
 ### 기기 시계가 다른 워크로드 지도
 
 `ee82a40`의 실제 Chromium에서 콘솔의 시각을 60초 앞당긴 뒤 계획의 워크로드 API를 다시 읽었다. Linux VM의 앱과 PostgreSQL을 사용하는 새 계획으로 이전했고, TLS 상태 관측에 근거해 해당 앱 노드가 정상을 표시했다. 수신 요청 시작부터 흐른 단조 시계 시간을 서버의 관측 시각에 더해 신선도를 판단한다. 같은 응답을 여러 번 받아도 최초 기준을 유지하며 더 오래된 응답은 현재 상태에 반영하지 않는다. 현행 지도 단위 시험을 포함한 콘솔 130개와 운영 빌드가 통과했다.

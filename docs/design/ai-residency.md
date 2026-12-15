@@ -230,3 +230,5 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 `57a973f`에서는 실제 서비스 API와 로컬 TLS PostgreSQL을 통해 만료 직전 Bedrock 정책을 시험했다. 합성 공급자에 텍스트는 전달되지 않았다. 첫 요청은 HTTP 422였고 같은 ID의 재제출은 409였다. 감사 API에서는 검증 시각이 없는 예약 한 건을 확인했다. 이 경우를 포함한 AI 전송 시험 31개가 통과했고 로컬 DB도 회수했다. 실행 기록 SHA-256은 `64c31f4345b7c9607439efd02c1ff94f21ea52fccaa2d1f23595aa9916dd752c`다.
 
 `4778041`부터 Gemini와 Azure는 요청 후 추론 자격·정책·엔드포인트의 유효기간을 다시 확인한다. Azure에는 등록한 Private Link 설정의 유효기간도 적용한다. vLLM과 llama.cpp도 응답을 읽은 직후 정책과 엔드포인트의 유효기간을 확인한다. 실제 로컬 API와 PostgreSQL, 합성 Gemini·Azure 응답으로 자격이 만료된 응답 두 건을 HTTP 422로 차단하고 같은 요청 ID의 재전송을 거부했다. 별도 실제 TLS 응답 서버에서는 정책 만료 뒤 들어온 결과를 폐기했다. 이전 리비전은 세 응답 모두를 반환했다. 수정 리비전에서 전송 시험 31개가 통과했고 로컬 DB를 회수했다. 새 관리형 모델 호출은 없었다. 실패 시험 SHA-256은 `8d8526065bff2da9eacb3d639a2db9b57fa9d2bf60cdce43c45b503bbc03307d`, 수정 리비전의 실행 보고서는 `96fcc8d1426cfd215572b112e027003c96c2cefed194224f4fb3619ac183a37a`다.
+
+`8976125`에서 로컬 TLS와 합성 공급자 응답을 통한 전송·시간·데이터 위치 시험 31개를 다시 통과했다. 고정 소스 변경과 시험 건너뜀이 없었다. 이번 재검증의 관리형 모델 요청은 없었다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/latest-ai-transport.NVOtem/results/run.json`의 SHA-256은 `b76b9c3e0282427047d78a5f845e5c6906254a5d247e138d05d5eb5c09f07b55`다.
