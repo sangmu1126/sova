@@ -1145,6 +1145,18 @@ def main(argv=None):
                         browser_verified = browser_verified and (
                             file_digest(executable, "sha256").hexdigest() == args.journey_haproxy_sha256
                         )
+            elif args.suite == "telemetry-window":
+                case = "gate-history-browser"
+                browser = output / case / "browser.json"
+                shown = json.loads(browser.read_text())
+                screenshot = output / case / "recorded-gate.png"
+                browser_verified = (shown["pkce"] is True and shown["detail_status"] == 200
+                                    and shown["phase"] == "before_activation" and 1 <= shown["evidence_count"] <= 256
+                                    and shown["authorizes_execution"] is False and shown["receipt_visible"] is True
+                                    and screenshot.is_file())
+                report["gate_history_browser_sha256"] = sha256(browser.read_bytes()).hexdigest()
+                if browser_verified:
+                    report["gate_history_screenshot_sha256"] = sha256(screenshot.read_bytes()).hexdigest()
             else:
                 case = "workspace-change-history"
                 history = json.loads((output / "change-history-browser/result.json").read_text())
