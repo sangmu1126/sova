@@ -46,6 +46,7 @@ from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.application.service_contracts import example_service_contract
+from sova.domain import post_change_slo
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.change_impact import PlanReevaluationRequired
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
@@ -90,7 +91,7 @@ def protection_for(tenant, app, now):
 
 
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
-             program_gate=False):
+             program_gate=False, service_level_policy=None):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = "tenant-" + uuid4().hex
@@ -104,6 +105,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["availability"]["min_fenced_intake_receipts"] = 1
     if pause_budget_ms is not None:
         data["spec"]["availability"]["max_write_admission_pause_ms"] = pause_budget_ms
+    if service_level_policy is not None:
+        data["spec"]["availability"]["post_change_slo"] = service_level_policy
     policy = None
     if protected:
         app = ServiceContract.from_document(data).service_id
@@ -213,7 +216,7 @@ def prepare_program(service, registry, request, now):
     return program, signer, reference
 
 
-def publish_program_proofs(h, *, include, client_observation=None, observed_at=None):
+def publish_program_proofs(h, *, include, client_observation=None, service_level=None, observed_at=None):
     program, signer, reference = h["program_gate"]
     profile = OperationalReadModels([{"tenant_id": h["tenant"], "application_id": h["app"],
                                       "health": None, "cost": None, "migration_program": {
@@ -231,6 +234,9 @@ def publish_program_proofs(h, *, include, client_observation=None, observed_at=N
         if ob.verifier_version == CLIENT_COMPLETION_VERIFIER:
             assert client_observation is not None
             summary, result = client_observation
+        if ob.obligation_id == post_change_slo.OBLIGATION and "post_change_slo" in h["world"]["contract"].document["spec"]["availability"]:
+            assert service_level is not None
+            summary, result = service_level
         artifact = bind_program_observation(program, program.service_contract_digest, ob.obligation_id, summary, run=reference.run)
         record = EvidenceRecord("fixture-" + uuid4().hex, ob.obligation_id, ob.scope, program.revisions,
                                 ob.verifier_version, at, program.valid_until, result, "qualification-observation",
@@ -268,7 +274,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from sova.qualification.http_orders import OrderHttpClient
     from sova.qualification.order_gateway import order_gateway
     from sova.qualification.order_intake_worker import OrderIntakeDispatcher
-    from sova.qualification.requests import OrderIntent, RequestJournal
+    from sova.qualification.requests import OrderIntent, RequestJournal, receipt_matches
+    from sova.qualification.service_level import measure_request_window, service_level_observation
 
     if os.environ.get("SOVA_TEST_PROGRAM_INDEPENDENT") == "1":
         from test_order_intake import independent_business
@@ -276,7 +283,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
         business = independent_business(postgres_database[0])
     else:
         business = request.getfixturevalue("http_business")
-    h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True)
+    policy = {"probe_sha256": sha256(b"TLS GET /orders exact previously committed receipt").hexdigest(),
+              "window_seconds": 10, "minimum_requests": 8, "latency_ms": 500,
+              "maximum_error_ppm": 0, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 0}
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
@@ -335,6 +345,18 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
                               client=secure, durable_intake=True)
     first = OrderIntent("before", "verification-client", "before", "31.01")
     assert client.submit(first) == 200
+
+    def measure(side, scope):
+        def probe():
+            response = secure.get(origin + "/orders", headers={"authorization": "Bearer " + client_token,
+                "x-qualification-tenant": h["tenant"], "x-qualification-run": reference.run_id},
+                params={"customer": first.customer, "idempotency_key": first.idempotency_key})
+            return (response.status_code == 200 and response.headers.get("x-sova-side") == side
+                    and receipt_matches(response.json(), {"customer": first.customer,
+                                            "idempotency_key": first.idempotency_key, "amount": first.amount}))
+        return measure_request_window(reference, scope, policy, requests=10, probe=probe)
+
+    before_slo, before_raw = measure("source", program.source_scope)
     programs = PostgresMigrationProgramRepository(lifecycle)
     other_plan = replace(h["plan"], plan_id="other-handoff")
     with pytest.raises(RepositoryConflict, match="already bound"):
@@ -427,12 +449,26 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     early_postflight = cutover.observation.observed_at
     assert early_postflight < admission_window[1]
     publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
-                           client_observation=(real_receipt, VerificationResult.PASS), observed_at=early_postflight)
+                           client_observation=(real_receipt, VerificationResult.PASS), observed_at=early_postflight,
+                           service_level=({"report_sha256": sha256(before_raw).hexdigest()}, VerificationResult.UNKNOWN))
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
+        drive()
+    after_slo, after_raw = measure("target", program.target_scope)
+    qualified_slo = service_level_observation(policy, before_slo, after_slo)
+    assert post_change_slo.brackets_cutover(qualified_slo, admission_window[1], pause_at=admission_window[0])
+    too_early = datetime.fromisoformat(before_slo["ended_at"])
+    premature_target = after_slo | {"started_at": too_early.isoformat(),
+                                    "ended_at": (too_early + timedelta(seconds=policy["window_seconds"])).isoformat()}
+    signed_too_early = service_level_observation(policy, before_slo, premature_target)
+    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+                           client_observation=(real_receipt, VerificationResult.PASS),
+                           service_level=(signed_too_early, VerificationResult.PASS))
+    with pytest.raises(ProtectionBlocked, match="must bracket the confirmed traffic handoff"):
         drive()
     shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
     publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
-                           client_observation=(shortened, VerificationResult.PASS))
+                           client_observation=(shortened, VerificationResult.PASS),
+                           service_level=(qualified_slo, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
     stamp = datetime.fromisoformat(real_receipt["fenced_intake"]["fenced_at"]) + timedelta(microseconds=1)
@@ -442,7 +478,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
     profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
-                                     client_observation=(real_receipt, VerificationResult.PASS))
+                                     client_observation=(real_receipt, VerificationResult.PASS),
+                                     service_level=(qualified_slo, VerificationResult.PASS))
     auditor = h["people"][Role.AUDITOR]
     def report():
         return h["plane"].migration_readiness(auditor, h["app"], profile)["report"]["run_verification"]
@@ -451,6 +488,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     verified = report()
     assert verified["status"] == "verified" and all(len(value) == 64 for value in verified["phase_receipts"].values())
     assert len(set(verified["phase_receipts"].values())) == 2
+    if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        directory = Path(parent)
+        private_file(directory / "independent-program-slo-source.json", before_raw.decode())
+        private_file(directory / "independent-program-slo-target.json", after_raw.decode())
+        private_file(directory / "independent-program-slo-observation.json", json.dumps(qualified_slo))
     from sova.domain.costs import COST_CATEGORIES, TRANSITION_CATEGORIES
     from sova_security.adapters.documents import document_hash
 
@@ -495,7 +537,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     release_hold(review)
     assert report()["reason"] == "evidence_predates_hold_release"
     assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version != CLIENT_COMPLETION_VERIFIER)
+    publish_program_proofs(h, include=lambda ob: ob.verifier_version != CLIENT_COMPLETION_VERIFIER,
+                           service_level=(qualified_slo, VerificationResult.PASS))
     assert report()["reason"] == "evidence_predates_hold_release"
     assert client.lookup(first) == 200 and durable.lookup(during) == 200
     renewed, verdict, _ = build_completion_report(**(receipts | {
@@ -506,6 +549,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     assert renewed["report_sha256"] != real_receipt["report_sha256"]
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, verdict))
+    assert report()["reason"] == "evidence_predates_hold_release"
+    after_release, _ = measure("target", program.target_scope)
+    fresh_slo = service_level_observation(policy, before_slo, after_release)
+    publish_program_proofs(h, include=lambda ob: ob.obligation_id == post_change_slo.OBLIGATION,
+                           service_level=(fresh_slo, VerificationResult.PASS), observed_at=datetime.now(UTC))
     assert report()["status"] == "verified"
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(missing, VerificationResult.UNKNOWN))
