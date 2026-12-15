@@ -326,3 +326,11 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 독립 HAProxy 조회를 포함한 쓰기 정지 상한은 13.638초였다. 시험의 중간 확인도 이 시간에 포함한다. 이 수치는 순차로 접수한 전용 환경의 결과다. 고객 부하 조건이나 쓰기 중단 없는 직접 경로의 운영 자격은 발급하지 않았다. 대상 워크로드 지도는 실행 중 관측했고, 종료 후 AWS 전용 자원과 로컬 DB 파일을 회수했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-browser-complete-ready-image.7ffMjB/browser-complete`다. 실행과 업무 보고서 SHA-256은 `abb06e797c718bf8703590292aaf18f53c45165d2ec0fb752cef488beda57068`, `8151ba39c0155beaee01f9c643935ed17eb82cce535591663a72daed709f6c05`다. Chromium 시험 한 건이 통과했고 건너뛴 시험은 없다. 시험 결과 XML의 SHA-256은 `1fe57ee064b578b7d2b41980ac298c3c81d7665fe45ecd4947e9409fac5c8e7f`다.
+
+## 12월 15일 브라우저에서 온라인 복제와 복귀 검증
+
+`3e4b340`의 실제 Chromium, Keycloak, HAProxy와 독립 TLS PostgreSQL 세 대로 계획 작성과 별도 승인, 온라인 복제, 전환 및 복귀를 실행했다. 출발지 쓰기를 열어 둔 상태에서 주문 세 건을 확정하고 목적지 DB에서 같은 금액을 읽었다. 전환 직전 원본 DB의 복제 계정이 TLS로 연결된 것과, 전환 뒤 발행·슬롯·구독이 사라진 것을 확인했다. 전환 중 접수한 주문의 목적지 확정과 복귀 뒤 재조회도 확인했다.
+
+일반 요청으로 확정한 주문 일곱 건을 대조했다. 같은 브라우저에서 인증이 만료된 뒤 재인증해 복귀 계획을 확인했다. 시험 중 확인 구간을 포함해 쓰기 정지 상한은 이전 1.968초, 복귀 1.602초였다. 전용 DB 세 대와 인증 리소스를 정리했다. 이 시험의 앱·DB·경로는 이 Mac의 격리된 환경을 사용했다.
+
+첫 실행 `748bb37`에서는 로그인 준비 뒤 새로 만든 계획이 오프라인 복사 형식으로 돌아가 온라인 복제 확인에 실패했다. 원격 고객 자원은 사용하지 않았으며 그 실행은 통과에 포함하지 않았다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc`의 `browser-online-cdc.Nv6drk/results`와 `browser-online-cdc-rerun.3G65WT/results`에 있다. 실패·성공 실행 SHA-256은 각각 `1907f55977f32a6fe3a8b7c65d663b09050db6cff0c858c6a315265fce2b38c7`, `89cdaaa407113a0ea1a338bc983e8c8c6970932ba6ee77e0ff9a7c9a530ed045`다.
