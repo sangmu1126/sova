@@ -29,12 +29,10 @@ _TRANSITIONS = {
 }
 
 
-def read_handoff_admission_window(conn, plan):
-    """Read both write-window bounds from the control database's durable events."""
-    bounds = {"pause_admission", "commit_route"}
+def _handoff_admission_times(conn, plan, bounds):
     steps = {step.step_id: step.action for step in plan.steps if step.action in bounds}
     if len(steps) != len(bounds) or set(steps.values()) != bounds:
-        raise ContractError("The plan must have one pause and one route effect")
+        raise ContractError("The plan must have exactly one effect for each write-window bound")
     rows = conn.execute(
         """SELECT e.command_document,e.fingerprint,a.recorded_at
         FROM sova_control.effects e JOIN sova_control.effect_events a
@@ -56,6 +54,17 @@ def read_handoff_admission_window(conn, plan):
         times[command.action] = at
     if set(times) != bounds:
         raise ContractError("The durable handoff timestamps are incomplete")
+    return times
+
+
+def read_handoff_pause_start(conn, plan):
+    """The DB dispatch timestamp of the confirmed pause, even before routing."""
+    return _handoff_admission_times(conn, plan, {"pause_admission"})["pause_admission"]
+
+
+def read_handoff_admission_window(conn, plan):
+    """Read both write-window bounds from the control database's durable events."""
+    times = _handoff_admission_times(conn, plan, {"pause_admission", "commit_route"})
     return times["pause_admission"], times["commit_route"]
 
 

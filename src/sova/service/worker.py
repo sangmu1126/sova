@@ -35,7 +35,7 @@ from uuid import uuid4
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_connections import ReusedConnections
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_effects import PostgresEffectJournal
+from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_pause_start
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
@@ -44,7 +44,7 @@ from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.application.effects import EffectExecutor, UncertainEffect
 from sova.application.execution_recovery import ExecutionRecovery
-from sova.application.handoff_coordinator import _BLOCKED, CUTOVER_PROTECTION_STEPS, ProtectionBlocked
+from sova.application.handoff_coordinator import _BLOCKED, CUTOVER_PROTECTION_STEPS, ProtectionBlocked, activation_budget_failure
 from sova.application.signed_evidence import SignedEvidenceAuthority
 from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, identifier, utc
 from sova.domain.evidence import EvidenceRecord, VerificationResult
@@ -163,6 +163,16 @@ class HandoffWorker:
                 AND operation_id=%s AND status='confirmed_applied'""",
                 (tenant, application_id, operation)).fetchall()
         return {action: datetime.fromisoformat(at) for action, at in rows if action and at}
+
+    def _current_write_window(self, lifecycle, plan):
+        with lifecycle.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            try:
+                started = read_handoff_pause_start(conn, plan)
+            except ContractError:
+                started = None
+            current, = conn.execute("SELECT clock_timestamp()").fetchone()
+        return {"pause_started_at": started, "now": current}
 
     # -- evidence ----------------------------------------------------------------------
     def _prove(self, lifecycle, application_id, plan, obligation_id, passed, observation):
@@ -302,11 +312,13 @@ class HandoffWorker:
             verify_execution(tenant, application_id, bound["adapter_id"], revision)
         # After the durable IN_FLIGHT claim, re-read current evidence and
         # holds before the journal's final approval and lease check.
-        journal, engine = self._executor(
-            ownership, lease, dispatch_guard=lambda command: coordinator.require_current_dispatch(
-                revision, plan, command,
-            ),
-        )
+        def allow_dispatch(command):
+            coordinator.require_current_dispatch(revision, plan, command)
+            if command.action == "activate_target":
+                if failure := activation_budget_failure(doc, **self._current_write_window(lifecycle, plan)):
+                    raise ProtectionBlocked(failure)
+
+        journal, engine = self._executor(ownership, lease, dispatch_guard=allow_dispatch)
         effect = None
         if recovered is not None and recovered[0] == record.next_operation:
             # Reconciled after a lost worker: its readback decides, nothing re-runs.
@@ -353,10 +365,8 @@ class HandoffWorker:
             passed, observation = execution.measure(obligations[oid], times)
             self._prove(lifecycle, application_id, plan, oid, passed, observation)
         if op["kind"] == "record_activation_intent":
-            if times is None:
-                times = self._step_times(lifecycle, tenant, application_id, operation)
             held = coordinator.hold_if_activation_budget_expired(
-                revision, plan, pause_observed_at=times.get("pause_admission"), actor_id=self.owner_id,
+                revision, plan, actor_id=self.owner_id, **self._current_write_window(lifecycle, plan),
             )
             if held is not None:
                 return held, recovered, execution, True

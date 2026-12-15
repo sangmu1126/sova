@@ -78,6 +78,20 @@ class ProtectionBlocked(ContractError):
     """The registered cutover protection policy is not currently satisfied."""
 
 
+def activation_budget_failure(document, *, pause_started_at, now):
+    budgets = [item["budget_ms"] for item in document["obligations"] if item["id"] in {
+        "availability.write_admission_pause", "availability.client_completion_wait",
+    }]
+    if pause_started_at is None or len(budgets) != 2:
+        return "cutover_budget_clock_unverified"
+    elapsed = utc(now) - utc(pause_started_at)
+    if elapsed < timedelta(0):
+        return "cutover_budget_clock_unverified"
+    if elapsed >= timedelta(milliseconds=min(budgets)):
+        return "cutover_budget_expired_before_activation"
+    return None
+
+
 def _bounded(action):
     return action if len(action) <= 512 else action[:509] + "..."
 
@@ -348,22 +362,14 @@ class HandoffCoordinator:
         return self.store.transition(record, after, action="protection_lost_after_reservation",
                                      actor_id=actor_id)
 
-    def hold_if_activation_budget_expired(self, revision, plan, *, pause_observed_at, actor_id):
+    def hold_if_activation_budget_expired(self, revision, plan, *, pause_started_at, now, actor_id):
         """Stop before recording activation intent when the approved window has already expired."""
         doc, record = self._current(revision, plan)
         if (record.state in _BLOCKED or record.activation_possible
                 or doc["operations"][record.next_operation]["kind"] != "record_activation_intent"):
             raise ContractError("Cutover budget check requires the current pre-activation step")
-        budgets = [item["budget_ms"] for item in doc["obligations"] if item["id"] in {
-            "availability.write_admission_pause", "availability.client_completion_wait",
-        }]
-        observed = utc(pause_observed_at) if pause_observed_at is not None else None
-        now = utc(self.clock())
-        if observed is None or observed > now or len(budgets) != 2:
-            action = "cutover_budget_clock_unverified"
-        elif now - observed >= timedelta(milliseconds=min(budgets)):
-            action = "cutover_budget_expired_before_activation"
-        else:
+        action = activation_budget_failure(doc, pause_started_at=pause_started_at, now=now)
+        if action is None:
             return None
         after = escalate(record, revision, outcome=EffectOutcome.CONTRACT_BREACH)
         return self.store.transition(record, after, action=action, actor_id=actor_id)

@@ -491,6 +491,51 @@ def test_worker_holds_before_target_activation_when_pause_budget_is_exhausted(
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])
 
 
+@pytest.mark.parametrize("delay_stage", ["pause_acknowledgement", "activation_dispatch"])
+def test_worker_uses_durable_pause_start_at_intent_and_dispatch(
+        postgres_database, now, business, tmp_path, monkeypatch, delay_stage):
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, pause_budget_ms=6000)
+    adapter_id = h["world"]["manifest"].adapter_id
+    build = h["catalog"].factories[adapter_id]
+    activation_calls = []
+
+    def delayed(*args):
+        execution = build(*args)
+        apply, validate = execution.adapter.apply, execution.adapter.validate
+
+        def slow_apply(command):
+            if command.action == "activate_target":
+                activation_calls.append(command.fingerprint)
+            result = apply(command)
+            if command.action == "pause_admission" and delay_stage == "pause_acknowledgement":
+                time.sleep(6.1)
+            return result
+
+        def slow_validate(command):
+            if command.action == "activate_target" and delay_stage == "activation_dispatch":
+                time.sleep(6.1)
+            return validate(command)
+
+        monkeypatch.setattr(execution.adapter, "apply", slow_apply)
+        monkeypatch.setattr(execution.adapter, "validate", slow_validate)
+        return execution
+
+    monkeypatch.setitem(h["catalog"].factories, adapter_id, delayed)
+    record = worker(h, "worker-with-delayed-pause-or-activation").drive(h["tenant"], h["app"], h["unit"])
+    assert not activation_calls
+    assert record.state == (HandoffState.SAFE_HOLD if delay_stage == "pause_acknowledgement"
+                            else HandoffState.FAILBACK_REQUIRED)
+    assert record.fence_verified and record.owner_environment == record.source_environment
+    assert record.activation_possible == (delay_stage == "activation_dispatch")
+    assert h["route"].get() == business["names"]["src"]
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    with lifecycle.transaction() as conn:
+        actions = dict(conn.execute("""SELECT command_document->>'action',status FROM sova_control.effects
+            WHERE tenant_id=%s AND application_id=%s""", (h["tenant"], h["app"])).fetchall())
+    assert actions["pause_admission"] == "confirmed_applied" and "commit_route" not in actions
+    assert actions.get("activate_target") == ("confirmed_not_applied" if record.activation_possible else None)
+
+
 def protection_attestations(h):
     # These seven paired observations are the contract inputs for this worker
     # exercise. The migrated PostgreSQL data, approval, and ledger are real.

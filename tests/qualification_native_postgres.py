@@ -248,7 +248,7 @@ def main(argv=None):
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
-                                 "program", "collector", "subscription"),
+                                 "program", "collector", "subscription", "cutover-budget"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -483,6 +483,9 @@ def main(argv=None):
         tests = ("tests/integration/test_native_program_observation.py", "tests/integration/test_service_worker.py")
         selector = "test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence"
         suite_timeout = 420
+    elif args.suite == "cutover-budget":
+        tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
+        selector = "pause_budget or durable_pause_start or test_real_timing_is_plan_bound"
     elif args.suite == "subscription":
         tests, selector = ("tests/integration/test_postgres_subscription_catalog.py",), None
     elif args.suite == "scanned-runtime":
@@ -655,6 +658,11 @@ def main(argv=None):
             "src/sova/service/program_observation.py", "src/sova/service/worker.py",
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
             "tests/integration/test_order_intake.py", "tests/postgres_business.py",
+        ))
+    if args.suite == "cutover-budget":
+        sources.extend(repo / path for path in (
+            "src/sova/service/worker.py", "src/sova/application/handoff_coordinator.py",
+            "src/sova/adapters/postgres_effects.py", "tests/postgres_business.py", "tests/qualification_timing.py",
         ))
     if args.suite == "subscription":
         sources.extend(repo / "tests" / path for path in (
