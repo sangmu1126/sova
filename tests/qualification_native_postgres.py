@@ -3,7 +3,7 @@
 from argparse import ArgumentParser
 from contextlib import ExitStack
 from importlib.metadata import Distribution, version
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 import json
 import os
@@ -1141,6 +1141,8 @@ def main(argv=None):
                 report["scanner_runtime_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         result = output / "durable-order-independent-arrivals.json"
         if args.suite == "intake" and result.is_file():
+            from sova.domain.migration_program import write_admission_pause_bound_ms
+
             raw = result.read_bytes()
             proof = json.loads(raw)
             count, _ = INTAKE_LOAD_PROFILES[args.profile]
@@ -1148,7 +1150,7 @@ def main(argv=None):
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])
             confirmation = datetime.fromisoformat(pause_events["route_confirmed_at"])
-            pause_upper_bound_ms = (confirmation - dispatch).total_seconds() * 1000
+            pause_upper_bound_ms = write_admission_pause_bound_ms((dispatch, confirmation))
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
             report["met_example_budgets"] = bool(
@@ -1162,8 +1164,7 @@ def main(argv=None):
                 and proof["matching_receipt_ids"]
                 and proof["matching_committed_amounts"]
                 and proof["accepted_while_old_writer_fenced"]
-                and dispatch.utcoffset() == confirmation.utcoffset() == timedelta(0)
-                and 0 <= pause_upper_bound_ms == proof["write_admission_pause_upper_bound_ms"]
+                and pause_upper_bound_ms == proof["write_admission_pause_upper_bound_ms"]
                     <= proof["example_contract"]["write_pause_budget_ms"]
                 and proof["example_contract"]["all_client_completions_within_budget"]
             )

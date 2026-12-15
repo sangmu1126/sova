@@ -37,6 +37,7 @@ from sova.adapters.postgres_effects import read_handoff_admission_window
 from sova.adapters.sql_resources import migration_sql
 from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError
+from sova.domain.migration_program import write_admission_pause_bound_ms
 from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake import (
     IntakeLeaseLost, bind_order_intake_role, install_order_intake, open_intake,
@@ -423,8 +424,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     use_control_pool = independent and os.environ.get("SOVA_TEST_INTAKE_CONTROL_POOL") == "1"
     connect = None
     if use_control_pool:
-        dsn, role = postgres_database
-        control = ReusedConnections(lambda _: psycopg.connect(dsn, user=role))
+        control_dsn, control_role = postgres_database
+        control = ReusedConnections(lambda _: psycopg.connect(control_dsn, user=control_role))
         request.addfinalizer(control.close)
         def connect():
             return control("control")
@@ -575,12 +576,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             token_path.touch(mode=0o600)
             token_path.write_text(service_token)
             _, second_role = intake_roles(tenant, run, dispatch=True, capacity=capacity, window=completion_window)
-            for number, role in enumerate((dispatch_role, second_role)):
+            for number, worker_role in enumerate((dispatch_role, second_role)):
                 config_path = tmp_path / f"dispatch-{number}.json"
                 config_path.touch(mode=0o600)
                 config_path.write_text(json.dumps({
                     "origin": origin, "ca_file": ca, "token_file": str(token_path), "tenant": tenant, "run": run,
-                    "intake": {"dsn_file": str(tmp_path / role), "capacity": capacity,
+                    "intake": {"dsn_file": str(tmp_path / worker_role), "capacity": capacity,
                                "window_seconds": completion_window, "pool_connections": 1 if use_intake_pool else 0},
                 }))
                 worker_log = tmp_path / f"worker-{number}.log"
@@ -608,13 +609,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     paused = observed.get("pause_admission")
     adapter_pause_ms = (actual_activation - paused).total_seconds() * 1000 if actual_activation and paused else None
     with handoff["lifecycle"].transaction() as conn:
+        assert conn.execute("SELECT current_user").fetchone() == (postgres_database[1],)
         with pytest.raises(ContractError, match="timestamps are incomplete"):
             read_handoff_admission_window(conn, handoff["plan"], operation_id="other-order-handoff")
-        pause_dispatched_at, route_confirmed_at = read_handoff_admission_window(
-            conn, handoff["plan"], operation_id=operation,
-        )
-    write_pause_ms = (route_confirmed_at - pause_dispatched_at).total_seconds() * 1000
-    assert write_pause_ms >= 0
+        window = read_handoff_admission_window(conn, handoff["plan"], operation_id=operation)
+    pause_dispatched_at, route_confirmed_at = window
+    write_pause_ms = write_admission_pause_bound_ms(window)
     waits = [timings[key]["completion_wait_ms"] for key in settled]
     first_valid = sum(item["attempt_statuses"][0] in (200, 202) for item in timings.values())
     max_launch_delay = max((item["launch_delay_ms"] for item in timings.values()), default=None)
