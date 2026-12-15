@@ -644,7 +644,7 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
     from sova.application.service_contracts import example_service_contract
     from sova.domain import harbor_runtime_evidence
-    from sova.domain.migration_program import bind_program_observation, six_area_program
+    from sova.domain.migration_program import bind_program_observation, require_program_policy_channels, six_area_program
     from sova.domain.service_contracts import ServiceContract
     from sova.qualification.__main__ import main as qualification_cli
     from sova.service.control_plane import Settings
@@ -688,7 +688,7 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     program = replace(base, verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.digest)
     repo = PostgresMigrationProgramRepository(lifecycle)
     with pytest.raises(ContractError, match="exact run"):
-        repo.save_program(replace(program, run_digest=None, verifier_issuers=()), actor_id="program-registrar")
+        require_program_policy_channels(replace(base, run_digest=None), doc["spec"])
     repo.save_program(program, actor_id="program-registrar")
     PostgresVerifierRegistry(lifecycle.connect, tenant_id=tenant, application_id=application).publish(VerifierTrustChange(
         tenant, application, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
