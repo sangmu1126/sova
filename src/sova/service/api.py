@@ -29,7 +29,7 @@ from sova.ports.plans import RecordNotFound, RepositoryConflict
 from sova.service.auth import AuthenticationUnavailable, BearerAuthenticator, Unauthenticated
 from sova.service.control_plane import Forbidden, NotFound, PlanRequest
 from sova.service.http_boundary import RequestBodyBoundary
-from sova.service.plan_updates import PlanUpdateStream, marker, notifications
+from sova.service.plan_updates import PlanUpdateStream, notifications
 
 log = logging.getLogger("sova.api")
 MAX_BODY = 1_048_576
@@ -192,10 +192,8 @@ def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=Non
 
         def read():
             check_identity()
-            detail = plane.plan_detail(who, application, plan)
-            if (detail["plan_digest"], detail["unit_digest"]) != (initial["plan_digest"], initial["unit_digest"]):
-                raise ContractError("Selected plan binding changed")
-            update = marker(detail, plane.status(who, application, initial["unit_digest"]))
+            update = plane.plan_update_marker(who, application, plan, plan_digest=initial["plan_digest"],
+                                             unit_digest=initial["unit_digest"])
             check_identity()
             return update
 

@@ -382,6 +382,12 @@ class ControlPlane:
         tenant = self._require(principal, *WORKSPACE_ROLES)
         return workspace.plan_detail(self.connect,self._lifecycle(tenant),application_id,plan_id)
 
+    def plan_update_marker(self, principal, application_id, plan_id, *, plan_digest, unit_digest):
+        from sova.service.plan_updates import marker
+
+        tenant = self._require(principal, *WORKSPACE_ROLES)
+        return marker(self._lifecycle(tenant), application_id, plan_id, plan_digest=plan_digest, unit_digest=unit_digest)
+
     def plan_topology(self, principal, application_id, plan_id, reader):
         tenant = self._require(principal, *WORKSPACE_ROLES)
 

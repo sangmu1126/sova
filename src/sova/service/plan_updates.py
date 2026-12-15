@@ -33,14 +33,42 @@ class PlanUpdateStream(StreamingResponse):
             self.slots.release()
 
 
-def marker(detail, execution):
-    if type(execution) is not dict or "state" not in execution or detail["authorizes_execution"] is not False:
-        raise ContractError("Current plan change observation unavailable")
-    fields = ("state", "scope", "epoch", "next_operation", "owner_environment", "reason", "activation_possible", "recovery")
-    value = {"plan": detail["plan_digest"], "unit": detail["unit_digest"], "approvals": detail["approvals"],
-             "execution": {field: execution[field] for field in fields if field in execution},
-             "history_size": len(execution.get("history", ()))}
-    return sha256(canonical_json(value, limit=131072).encode()).hexdigest()
+def marker(lifecycle, application, plan, *, plan_digest, unit_digest):
+    """Read only change markers; full witness and effect validation stays on status reads."""
+    with lifecycle.transaction() as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='750ms'")
+        conn.execute("SET LOCAL lock_timeout='400ms'")
+        row = conn.execute("""SELECT jsonb_build_array(
+            p.digest, h.plan_digest, h.revision, x.operation_id, x.epoch, x.mode, x.valid_until > statement_timestamp(),
+            (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.created_at DESC,a.approval_id) FROM (
+                SELECT approval_id,revision,revoked_at,created_at
+                FROM sova_control.approvals
+                WHERE (tenant_id,application_id,plan_id)=(p.tenant_id,p.application_id,p.plan_id)
+                ORDER BY created_at DESC,approval_id LIMIT 20
+            ) a),
+            (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.operation_id) FROM (
+                SELECT operation_id,revision,status,security_hold
+                FROM sova_control.operations
+                WHERE (tenant_id,application_id,plan_id)=(p.tenant_id,p.application_id,p.plan_id)
+                ORDER BY operation_id LIMIT 20
+            ) o),
+            (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.environment_id,e.resource_id) FROM (
+                SELECT environment_id,resource_id,fingerprint,revision,status
+                FROM sova_control.effects WHERE (tenant_id,application_id)=(p.tenant_id,p.application_id)
+                AND status IN ('prepared','in_flight','unknown')
+                ORDER BY environment_id,resource_id LIMIT 257
+            ) e),
+            (SELECT jsonb_build_array(count(*),max(recorded_at)) FROM sova_control.security_hold_events
+                WHERE (tenant_id,application_id)=(p.tenant_id,p.application_id))
+        ) FROM sova_control.plans p
+        LEFT JOIN sova_control.handoff_authority h ON (h.tenant_id,h.application_id,h.unit_digest)=(p.tenant_id,p.application_id,%s)
+        LEFT JOIN sova_control.app_execution x ON (x.tenant_id,x.application_id)=(p.tenant_id,p.application_id)
+        WHERE (p.tenant_id,p.application_id,p.plan_id,p.digest)=(%s,%s,%s,%s)""",
+            (unit_digest, lifecycle.tenant_id, application, plan, plan_digest)).fetchone()
+    if row is None:
+        raise ContractError("Selected plan binding changed")
+    return sha256(canonical_json(row[0], limit=131072).encode()).hexdigest()
 
 
 async def notifications(read, previous):
