@@ -52,6 +52,10 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 개인 AWS와 GCS에서 시험용 객체에 일시 보류를 설정했다. 버킷의 보존 정책이 없어도 해당 객체와 별도 일반 객체가 모두 AWS에 쓰이지 않았고 최종 확인은 `UNKNOWN`이었다. 보류를 해제하고 양쪽 전용 버킷을 회수했다. 로컬의 실제 HTTPS Versity 두 곳에서는 잠금이 있는 출발지의 대상 생성과 복사, 준비 뒤 잠금이 생긴 목적지의 쓰기 활성화를 각각 거부했다. 전체 33개 시험이 통과했고 컨테이너 두 개와 볼륨 여섯 개를 회수했다. 첫 반복에서는 시험 버킷의 버전 관리가 빠져 목적지 잠금 설정 자체가 거부됐다. 실제 클라우드 시험 보고서 SHA-256은 `7e1cc8cf2de79eaa27dda70ac153c09f31504fc4d55e558dd3c885c3f06564b4`, HTTPS 저장소 결과 XML은 `7cff75cee90a96aeff1db39f3269355b8654698cabde5e65fd2bedfaac258ef8`다.
 
+`1324e13`의 차단과 검증은 버킷이 같은 목록의 마지막 페이지까지 확보해야 진행한다. 진행 중인 멀티파트 업로드와 과거 버전의 키·식별자 중복을 거부한다. 버전 목록의 최신 객체와 실제 복사 대상도 대조한다. 버전 관리가 꺼져 있어도 기존 저장 세대를 확인한다. [Amazon S3 버전 목록](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) · [Amazon S3 분할 업로드 목록](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html)
+
+실제 개인 GCS에서 버전 관리를 끈 뒤 한 객체의 최신·이전 세대 두 개가 모두 남았다. 현재 객체를 AWS에서 읽을 수 있었지만 보존 범위가 맞지 않아 최종 판정은 `UNKNOWN`이었다. 합성 객체를 담은 양쪽 비공개 버킷과 남은 버전은 회수했다. TLS Versity 회귀 37개에서 불완전한 목록, 다른 버킷의 목록, 현재 버전 누락을 거부했고 단위 시험 43개가 통과했다. 클라우드 보고서 SHA-256은 `1dfbe4fcfa1c7389e0a704f8f2a8616f78c561febfbfc27a110b823bf88833ef`, Versity 결과 XML은 `42c340f613a7896211022e9a46f15d3ec0ac69cecc25ae128e5b7f7833cb1063`다.
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
