@@ -144,7 +144,8 @@ def test_only_secret_ids_are_accepted(secret_id):
 
 import struct  # noqa: E402
 
-from sova.adapters.dns_query import _encode, parse_reply  # noqa: E402
+from sova.adapters import dns_query  # noqa: E402
+from sova.adapters.dns_query import _encode, parse_reply, query_a  # noqa: E402
 from sova.adapters.gcp_cloud_dns_route import CloudDnsRoute  # noqa: E402
 
 
@@ -177,6 +178,54 @@ def test_a_truncated_or_refused_reply_has_no_addresses():
                        "a.example.test.") == ("TRUNCATED", True, [])
     assert parse_reply(reply(7, "a.example.test.", [], rcode=5), 7,
                        "a.example.test.")[0] == "REFUSED"
+
+
+def test_only_the_complete_address_question_and_answer_are_accepted():
+    name = "a.example.test."
+    raw = reply(7, name, ["192.0.2.1"])
+    end = 12 + len(_encode(name))
+    for malformed in (raw[:4] + b"\0\0" + raw[6:],
+                      raw[:end] + b"\0\x1c" + raw[end + 2:], raw[:-1]):
+        with pytest.raises(ValueError):
+            parse_reply(malformed, 7, name)
+    cname = raw[:end + 6] + struct.pack("!HHIH", 5, 1, 60, 2) + b"\xc0\x0c"
+    assert parse_reply(cname, 7, name) == ("CNAME", True, [])
+
+
+def test_unmatched_replies_cannot_extend_the_dns_deadline(monkeypatch):
+    name = "a.example.test."
+    peer = ("127.0.0.1", 1053)
+    ticks = iter([100, 101, 102, 103])
+    sent = []
+    receives = []
+
+    class DatagramSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def settimeout(self, timeout):
+            assert timeout > 0
+
+        def connect(self, address):
+            assert address == peer
+
+        def send(self, request):
+            sent.append(request)
+
+        def recv(self, _):
+            receives.append(True)
+            return reply(8, name, ["192.0.2.1"])
+
+    monkeypatch.setattr(dns_query.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(dns_query.secrets, "randbits", lambda _: 7)
+    monkeypatch.setattr(dns_query.socket, "getaddrinfo", lambda *_a, **_kw: [(2, 2, 17, "", peer)])
+    monkeypatch.setattr(dns_query.socket, "socket", lambda *_: DatagramSocket())
+    with pytest.raises(TimeoutError, match="deadline"):
+        query_a(peer[0], name, port=peer[1])
+    assert len(sent) == 1 and len(receives) == 2
 
 
 ZONE = "https://dns.googleapis.com/dns/v1/projects/sova-test-project/managedZones/z1"
