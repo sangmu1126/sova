@@ -22,6 +22,10 @@ Secret은 값 대신 참조를 기록하고 workload별 최소 접근·회전·�
 
 고정된 `24bb03f`의 전용 Keycloak 두 영역에서 원본 갱신 토큰의 목적지 사용이 거부되는 동안 동일 토큰의 정상 원본 갱신을 확인했다. 그다음 원본 영역을 끄자 원본 discovery는 HTTP 200, 토큰 발급은 HTTP 403 `access_denied`였고 목적지 로그인은 계속 성공했다. 전용 컨테이너를 회수했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/keycloak-exit-current.t4QKq6/report.json`이며 SHA-256은 `4d3cb483441de24506b8f8ff636f15318e36c13aa143c0854c3d340a897acf2e`다. 이 시험은 로컬 발급자의 명시적 거부 사례를 확인했다.
 
+`79b6176`부터 Sova API는 공개키 응답의 크기와 키 수를 제한한다. RS256 검증에 사용할 수 있는 키를 고르고, 같은 ID를 가진 검증 키나 올바르지 않은 키 응답이 최신이면 인증을 보류한다. 공개키 캐시의 만료는 벽시계 변경에 영향을 받지 않는다. 만료 후 발급자 응답이 올바르지 않으면 이전 키로 인증하지 않는다. [JSON Web Key](https://www.rfc-editor.org/rfc/rfc7517.html) · [JSON Web Token Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725.html)
+
+`9f50446`에서 실제 Sova API 프로세스와 TLS 공개키 서버로 제한을 넘는 응답과 중복 키가 HTTP 503이 되는 것을 확인했다. 발급자를 정상화한 뒤 같은 API가 재시작 없이 인증을 다시 처리했다. 출발지·목적지·제어 TLS PostgreSQL을 각각 실행한 시험에서는 API 재시작 뒤 승인 기록을 읽고, 별도 승인으로 복귀한 뒤 목적지에서 쓴 주문을 원본에서 조회했다. 시험 네 건과 DB 회수를 확인했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/issuer-native-retry/service-runtime/run.json`, SHA-256은 `6a1cbd8f8f09ca2aadfe95bf029f7500960192f147cd834b28fdc72ca50e9584`다. 공개키 발급자는 전용 로컬 시험 서버였다.
+
 ## 동적 지도와 사고 대응
 
 지도는 그래프에 등록된 실제 자원 식별자·상태·관계와 관측 이벤트로 생성한다. 고정 A~F 또는 게임 전용 노드를 사용하지 않는다. 서비스·DB·queue·worker·Secret·AI·진입점을 상황에 맞게 표시한다.
@@ -58,6 +62,8 @@ API만 격리했을 때 작업자·이웃 서비스는 응답했다. 작업자�
 교차 tenant, Secret 접근, 범위 밖 변경, 정책 만료, worker 중복, 응답 유실, 보류 우회, 감사 단절, 키 유출·폐기, 실제 데이터 유출 경로를 시험한다. 독립 리뷰와 운영 절차·사고훈련을 운영 자격의 일부로 둔다.
 
 ## 2026-11-02 여섯 영역 연결
+
+`1118a3c`에서는 여섯 테마 통합 게이트를 사용하지 않는 이전에서도 보안 보류 해제 전에 수집한 양쪽 보호 통제 증거를 제외한다. 실제 TLS PostgreSQL에서 기존 버전은 보류 해제 직후 통과 상태를 표시했다. 수정본은 기존 증거를 미확인으로 표시하고 원본 쓰기 정지 명령을 발송하지 않았다. 새 신뢰 서명을 양쪽에 등록한 뒤 통제 비교와 이전을 끝냈다. 통제의 개별 관측은 시험 입력이고 DB·실행 원장·읽기 화면의 API 응답은 실제였다. `7c7a272` 회귀 네 건과 콘솔 138개가 통과했다. 두 DB 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/{protection-hold-baseline,protection-after-hold}/protection`에 있다. SHA-256은 각각 `2a6d0ea382a1843afaa785a7e4b3b0b2e1570f4fdf58ec37d5f7e0360cbd2b77`, `2cd80a1147c7f964610e4176e75e468e69b81eb0fe12a15b84f8e2c8af1358e0`다.
 
 이전 readiness 조회는 출발·목적지 양쪽 권한을 확인한 뒤 근거를 읽는다. gate 입력은 유한한 typed tuple이며 필수 의무 누락·버전/범위/revision 불일치·만료·모호한 최신 근거를 통과시키지 않는다. 기존 독립 보류·분리 해제·실행 직전 권한 확인을 유지한다.
 
