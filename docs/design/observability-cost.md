@@ -370,3 +370,21 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 `4261200`은 실제 PostgreSQL 이전 실행기에 같은 관측을 연결했다. 목적지 요청을 멈춘 상태로 서명한 `UNKNOWN`을 제출하면 원본 경로는 유지됐고 양쪽 주문 DB의 애플리케이션 쓰기 권한은 닫혔다. 목적지 요청을 다시 보내 두 환경의 최근 관측을 등록하자 원본 권한은 닫힌 상태로 목적지 쓰기와 경로 전환이 확정됐다. 전환 이후 독립 안정화 증거는 별도로 요구했다. 실행 원장에는 `activate_target`, `commit_route`가 `confirmed_applied`로 남았다. 보고서 SHA-256은 `3d3402e993729a451c9ed6daab52ca7b52bbfaf9565ef27d0cf6f545c343456a`이다.
 
 `a623daf`에서는 같은 등록 수집기로 측정 중 구간의 경보 평가 표본과 등록한 경보를 읽었다. 측정의 처음과 끝에 활성 경보가 없었지만, 중간에 실제 Prometheus가 경보를 관측한 실행은 `UNKNOWN`이었다. 평가 표본은 측정 구간 양쪽에 있어야 한다. 실제 Prometheus·TLS PostgreSQL·브라우저 검증 2개를 통과하고 전용 자원을 회수했다. 실행 보고서 SHA-256은 `01fc9f0e8a27dfac3b54eb9c16a8b23b5e5e910f73075e4cb35bd82223f2789a`이다.
+
+### 같은 이전 실행의 비용 추정 근거
+
+이전 계약의 `operations.priced_comparison`에 추정 파일 SHA-256, 표시할 통화, 비교 기간을 등록할 수 있다. 필드는 `record_sha256`, `currency`, `horizon_hours`다. 별도 게이트를 사용하는 계약이어야 하며 업무 요청의 `availability.client_workload_profile`을 함께 고정한다. 출발지·목적지의 같은 부하와 SLO, 각 환경의 비용 항목, 일회성 전환 비용이 한 추정 파일에 있어야 한다.
+
+운영자와 분리된 비용 검증자는 같은 프로그램·계약·실행을 확인하고 그 파일을 검사한다.
+
+```sh
+python -m sova.qualification sign-priced-comparison \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --cost-quotes /private/quotes.json \
+  --key-file /private/cost-verifier.ed25519 --issuer "$COST_ISSUER" \
+  --key-id "$COST_KEY_ID" --output /private/signed-cost.json
+```
+
+검증자는 기존 이전 관측 API에 서명 결과를 제출한다. 과거 프로그램의 근거, 다른 추정 파일·업무·환경·리소스·통화, 견적 만료 이후까지 유효한 증거는 거부한다. 보안 보류 해제 뒤에는 새로 확인하고 서명해야 한다. 콘솔은 현재 추정의 기간·통화·원문 지문을 함께 표시한다. 비용 기반 배치 검토에서도 현재 계획이 확인한 것과 같은 추정 파일을 요구한다.
+
+이 검증의 합격 기준은 같은 조건의 비용 추정 비교다. 청구 실적과 절감 여부, 실행 권한은 각각 별도로 확인한다.

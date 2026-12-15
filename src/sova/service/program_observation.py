@@ -24,7 +24,10 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo, retained_restore, telemetry_window
+from sova.domain import (
+    ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo,
+    priced_comparison, retained_restore, telemetry_window,
+)
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
     require_program_policy_channels, require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
@@ -146,7 +149,8 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
     with lifecycle.transaction() as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         released_at = (security_hold_snapshot(conn, lifecycle, application)[1]
-                       if record.obligation_id == harbor_runtime_evidence.OBLIGATION else None)
+                       if record.obligation_id in (harbor_runtime_evidence.OBLIGATION, priced_comparison.OBLIGATION)
+                       else None)
         lock_service_contract(conn, lifecycle.tenant_id, application, shared=True)
         lock_app_evidence(conn, lifecycle.tenant_id, application, shared=False)
         conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (trust_lock,))
@@ -172,6 +176,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
                          or azure_blob_parity.applies(record, contract["operations"])
                          or ai_dispatch_evidence.applies(record, contract["operations"])
                          or harbor_runtime_evidence.applies(record, contract["operations"])
+                         or priced_comparison.applies(record, contract["operations"])
                          or retained_restore.applies(record, contract["operations"]))
         if ai_dispatch_evidence.applies(record, contract["operations"]) and read_program_ai_dispatch(
             conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD],
@@ -275,6 +280,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if harbor_runtime_evidence.applies(record, contract["operations"]):
                 summaries[record.evidence_id] = {"harbor_runtime_evidence": {
                     key: document["observation"][key] for key in ("registration_sha256", "image_sha256")
+                }}
+            if priced_comparison.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"priced_comparison": {
+                    key: document["observation"][key] for key in ("record_sha256", "currency", "period_hours", "horizon_hours")
                 }}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"

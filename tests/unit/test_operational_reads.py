@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sova.domain import priced_comparison
 from sova.domain.contracts import ContractError, canonical_json
 from sova.domain.costs import COST_CATEGORIES, TRANSITION_CATEGORIES
 from sova.service.direct_cloud_reads import RATE_PROFILES
+from sova.service.cost_comparison import placement_review
 from sova.service.operational_reads import OperationalReadModels
 from sova.service.control_plane import (
     ControlPlane,
@@ -122,6 +124,38 @@ def test_cost_comparison_reports_net_estimate_after_transition_and_hides_expired
     entry["cost_comparison"]["horizon_hours"] = "0.00000001"
     short = OperationalReadModels([entry], clock=lambda: NOW).read("tenant", "orders")["cost_comparison"]
     assert short["horizon_hours"] == "0.00000001"
+
+
+def test_placement_review_requires_the_cost_evidence_for_the_displayed_quote(cost_comparison_fixture):
+    _file, _raw, register = cost_comparison_fixture
+    entry = register()
+    registration = entry["cost_comparison"] | {
+        "qualification": {"program_sha256": "c" * 64, "run_id": "priced-run"},
+    }
+    estimates = OperationalReadModels([entry], clock=lambda: NOW).read("tenant", "orders")["cost_comparison"]
+    policy = {key: estimates[key] for key in priced_comparison.POLICY_FIELDS}
+    availability = {"client_workload_profile": {"sha256": registration["workload_sha256"]}}
+    registration["slo_sha256"] = priced_comparison.slo_fingerprint(availability)
+    contract = SimpleNamespace(digest="d" * 64, document={"spec": {
+        "availability": availability, "operations": {priced_comparison.POLICY_FIELD: policy},
+    }})
+    subject = {
+        "workload_sha256": registration["workload_sha256"], "contract_sha256": contract.digest,
+        **{key: estimates[key] for key in ("source_environment_id", "target_environment_id",
+                                          "source_resource_id", "target_resource_id")},
+    }
+    price_row = {"id": priced_comparison.OBLIGATION, "result": "pass",
+                 "proof": {"priced_comparison": policy | {"period_hours": "10"}}}
+    report = {"program_digest": registration["qualification"]["program_sha256"],
+              "run_verification": {"run_id": "priced-run", "status": "verified"},
+              "areas": [{"requirements": [price_row]}]}
+    current = {"status": "connected", "report": report, "handoff_subject": subject,
+               "expires_at": (NOW + timedelta(minutes=5)).isoformat()}
+    assert placement_review(estimates, registration, contract, lambda: current, clock=lambda: NOW)["status"] == "candidate"
+    replaced = estimates | {"record_sha256": "0" * 64}
+    assert placement_review(replaced, registration, contract, lambda: current, clock=lambda: NOW) == {
+        "status": "held", "reason": "current_priced_comparison_required", "authorizes_execution": False,
+    }
 
 
 @pytest.mark.parametrize("problem", ["tampered", "cross-tenant", "wrong-direction", "missing-charge", "wrong-slo"])

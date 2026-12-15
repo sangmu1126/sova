@@ -7,6 +7,7 @@ import re
 
 from sova_security.adapters.documents import document_hash
 
+from sova.domain import priced_comparison
 from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 from sova.domain.costs import CostEstimate, CostItem, TransitionEstimate, compare_estimates
 
@@ -62,6 +63,16 @@ def placement_review(estimates, spec, contract, readiness_for, *, clock):
     if (run.get("status") != "verified" or run.get("run_id") != spec["qualification"]["run_id"]
             or report["program_digest"] != spec["qualification"]["program_sha256"]):
         return blocked | {"reason": "qualified_handoff_required"}
+    price_policy = contract.document["spec"]["operations"].get(priced_comparison.POLICY_FIELD)
+    if price_policy is not None:
+        cost_row = next((row for area in report.get("areas", []) for row in area["requirements"]
+                         if row["id"] == priced_comparison.OBLIGATION), {})
+        proof = cost_row.get("proof", {}).get("priced_comparison", {})
+        if cost_row.get("result") != "pass" or any(
+            proof.get(key) != price_policy[key] or estimates[key] != price_policy[key]
+            for key in priced_comparison.POLICY_FIELDS
+        ):
+            return blocked | {"reason": "current_priced_comparison_required"}
     if subject != {"workload_sha256": spec["workload_sha256"], "contract_sha256": contract.digest,
                    "source_environment_id": estimates["source_environment_id"],
                    "target_environment_id": estimates["target_environment_id"],

@@ -27,7 +27,7 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, retained_restore
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, priced_comparison, retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import HoldRelease, SecurityHold
@@ -539,6 +539,139 @@ def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service,
             "input": "controlled_provider_observation", "wrong_digest_denied": True, "auditor_publication_denied": True,
             "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False,
         }, sort_keys=True))
+
+
+def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(service, tmp_path, capsys):
+    from qualification_private_files import private_file
+
+    from sova.adapters.signed_evidence_codec import decode_envelope
+    from sova.domain.costs import COST_CATEGORIES, TRANSITION_CATEGORIES
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification.__main__ import main as cli
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    issued = datetime.now(UTC) - timedelta(seconds=2)
+    expiry = issued + timedelta(minutes=3)
+    source = ResourceScope(tenant, app, "cost-source", "source-orders")
+    target = ResourceScope(tenant, app, "cost-destination", "target-orders")
+    document = service["world"]["contract"].document
+    spec = document["spec"]
+    spec["security"]["program_gate_required"] = True
+    workload = {"sha256": "c" * 64, "scheduled_requests": 10}
+    spec["availability"]["client_workload_profile"] = workload
+    interval = {"observed_at": issued.isoformat(), "valid_until": (expiry - timedelta(seconds=10)).isoformat()}
+
+    def items(categories):
+        return [{"category": category, "amount": "1.50", "source_ref": "private-quote-origin", "source_sha256": "d" * 64}
+                for category in categories]
+
+    def quote(scope):
+        return interval | {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
+                           "allocation_ref": "private-meter", "items": items(COST_CATEGORIES)}
+
+    raw = json.dumps({
+        "version": 1, "tenant_id": tenant, "application_id": app, "currency": "KRW", "period_hours": "10",
+        "workload_sha256": workload["sha256"], "slo_sha256": priced_comparison.slo_fingerprint(spec["availability"]),
+        "source": quote(source), "target": quote(target),
+        "transition": interval | {"source_environment_id": source.environment_id, "target_environment_id": target.environment_id,
+                                  "items": items(TRANSITION_CATEGORIES)},
+    })
+    quote_pin = sha256(raw.encode()).hexdigest()
+    policy = {"record_sha256": quote_pin, "currency": "KRW", "horizon_hours": "24"}
+    spec["operations"][priced_comparison.POLICY_FIELD] = policy
+    contract = ServiceContract.from_document(document)
+    plane.register(service["people"][Role.REGISTRAR], "service_contract", app, registry_codec.encode(contract), expected_revision=0)
+    run = {"run_id": "quoted-run", "cutover_operation_id": "quoted-cutover", "postcheck_operation_id": "quoted-watch"}
+    base = six_area_program(source, target, RevisionSet(*("a" * 64,) * 4), issued_at=issued, valid_until=expiry, run=run)
+    key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(key, issuer_id="independent-cost-verifier", key_id="cost-test-key")
+    issuers = {item.obligation.verifier_version: "other-verifier" for item in base.requirements}
+    issuers[priced_comparison.VERIFIER] = signer.issuer_id
+    program = replace(base, verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.fingerprint)
+    lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+    programs = PostgresMigrationProgramRepository(lifecycle)
+    programs.save_program(program, actor_id="cost-registrar")
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (priced_comparison.VERIFIER,), issued, expiry), "cost-requester", "cost-approver",
+        "Independently review price inputs", issued, expiry))
+
+    def file(name, contents):
+        return str(private_file(tmp_path / name, contents))
+
+    binding = {"program_sha256": program.fingerprint, "run": run}
+    out = tmp_path / "signed-quotes"
+    command = ["sign-priced-comparison", "--program", file("program", json.dumps(program.document)),
+               "--contract", file("contract", contract.canonical), "--run-binding", file("run", json.dumps(binding)),
+               "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--output", str(out),
+               "--key-file", file("key", key.private_bytes_raw().hex()), "--cost-quotes"]
+    assert cli(command + [file("changed-quote", raw + "\n")]) == 2 and not out.exists()
+    assert cli(command + [file("verified-quote", raw)]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["signed"] and output["authorizes_execution"] is False
+    signed = json.loads(out.read_text())
+    valid = decode_envelope(signed["envelope"])
+    assert valid.evidence.valid_until == datetime.fromisoformat(interval["valid_until"])
+    assert signed["artifact"]["run"] == run
+
+    def altered(facts, *, expires=valid.evidence.valid_until):
+        artifact = bind_program_observation(program, contract.fingerprint, priced_comparison.OBLIGATION, facts, run=run)
+        record = replace(valid.evidence, evidence_id="mismatched-cost-proof", valid_until=expires,
+                         artifact_digest=sha256(observation_text(artifact).encode()).hexdigest())
+        envelope = signer.sign(record, issued_at=record.observed_at)
+        return envelope, {"envelope": envelope.document, "artifact": artifact}
+
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+        "migration_program": binding | {"contract_sha256": contract.fingerprint, "issuers": issuers}}])
+    oidc = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}"
+    facts = signed["artifact"]["observation"]
+    unbound, bad = altered({"report_sha256": quote_pin})
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as api:
+        publication = url + "/migration-observations"
+        attestor = oidc.token(tenant, "attestor")
+        auditor = oidc.token(tenant, "auditor")
+        assert api.post(publication, json=signed, headers=auditor).status_code == 403
+        invalid = [bad, altered(facts, expires=expiry)[1]]
+        for field, wrong in (("currency", "USD"), ("target_resource_id", "another-vm"),
+                             ("workload_sha256", "0" * 64), ("horizon_hours", "25"),
+                             ("estimate_valid_until", "missing"), ("slo_sha256", "1" * 64)):
+            invalid.append(altered(facts | {field: wrong})[1])
+        assert all(api.post(publication, json=payload, headers=attestor).status_code == 422 for payload in invalid)
+        result = api.post(publication, json=signed, headers=attestor)
+        assert result.status_code == 201 and result.json()["evidence_id"] == valid.evidence.evidence_id
+
+        def read():
+            response = api.get(url + "/migration-readiness", headers=auditor)
+            assert response.status_code == 200 and "private-quote-origin" not in response.text
+            report = response.json()["report"]
+            assert report["execution_authorized"] is False
+            return next(row for area in report["areas"] for row in area["requirements"] if row["id"] == priced_comparison.OBLIGATION)
+
+        assert read()["proof"]["priced_comparison"] == policy | {"period_hours": "10"}
+        # Direct storage was an older ingestion path. It may never turn an
+        # unbound digest into a priced comparison during a phase replay.
+        PostgresEvidenceObservations(service["connect"], tenant_id=tenant).record(app, priced_comparison.OBLIGATION, bad["artifact"])
+        step = PlanStep("prepare-cost", target, "owned-test", "prepare-target", "{}", "verify-target")
+        phase = compile_migration_phase(program, MigrationPhase.PREPARE, plan_id="quoted-prepare", created_by="planner",
+            steps=(step,), action_registry=(PhaseAction(step.adapter_id, step.action, MigrationPhase.PREPARE),), valid_until=expiry)
+        with pytest.raises(ContractError, match="estimate|evidence"):
+            programs.require_evidence(phase, (unbound.evidence,))
+        assert programs.require_evidence(phase, (valid.evidence,)) == program_run_digest(run)
+        holds = PostgresSecurityHolds(service["connect"], tenant_id=tenant)
+        with lifecycle.transaction() as conn:
+            raised, = conn.execute("SELECT clock_timestamp()").fetchone()
+        hold = SecurityHold("cost-evidence-review", target, "security", "Review attestation freshness", raised)
+        holds.open_hold(hold)
+        with pytest.raises(ContractError, match="current security hold state"):
+            programs.require_evidence(phase, (valid.evidence,))
+        holds.release_hold(app, HoldRelease(hold.hold_id, target, program.revisions, 1, "incident-owner", "approver",
+            "Completed the review", "release-proof", "e" * 64, raised, raised + timedelta(minutes=1)))
+        with pytest.raises(ContractError, match="rechecked after"):
+            programs.require_evidence(phase, (valid.evidence,))
+        assert read()["result"] == "unknown"
+        assert api.post(publication, json=signed, headers=attestor).status_code == 422
 
 
 def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys):

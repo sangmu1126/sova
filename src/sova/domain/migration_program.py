@@ -12,7 +12,15 @@ from enum import StrEnum
 import hashlib
 from math import ceil
 
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo, retained_restore, telemetry_window
+from sova.domain import (
+    ai_dispatch_evidence,
+    azure_blob_parity,
+    harbor_runtime_evidence,
+    post_change_slo,
+    priced_comparison,
+    retained_restore,
+    telemetry_window,
+)
 from sova.domain.contracts import (
     ContractError,
     ResourceScope,
@@ -212,9 +220,9 @@ _SPECIFICATIONS = (
     ),
     (
         MigrationArea.COST_OBSERVABILITY,
-        "priced-comparison",
+        priced_comparison.REQUIREMENT,
         Gate.REQUIREMENTS,
-        "priced-comparison-v1",
+        priced_comparison.VERIFIER,
         "같은 기간·부하·범위의 출처 있는 비용 비교",
     ),
     (
@@ -544,6 +552,9 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if harbor_runtime_evidence.applies(record, operations):
         harbor_runtime_evidence.check_observation(observation, operations[harbor_runtime_evidence.POLICY_FIELD], program,
             observed_at=record.observed_at, captured_after=captured_after)
+    if priced_comparison.applies(record, operations):
+        priced_comparison.check_observation(observation, operations[priced_comparison.POLICY_FIELD], program, availability,
+            observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
 
 
 def require_program_policy_channels(program, spec):
@@ -565,6 +576,13 @@ def require_program_policy_channels(program, spec):
                 or channel.obligation != VerificationObligation(harbor_runtime_evidence.OBLIGATION, program.target_scope,
                                                                 Gate.STARTUP, harbor_runtime_evidence.VERIFIER)):
             raise ContractError("Harbor runtime evidence requires the pinned startup verifier and exact run")
+    if priced_comparison.POLICY_FIELD in spec["operations"]:
+        channel = requirements.get(priced_comparison.OBLIGATION)
+        if (program.run_digest is None or not program.verifier_issuers or channel is None
+                or channel.area != MigrationArea.COST_OBSERVABILITY
+                or channel.obligation != VerificationObligation(priced_comparison.OBLIGATION, program.target_scope,
+                                                                Gate.REQUIREMENTS, priced_comparison.VERIFIER)):
+            raise ContractError("Priced comparison requires the pinned cost verifier and exact run")
 
 
 def _within_client_completion_budget(observation, availability):
