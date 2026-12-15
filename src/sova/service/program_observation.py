@@ -22,7 +22,7 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import post_change_slo
+from sova.domain import post_change_slo, retained_restore
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
     six_area_catalog, write_admission_pause_bound_ms,
@@ -79,23 +79,27 @@ def _channel_ref(obligation_id, scope, issuer):
     return {"id": obligation_id, "issuer": issuer, "channel": evidence_channel_key(obligation_id, scope, issuer)}
 
 
-def _bound_artifact(record, obligation_id, artifact, spec, program, availability):
+def _bound_artifact(record, obligation_id, artifact, spec, program, contract, *, captured_after=None):
     if obligation_id != record.obligation_id or type(artifact) is not str:
         return None
     if sha256(artifact.encode()).hexdigest() != record.artifact_digest:
         return None
     document = json_document(artifact, 65536)
+    availability, operations = contract["availability"], contract["operations"]
     require_receipts = (record.verifier_version == CLIENT_COMPLETION_VERIFIER
                         and record.result == VerificationResult.PASS)
     if not matches_program_observation(document, spec["program_sha256"], spec["contract_sha256"],
                                        obligation_id, require_client_receipts=require_receipts,
                                        availability=availability, run=spec.get("run")):
         return None
-    if post_change_slo.applies(record, availability):
-        try:
+    try:
+        if post_change_slo.applies(record, availability):
             post_change_slo.require_bound_observation(record, program, availability, document["observation"])
-        except ContractError:
-            return None
+        if retained_restore.applies(record, operations):
+            retained_restore.require_bound_observation(record, program, operations, document["observation"],
+                                                       captured_after=captured_after)
+    except ContractError:
+        return None
     return document
 
 
@@ -154,11 +158,13 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
                 or issuers.get(item.verifier_version) != envelope.issuer_id or record.revisions != program.revisions
                 or not program.issued_at <= record.observed_at <= now < min(program.valid_until, record.valid_until)):
             raise ContractError("Observation is outside the registered program channel")
-        availability = current.document["spec"]["availability"]
-        persisted = _bound_artifact(record, item.obligation_id, text, spec, program, availability)
+        contract = current.document["spec"]
+        persisted = _bound_artifact(record, item.obligation_id, text, spec, program, contract)
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
-        if not post_change_slo.applies(record, availability) and (
+        typed_summary = (post_change_slo.applies(record, contract["availability"])
+                         or retained_restore.applies(record, contract["operations"]))
+        if not typed_summary and (
             item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
         ):
             summary = persisted["observation"]
@@ -176,7 +182,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
             "program_sha256": program.fingerprint, "authorizes_execution": False}
 
 
-def _envelopes(lifecycle, application, channels, spec, program, availability, *, connection=None):
+def _envelopes(lifecycle, application, channels, spec, program, contract, *, connection=None, captured_after=None):
     if not channels:
         return (), {}, {}, {}
     refs = [_channel_ref(key, scope, issuer) for key, (scope, issuer) in channels.items()]
@@ -196,6 +202,7 @@ def _envelopes(lifecycle, application, channels, spec, program, availability, *,
             ambiguous.add(obligation_id)
     result, completions, service_levels = [], {}, {}
     issues = dict.fromkeys(ambiguous, "ambiguous_latest_evidence")
+    availability = contract["availability"]
     for obligation_id, row in latest.items():
         if obligation_id in ambiguous:
             continue
@@ -208,7 +215,7 @@ def _envelopes(lifecycle, application, channels, spec, program, availability, *,
                         record.observed_at.isoformat()) != (obligation_id, evidence_id, key_id, fingerprint, at)):
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
-            document = _bound_artifact(record, artifact_for, artifact, spec, program, availability)
+            document = _bound_artifact(record, artifact_for, artifact, spec, program, contract, captured_after=captured_after)
             if document is None:
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
@@ -288,9 +295,10 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                 raise ContractError("Current environment profiles differ from the approved handoff")
             due = {r.obligation.obligation_id for r in program.requirements if r.obligation.due_gate <= gate}
             scoped = {key: item for key, item in _channels(program, spec["issuers"]).items() if key in due}
-            availability = current.document["spec"]["availability"]
+            contract = current.document["spec"]
+            availability = contract["availability"]
             envelopes, completions, service_levels, _ = _envelopes(lifecycle, application, scoped, spec,
-                                                                  program, availability, connection=conn)
+                program, contract, connection=conn, captured_after=released_at)
             if len(envelopes) != len(due):
                 raise ContractError("Current independently signed program observations are incomplete")
             keys = {(envelope.issuer_id, envelope.key_id) for envelope in envelopes}
@@ -486,10 +494,11 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         with lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
             hold_snapshot = security_hold_snapshot(conn, lifecycle, application)
-        availability = before.document["spec"]["availability"]
+        contract = before.document["spec"]
+        holds, released_at = hold_snapshot
         channels = _channels(program, issuers)
         envelopes, completions, service_levels, envelope_issues = _envelopes(lifecycle, application, channels,
-                                                                           spec, program, availability)
+            spec, program, contract, captured_after=released_at)
         issues = dict(envelope_issues)
         candidates = tuple(envelope for envelope in envelopes if envelope.evidence.observed_at >= program.issued_at)
         registry = PostgresVerifierRegistry(lifecycle.connect, tenant_id=lifecycle.tenant_id, application_id=application)
@@ -521,7 +530,6 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                 issues[record.obligation_id] = "evidence_revisions_changed"
             else:
                 verified.append(checked)
-        holds, released_at = hold_snapshot
         stale = set()
         if released_at is not None:
             for record in verified:
@@ -571,7 +579,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             return unavailable()
         if any(registry.latest(*key) != trust for key, trust in trusts.items()):
             return unavailable()
-        if _envelopes(lifecycle, application, channels, spec, program, availability) != (
+        if _envelopes(lifecycle, application, channels, spec, program, contract, captured_after=released_at) != (
             envelopes, completions, service_levels, envelope_issues,
         ):
             return unavailable()

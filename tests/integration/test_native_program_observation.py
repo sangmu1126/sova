@@ -27,6 +27,7 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
+from sova.domain import retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import SecurityHold
@@ -289,6 +290,95 @@ def test_native_readiness_requires_bound_post_change_slo_windows_before_showing_
     assert not post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=85))
     assert not post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=75),
                                                 pause_at=issued + timedelta(seconds=39))
+
+
+def test_native_readiness_requires_retained_restore_evidence_from_this_run(service):
+    from sova.domain.service_contracts import ServiceContract
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    target = ResourceScope(tenant, app, "onprem", "orders")
+    source = replace(target, environment_id="source")
+    revisions = RevisionSet(*("a" * 64,) * 4)
+    issued = plane.clock() - timedelta(minutes=2)
+    valid_until = issued + timedelta(minutes=10)
+    run = {"run_id": "restore-run", "cutover_operation_id": "restore-shift", "postcheck_operation_id": "restore-watch"}
+    policy = {"archive_profile_sha256": "b" * 64, "maximum_recovery_ms": 4000,
+              "maximum_recovery_point_gap_ms": 1000, "minimum_retention_seconds": 3600}
+    document = service["world"]["contract"].document
+    document["spec"]["operations"]["retained_restore"] = policy
+    with pytest.raises(ContractError, match="independent program gate"):
+        ServiceContract.from_document(document)
+    document["spec"]["security"]["program_gate_required"] = True
+    registered = plane.register(service["people"][Role.REGISTRAR], "service_contract", app,
+        registry_codec.encode(ServiceContract.from_document(document)), expected_revision=0)
+    program = six_area_program(source, target, revisions, issued_at=issued, valid_until=valid_until, run=run)
+    lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+    PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="test-publisher")
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="restore-observer", key_id="restore-key")
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
+            (target,), (retained_restore.VERIFIER,), issued, valid_until),
+        "requester", "approver", "Register restore verifier", issued, valid_until))
+    spec = {"program_sha256": program.fingerprint, "contract_sha256": registered.digest,
+            "issuers": {retained_restore.VERIFIER: signer.issuer_id}, "run": run}
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+                                     "migration_program": spec}])
+    issuer = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}"
+    measurement = {
+        "method": retained_restore.METHOD, "environment_id": target.environment_id,
+        "archive_profile_sha256": policy["archive_profile_sha256"], "backup_version_sha256": "c" * 64,
+        "report_sha256": "d" * 64, "recovered_rows": 12, "excluded_later_rows": 1,
+        "source_offline": True, "archive_version_confirmed": True, "altered_wal_refused": True,
+        "unrelated_key_refused": True, "restored_read_only": True,
+        "recovered_through": (issued + timedelta(seconds=5)).isoformat(),
+        "source_required_through_at": (issued + timedelta(seconds=5, milliseconds=900)).isoformat(),
+        "restore_started_at": (issued + timedelta(seconds=10)).isoformat(),
+        "verified_at": (issued + timedelta(seconds=13)).isoformat(),
+        "retain_until": (issued + timedelta(days=1)).isoformat(),
+    }
+
+    def publication(index, facts):
+        captured = issued + timedelta(seconds=20, microseconds=index)
+        artifact = bind_program_observation(program, registered.digest, retained_restore.OBLIGATION, facts, run=run)
+        proof = EvidenceRecord(f"restore-result-{index}", retained_restore.OBLIGATION, target, revisions,
+            retained_restore.VERIFIER, captured, valid_until, VerificationResult.PASS, "controlled-restore-observation",
+            sha256(observation_text(artifact).encode()).hexdigest())
+        return signer.sign(proof, issued_at=captured), artifact
+
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
+        def submit(index, facts, status):
+            envelope, artifact = publication(index, facts)
+            response = client.post(url + "/migration-observations", headers=issuer.token(tenant, "attestor"),
+                                   json={"envelope": envelope.document, "artifact": artifact})
+            assert response.status_code == status
+            return envelope, artifact
+
+        def read():
+            response = client.get(url + "/migration-readiness", headers=issuer.token(tenant, "auditor"))
+            assert response.status_code == 200
+            report = response.json()["report"]
+            assert report["execution_authorized"] is False
+            return next(row for area in report["areas"] for row in area["requirements"]
+                        if row["id"] == retained_restore.OBLIGATION)
+
+        invalid = ({"report_sha256": "d" * 64}, measurement | {"source_offline": False},
+            measurement | {"environment_id": "source"}, measurement | {"archive_profile_sha256": "f" * 64},
+            measurement | {"retain_until": (issued + timedelta(seconds=28)).isoformat()},
+            measurement | {"verified_at": (issued + timedelta(seconds=15)).isoformat()},
+            measurement | {"source_required_through_at": (issued + timedelta(seconds=7)).isoformat()})
+        for index, facts in enumerate(invalid):
+            submit(index, facts, 422)
+        assert read()["result"] == "unknown"
+        submit(len(invalid), measurement, 201)
+        assert read()["result"] == "pass"
+        # A newer legacy-format artifact can also arrive through server-side
+        # ingestion. The live query must not reuse the older accepted PASS.
+        stale, raw = submit(len(invalid) + 1, invalid[0], 422)
+        PostgresEvidenceObservations(service["connect"], tenant_id=tenant).record(app, retained_restore.OBLIGATION, raw)
+        PostgresSignedEvidence(service["connect"], tenant_id=tenant).save_envelope(stale)
+        assert read()["result"] == "unknown"
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

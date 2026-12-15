@@ -12,6 +12,7 @@ import hashlib
 from sova.domain.json_documents import json_document
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier
 from sova.domain.post_change_slo import check_policy as check_post_change_slo
+from sova.domain.retained_restore import check_policy as check_retained_restore
 
 
 MAX_CONTRACT_BYTES = 65536
@@ -224,12 +225,14 @@ def _validate(data):
     _object(spec["residency"], ("business_data", "backups", "audit", "ai_inputs"))
     for key, value in spec["residency"].items():
         _texts(value, minimum=0 if key == "ai_inputs" else 1)
-    _object(
-        spec["operations"],
-        ("restore_test_required", "source_retirement_requires_separate_approval"),
-    )
-    for value in spec["operations"].values():
-        _boolean(value)
+    operations = spec["operations"]
+    _object(operations, ("restore_test_required", "source_retirement_requires_separate_approval"), ("retained_restore",))
+    for field in ("restore_test_required", "source_retirement_requires_separate_approval"):
+        _boolean(operations[field])
+    if "retained_restore" in operations:
+        if not operations["restore_test_required"] or security.get("program_gate_required") is not True:
+            raise ContractError("Retained restore evidence requires a restore test and the independent program gate")
+        check_retained_restore(operations["retained_restore"])
     _object(spec["approval"], ("separation_of_duties", "high_risk_handoff"))
     _boolean(spec["approval"]["separation_of_duties"])
     _text(spec["approval"]["high_risk_handoff"])
