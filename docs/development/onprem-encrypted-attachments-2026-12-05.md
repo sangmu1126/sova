@@ -308,3 +308,11 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 ### 12월 15일 실제 브라우저 첨부 재전송
 
 `f8ce803`의 실제 Chromium에서 직접 HTTPS Versity, mTLS OpenBao, TLS PostgreSQL을 사용해 업로드를 검증했다. 저장 직후 회신을 잃게 만든 시험에서 브라우저가 같은 첨부 ID로 재시도했고 예상한 파일을 다시 읽었다. 다른 상담방의 요청은 거부됐다. 브라우저 시험 한 건을 통과했고 이 시행이 만든 객체 저장소와 DB 파일을 제거했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/encrypted-browser-latest.C2atlc`에 있으며 실행 보고서 SHA-256은 `29f238e137d5d0f06cbec19d9585c38ae9039443d602a4e7ac46b93f9ede97a5`다.
+
+### 12월 15일 암호화 첨부와 상담 브라우저의 동일 실행 검증
+
+`9bb0543`에서는 기존 첨부의 다운로드와 WebSocket 재접속을 같은 Chromium 세션으로 정방향·복귀까지 확인했다. 두 실제 TLS PostgreSQL을 복제하고 HAProxy의 HTTPS 주소를 유지했다. 목적지에서 OpenBao로 암호화한 첨부를 전용 S3 호환 HTTPS 저장소에 기록했다. 출발지의 파일 경로를 끊은 동안 브라우저의 저장된 첨부 목록에서 기존 파일을 내려받아 SHA-256을 대조했다. 목적지에서 새 파일을 올린 뒤 원본으로 돌아와 같은 화면에서 함께 확인했다.
+
+브라우저는 메시지 네 건을 중복 없이 받았고, 종료부터 다음 환경의 첫 메시지까지 정방향 2,046ms, 복귀 2,039ms였다. 사용자를 비활성화하자 연결이 1008로 닫히고 이전 목록을 지웠으며, 원래 주소로 첨부를 조회해도 권한이 거부됐다. 실제 브라우저 시험 한 개와 프런트엔드 회귀 12개를 통과했다. 두 시험 DB와 OpenBao·저장소 시험 자원을 정리했다. 복제와 원복은 전용 DB 운영 도구를 사용했다.
+
+원문은 `local-dev-records/sova-dec15-next.dGIJIc/encrypted-consultation-wss/provision/proof`다. 실행·브라우저·저장소 전환 보고서 SHA-256은 각각 `14e4f6ecfb5a2dd7809e724f2e1bbcc959bcf88b67e9d4c2ee369e839e450dd8`, `7e273d414074c00ec02302b9ea5635d21d60b18e0a0d320f22b3d2aa10d8eb4c`, `81b3ea1012fd4bfa9abafe3a322c3b766dff178dbe7248c30b62bd0a3fda7b14`다.
