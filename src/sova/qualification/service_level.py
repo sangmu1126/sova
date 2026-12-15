@@ -91,11 +91,17 @@ def measure_request_window(reference, scope, policy, *, requests, probe):
         if type(success) is not bool or not sent <= completed <= end:
             raise ContractError("A request did not complete within the measured window")
         rows.append({"offset_ns": sent - started, "duration_ns": completed - sent, "success": success})
-    while (remaining := end - monotonic_ns()) > 0:
-        sleep(min(remaining / 1_000_000_000, 1.0))
     ended_at = started_at + timedelta(seconds=policy["window_seconds"])
-    if not timedelta(0) <= datetime.now(UTC) - ended_at <= timedelta(seconds=1):
-        raise ContractError("The measurement clock differs from the registered wall-clock window")
+    while True:
+        monotonic_remaining = (end - monotonic_ns()) / 1_000_000_000
+        wall_remaining = (ended_at - datetime.now(UTC)).total_seconds()
+        if (monotonic_remaining < -1 or wall_remaining < -1
+                or abs(monotonic_remaining - wall_remaining) > 1):
+            raise ContractError("The measurement clock differs from the registered wall-clock window")
+        remaining = max(monotonic_remaining, wall_remaining)
+        if remaining <= 0:
+            break
+        sleep(min(remaining, 1.0))
     private = canonical_json({"schema_version": 1, "reference": reference.document, "tenant_id": scope.tenant_id,
         "application_id": scope.application_id, "environment_id": scope.environment_id, "resource_id": scope.resource_id,
         "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"], "scheduled_requests": requests,
