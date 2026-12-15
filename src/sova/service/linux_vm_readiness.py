@@ -7,6 +7,7 @@ replace registry qualification, independent controls, or change approval.
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+import os
 from pathlib import Path
 import re
 import ssl
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from sova.adapters.kubernetes.https import private_text
+from sova.adapters.kubernetes.https import private_file, private_text
 from sova.adapters.private_https import address_origin, checked_private_address
 from sova.adapters.registration.graph_codec import json_document
 from sova.domain.contracts import ContractError, utc
@@ -83,7 +84,8 @@ class LinuxVmReadiness:
         result = {"probe": VM_READINESS, "environment_id": obligation["environment_id"]}
         required_fields = _REPORT | {_MANIFEST} if _MANIFEST in obligation else _REPORT
         try:
-            report = json_document(private_text(self.spec["observation_file"], limit=8192))
+            observation = private_text(self.spec["observation_file"], limit=8192)
+            report = json_document(observation)
             if (type(report) is not dict or report.keys() != required_fields
                     or (_MANIFEST in obligation and report[_MANIFEST] != obligation[_MANIFEST])):
                 raise ContractError("Invalid operator observation")
@@ -112,6 +114,12 @@ class LinuxVmReadiness:
                 or side != obligation["app_side"]):
             return False, {**result, "reason": "private_edge_unavailable_or_mismatched",
                            "http_status": status}
+        try:
+            observed_again = private_text(self.spec["observation_file"], limit=8192)
+        except (ContractError, OSError):
+            observed_again = None
+        if observed_again != observation:
+            return False, {**result, "reason": "vm_observation_changed_during_probe"}
         if not seen <= utc(self.clock()) < seen + _MAX_AGE:
             return False, {**result, "reason": "vm_observation_expired_during_probe"}
         return True, {**result, "http_status": status, "vm_observed_at": seen.isoformat(),
@@ -122,16 +130,18 @@ class LinuxVmReadiness:
     def _probe(self, *, seconds):
         deadline = time.monotonic() + seconds
         try:
-            private_text(self.spec["client_key_file"], limit=16384)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_verify_locations(self.spec["ca_file"])
-            context.load_cert_chain(self.spec["client_cert_file"], self.spec["client_key_file"],
-                                    password=lambda: "")
+            with private_file(self.spec["client_key_file"]) as key:
+                if not 0 < os.fstat(key.fileno()).st_size <= 16384:
+                    return None, None, None, None
+                context.load_cert_chain(self.spec["client_cert_file"], f"/dev/fd/{key.fileno()}",
+                                        password=lambda: "")
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 return asyncio.run(self._read(context, remaining))
-        except (OSError, httpx.HTTPError, ValueError, UnicodeError):
+        except (ContractError, OSError, httpx.HTTPError, ValueError):
             pass
         return None, None, None, None
 

@@ -84,6 +84,23 @@ def test_private_edge_cannot_return_the_source_even_with_the_same_image(runtime,
     assert not passed and evidence["reason"] == "private_edge_unavailable_or_mismatched"
 
 
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_a_valid_edge_cannot_confirm_a_vm_observation_that_changed_during_the_probe(runtime, monkeypatch, withdraw):
+    doc, report, observer, binding, _, _ = runtime
+    report.write_text(json.dumps(doc))
+
+    def read_edge(**_):
+        if withdraw:
+            report.unlink()
+        else:
+            report.write_text(json.dumps(doc | {"runtime_healthy": False}))
+        return 200, "orders", binding["image_id"], "target"
+
+    monkeypatch.setattr(observer, "_probe", read_edge)
+    passed, evidence = observer.measure("tenant", "orders", binding)
+    assert not passed and evidence["reason"] == "vm_observation_changed_during_probe"
+
+
 def test_vm_readiness_pins_real_mtls_peer_and_respects_the_observation_deadline(tmp_path, monkeypatch):
     now = datetime.now(UTC)
     certificates(tmp_path, peer_hostname="registered-vm.test")
@@ -149,10 +166,13 @@ def test_vm_readiness_pins_real_mtls_peer_and_respects_the_observation_deadline(
             passed, evidence = observer.measure("tenant", "orders", binding)
             assert passed and evidence["peer_binding"] == "pinned_address"
             assert requests == [("/healthz", f"registered-vm.test:{port}", True)]
+            linked_key = tmp_path / "linked-key.pem"
+            linked_key.symlink_to(tmp_path / "client-key.pem")
             for altered in (
                 spec | {"url": f"https://incorrect-vm.test:{port}/healthz"},
                 spec | {"ca_file": str(wrong / "ca.pem")},
                 spec | {"client_cert_file": str(wrong / "client.pem"), "client_key_file": str(wrong / "client-key.pem")},
+                spec | {"client_key_file": str(linked_key)},
             ):
                 assert not LinuxVmReadiness(altered).measure("tenant", "orders", binding)[0]
             assert len(requests) == 1
