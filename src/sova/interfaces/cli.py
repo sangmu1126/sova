@@ -98,6 +98,10 @@ def main(argv=None):
     azure = commands.add_parser("discover-azure-arm", help="Read one pinned Azure ARM resource's declared settings")
     for option in ("registration", "registration-sha256", "access-token-file"):
         azure.add_argument("--" + option, required=True)
+    audit = commands.add_parser("collect-cloud-audit", help="Append scoped AWS or Google Cloud audit observations")
+    for option in ("registration", "registration-sha256", "dsn-file"):
+        audit.add_argument("--" + option, required=True)
+    audit.add_argument("--aws-profile")
     tls_probe = commands.add_parser(
         "observe-postgres-tls", help="Measure a registered PostgreSQL TLS peer for an independent verifier",
     )
@@ -114,6 +118,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         now = datetime.now(timezone.utc)
+        if args.command == "collect-cloud-audit":
+            from sova.interfaces.cloud_audit import collect
+
+            try:
+                result = collect(args.registration, args.registration_sha256, args.dsn_file,
+                                 aws_profile=args.aws_profile)
+            except Exception:
+                print("Sova: cloud audit collection incomplete; coverage remains unknown", file=sys.stderr)
+                return 2
+            print(json.dumps(result, sort_keys=True))
+            return 0
         if args.command == "discover-azure-arm":
             from sova.interfaces.azure_inventory import collect_registered_azure
 
