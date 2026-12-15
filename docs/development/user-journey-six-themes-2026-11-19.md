@@ -273,6 +273,8 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/intake-double-current.966Aez` 아래의 네 실행에 있다. 결과 SHA-256은 실행 순서대로 `4a1740923487f0bbfce5f710d6f07504679f6e529f1f4ca976d29ddb5319a0b5`, `98d977784f01318835ca7bb24b5fd5b7994abe73cb3b0be279b4c79a285e25b4`, `d75f0cc6744a0b2d21c59cfb6b7815c89f3f101b27a66c8254dc52669315383f`, `850bf95beae1b7f74f6cf32b9cc6dc9b776fab371c8468d297c932238acffc05`다.
 
+`9e939f5`에서는 네 클라이언트로 같은 62.5ms 간격을 두 차례 다시 실행했다. 매회 1,440건을 최초에 접수하고 주문·금액·영수증을 모두 대조했다. 예정 구간 안에서 전송한 주문은 1,437건과 1,438건이었다. 쓰기 정지는 각각 710.02ms와 397.12ms였고 최종 영수증 조회는 최대 3.142초와 3.100초였다. 전송이 늦은 다섯 주문의 첫 시도에서 새 TCP 연결이 관측되지 않았다. 두 실행 모두 전체 전송 시간 기준은 충족하지 못했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/final-double-rate.v8klPV`이며 결과의 SHA-256은 실행 순서대로 `34db0a6ae2c3f6820e83006cac56ead99c19c7caa93b05c2a4de036b7ee00a88`, `072a1b45aa246d6fdee189971b9e707a57b1a233bdac777edf75ed6d04f8fc16`이다.
+
 ### 12월 15일 최신 콘솔의 정상 이전·보류·복귀
 
 `b23f575`에서 잠긴 의존성으로 Sova 콘솔을 빌드하고 실제 Chromium·Keycloak, 독립 TLS PostgreSQL과 비루트 Linux 목적지 이미지로 세 실행을 진행했다. 정상 이전에서는 목적지로 바뀐 같은 HTTPS 주소와 HAProxy 재시작을 확인했다. 작업 결과가 불명확한 실행은 원본 경로에 머물렀고, 원본 HAProxy 재시작 뒤에도 같은 경로를 확인했다. 복귀에서는 목적지와 원본 HAProxy 양쪽을 각각 재시작하고 최종 원본 경로를 검증했다. 세 실행 모두 소스 변경 없이 통과했고 시험 DB를 제거했다. 이 세 실행의 출발지는 로컬이며 앞의 AWS·GCP 실측과 별도로 보존한다.
