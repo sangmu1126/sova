@@ -303,3 +303,32 @@ python -m sova.qualification post-change-slo \
 입력은 실행 사용자만 읽을 수 있는 파일에 둔다. 같은 계약·계획·실행의 전후 측정만 결합한다. 비용 검증에서도 환경 이름과 실행 해시 외에 등록한 양쪽 자원 ID까지 대조한다.
 
 `f0f33d3`의 전용 TLS PostgreSQL과 HTTPS 주문 앱에서 전환 전후 요청을 각각 10회 실행해 모두 HTTP 성공과 500ms 이내 응답을 확인했다. CLI가 같은 측정으로 자료를 만들고, SHA-256이 다른 입력에서는 자료를 발행하지 않았다. 같은 실행의 이름을 재사용하더라도 다른 자원의 비용을 제출하면 전환을 보류했다. 독립 프로그램 시험 여섯 개가 통과했고 전용 DB를 제거했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/slo-cli-and-cost/results`이다. 실행 보고서와 전후 관측의 SHA-256은 각각 `5a319d8f8f0fa11e6b6b5c89f31b1f323d1011ed1961a8e02684c356c64245a3`, `a3101395314e8b3ceef4dfd82e0668a6b00197d160927102a97821b197f81c55`다.
+
+### 운영자가 실행하는 전후 HTTPS 측정
+
+같은 계약과 계획에 등록한 HTTPS 업무 조회를 `measure-slo-window`에서 실행한다. 측정 설정에는 `schema_version: 1`, HTTPS `url`, `auth`(`none` 또는 `bearer`), `ca_sha256`, `timeout_ms`, 양쪽 `response_sha256`을 넣는다. 계약의 `probe_sha256`은 설정 파일 원문 SHA-256이다. 등록 CA의 TLS 서버 신원과 응답의 `X-Sova-Environment`, HTTP 200, 업무 결과 바이트 해시를 모두 대조한다. 응답 본문과 자격은 표본에 저장하지 않는다. 리다이렉트와 환경 프록시를 사용하지 않는다.
+
+```bash
+python -m sova.qualification measure-slo-window \
+  --program program.json --contract service-contract.json --run-binding run.json \
+  --probe probe.json --ca-file probe-ca.pem --side source --requests 10 \
+  --output /private/owned/before.json
+```
+
+Bearer 인증을 등록했다면 소유자 전용 `--bearer-token-file`을 제공한다. 전환 뒤에는 `--side target`과 새 파일을 사용한다. 출력 디렉터리는 소유자만 접근할 수 있어야 하며 기존 파일을 덮어쓰지 않는다. 두 파일은 `post-change-slo`로 결합한다. 독립 검증자 서명과 실행 승인은 각각 별도로 수행한다.
+
+고정 소스 `f688be0`에서 실제 로컬 HTTPS 응답 네 건을 측정했다. 올바른 환경과 업무 응답은 한 건 성공했고, 환경 불일치·본문 불일치·리다이렉트 세 건은 오류로 기록했다. 다른 설정 해시에는 요청을 보내지 않았고, 기존 증거 파일도 덮어쓰지 않았다. 같은 소스의 TLS PostgreSQL 전환 판정 여섯 건을 통과하고 전용 DB를 제거했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/slo-capture-and-program-verified`이며 HTTPS 시험 XML과 전환 판정 보고서의 SHA-256은 각각 `cf6acc043452792a90cf8f39a2c0bf90e8734c0336cdf3e2ced0119c62f64bf0`, `aa279a373f2b93653d36a27b766bc1e74ab59ddaaae3a6c38738422dcf5319a7`다.
+
+### 등록한 Azure 자원의 비용 조회
+
+`sova observe-azure-cost`는 기존 Azure ARM 등록의 자원 그룹 범위에서 등록 자원 ID 하나를 조회한다. 등록 파일에 `version: 1`, 기존 `arm` 등록, `run_id`, UTC `start`·`end_exclusive`, `currency`, `tag_keys`를 넣는다. `tag_keys`의 `tenant`, `application`, `environment`, `run`은 서로 다른 네 키다. 처음부터 네 태그와 정확한 자원 ID가 같은 쿼리만 실행한다. 이미 끝난 날짜를 최대 7일 조회한다.
+
+```bash
+sova observe-azure-cost --registration azure-cost.json \
+  --registration-sha256 "$AZURE_COST_REGISTRATION_SHA256" \
+  --access-token-file azure-arm-access.json
+```
+
+등록 해시는 정규화 JSON의 SHA-256이다. ARM 등록에는 정확한 구독·자원 그룹·자원 ID와 만료 시각을 넣고, 조회 자격은 별도 파일에서 읽는다. 출력의 범위와 실행 ID는 콘솔의 `cross_cloud.billing_file` 등록과 일치해야 한다. 세전 비용은 공급자 통화를 유지하고 잠정으로 표시한다. 결과 없음이나 확인되지 않은 0은 금액 미확인으로 표시한다. 다른 자원·날짜·통화, 중복 날짜 또는 후속 페이지가 있으면 부분 합계를 발행하지 않는다. [Azure Cost Management 조회 API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2025-03-01)
+
+Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실제 청구 조회·리소스 생성 없이 정확한 소수 합계, 조회 범위, 페이지 거부와 콘솔 통화 표시를 확인했다.
