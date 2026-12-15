@@ -57,6 +57,7 @@ class Store:
         self.reported_range = "complete"
         self.receipt_overrides = {}
         self.bucket_metadata = {}
+        self.troubleshoot_tuple = {}
 
     def request(self, method, url, json=None, params=None, timeout=None, data=None,
                 headers=None, stream=False, allow_redirects=True):
@@ -90,7 +91,8 @@ class Store:
         if url == TROUBLE:
             member = json["accessTuple"]["principal"]
             permission = json["accessTuple"]["permission"]
-            return Response(200, {"overallAccessState": self.access.get(
+            return Response(200, {"accessTuple": json["accessTuple"] | self.troubleshoot_tuple,
+                                  "overallAccessState": self.access.get(
                 (member, permission), self.access.get(member, "CAN_ACCESS"))})
         if url == B + "/o/a%2Fb.gz":
             generation = (params or {}).get("generation", "77")
@@ -172,6 +174,36 @@ def test_deny_removes_only_those_members_and_marks_the_statement():
         {"role": "roles/storage.objectViewer", "members": ["group:auditors@x.test"]}]
     assert store.labels["sova-handoff-fencewrites"] == "deny"
     assert store.labels["sova-test"] == "run1" and store.labels["sova-handoff-at"]
+
+
+@pytest.mark.parametrize("writers", [
+    {"app": "group:writers@x.test"},
+    {"app": "serviceAccount:missing-address"},
+    {"app": APP, "other": APP},
+    {"app": APP, "other": "serviceAccount:" + APP.split(":", 1)[1].upper()},
+])
+def test_group_or_ambiguous_writer_registration_is_rejected_before_mutation(writers):
+    store = Store()
+    original = store.policy.copy()
+    with pytest.raises(ContractError, match="individual user or service account|must be distinct"):
+        GcsBucketIamAccess(rest(store), "orders-src", principals=writers)
+    assert store.policy == original and store.labels == {"sova-test": "run1"}
+
+
+@pytest.mark.parametrize("inaccurate", [
+    {"principal": "different@example.test"}, {"permission": "storage.objects.get"},
+    {"fullResourceName": "//storage.googleapis.com/projects/_/buckets/other"},
+    {"principal": None},
+])
+def test_policy_answer_from_another_scope_does_not_certify_deny_or_allow(inaccurate):
+    store = Store()
+    controlled = access(store)
+    controlled.deny("FenceWrites", ("app",))
+    store.troubleshoot_tuple = inaccurate
+    store.access = {APP.partition(":")[2]: "CANNOT_ACCESS"}
+    assert controlled.denied(("app",), by="FenceWrites") == {"app": False}
+    store.access = {APP.partition(":")[2]: "CAN_ACCESS"}
+    assert controlled.writable_by("app") is False
 
 
 @pytest.mark.parametrize("config", [{}, {"uniformBucketLevelAccess": {"enabled": True}},

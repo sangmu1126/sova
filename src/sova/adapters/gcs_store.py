@@ -72,6 +72,7 @@ _HEADERS = {"ContentType": "contentType", "CacheControl": "cacheControl",
             "ContentLanguage": "contentLanguage"}
 _CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads require
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]")
+_WRITER_MEMBER = re.compile(r"(?:serviceAccount|user):[^\s,@:]+@[^\s,@:]+")
 _WRITE = ("storage.objects.create", "storage.objects.delete", "storage.objects.update")
 MARKER = "sova-handoff-"
 CHANGED_AT, BINDINGS, METAGENERATION = MARKER + "at", MARKER + "bindings", MARKER + "meta"
@@ -454,16 +455,18 @@ def _controlled_bucket(bucket, expected_name):
 class GcsBucketIamAccess:
     def __init__(self, rest, bucket, *, principals, propagation_seconds=420,
                  clock=time.time, sleep=time.sleep):
-        """``principals`` maps logical writer names to IAM members
-        (``serviceAccount:...``, ``user:...``, ``group:...``)."""
+        """Map each logical writer to one individually verifiable IAM member."""
         if not isinstance(rest, GcpRest):
             raise ContractError("GCP REST access required")
         if not _BUCKET.fullmatch(bucket or ""):
             raise ContractError("GCS bucket name required")
         if type(principals) is not dict or not principals or not all(
-                type(k) is str and type(v) is str and re.fullmatch(
-                    r"(serviceAccount|user|group):[^\s,]+", v) for k, v in principals.items()):
-            raise ContractError("Logical writer names mapped to IAM members required")
+                type(name) is str and name and type(member) is str and len(member) <= 512
+                and _WRITER_MEMBER.fullmatch(member) for name, member in principals.items()):
+            raise ContractError("Each Cloud Storage writer requires an individual user or service account")
+        identities = {member.split(":", 1)[1].casefold() for member in principals.values()}
+        if len(identities) != len(principals):
+            raise ContractError("Cloud Storage writer identities must be distinct")
         if type(propagation_seconds) not in (int, float) or not 0 <= propagation_seconds <= 3600:
             raise ContractError("Bounded IAM propagation window required")
         self.rest, self.bucket, self.principals = rest, bucket, dict(principals)
@@ -588,12 +591,18 @@ class GcsBucketIamAccess:
         self._record(bindings, changed)
 
     def _access(self, member, permission):
-        kind, _, identity = member.partition(":")
-        answer = self.rest.post(TROUBLESHOOT, {"accessTuple": {
+        _, _, identity = member.partition(":")
+        query = {
             "principal": identity,
             "fullResourceName": f"//storage.googleapis.com/projects/_/buckets/{self.bucket}",
-            "permission": permission}})
-        return answer.get("overallAccessState", "UNKNOWN")
+            "permission": permission,
+        }
+        answer = self.rest.post(TROUBLESHOOT, {"accessTuple": query})
+        observed = answer.get("accessTuple") if type(answer) is dict else None
+        if type(observed) is not dict or any(observed.get(key) != value for key, value in query.items()):
+            return "UNKNOWN"
+        state = answer.get("overallAccessState")
+        return state if state in ("CAN_ACCESS", "CANNOT_ACCESS") else "UNKNOWN"
 
     def denied(self, principals, *, by=None):
         """A denial counts only where the handoff has denied (its marker, of
