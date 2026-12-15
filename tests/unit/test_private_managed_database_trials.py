@@ -78,3 +78,15 @@ def test_cloud_sql_operation_cannot_be_used_for_a_different_project(harness, mon
     operation = {"name": "aabb0000ccff-test", "targetId": "expected", "targetProject": "foreign", "status": "DONE"}
     with pytest.raises(RuntimeError, match="operation identity"):
         gcp._operation(SimpleNamespace(), operation, "expected", timeout=10)
+
+
+def test_cloud_sql_keeps_the_provider_certificate_name_including_its_trailing_dot(harness, monkeypatch, tmp_path):
+    gcp = harness.gcp
+    certificate = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+    monkeypatch.setattr(gcp, "cloud", lambda *args: [{"ca_cert": {"cert": certificate}}])
+    trial = SimpleNamespace(name="trial-instance", directory=tmp_path)
+    dns = "instance.project.asia-northeast3.sql.goog."
+    host, ca = gcp.server_trust(trial, {"dnsName": dns})
+    assert host == dns and ca.read_text() == certificate + "\n"
+    with pytest.raises(RuntimeError, match="could not be bound"):
+        gcp.server_trust(trial, {"dnsName": "other.provider.example."})

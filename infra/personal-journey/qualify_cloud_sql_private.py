@@ -183,9 +183,9 @@ def server_trust(trial, row):
     if not isinstance(certificates, list) or not 1 <= len(certificates) <= 6:
         raise RuntimeError("Cloud SQL server certificate list is unavailable")
     pem = [item.get("ca_cert", item.get("caCert", {})).get("cert", "") for item in certificates]
-    dns = row.get("dnsName", "").removesuffix(".")
+    dns = row.get("dnsName", "")
     if (any(not value.startswith("-----BEGIN CERTIFICATE-----") for value in pem)
-            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{1,245}", dns) or "/" in dns):
+            or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,5}sql\.goog\.?", dns)):
         raise RuntimeError("Cloud SQL host and shared CA could not be bound")
     ca_file = trial.directory / "provider-ca.pem"
     ca_file.write_text("\n".join(pem) + "\n")
