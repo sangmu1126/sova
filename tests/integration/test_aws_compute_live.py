@@ -13,6 +13,7 @@ rule says, and platform exit, not measured here, is not claimed.
 """
 
 from datetime import UTC, datetime, timedelta
+import time
 
 from aws_fixtures import answers
 from handoff_drive import run_handoff, without_transport_control
@@ -26,7 +27,7 @@ from sova.domain.contracts import EffectCommand, EffectStatus, ResourceScope
 from sova.domain.evidence import VerificationResult
 from sova.domain.handoff_authority import HandoffState
 
-pytestmark = [pytest.mark.aws_live, pytest.mark.postgres]
+pytestmark = pytest.mark.aws_live
 
 
 def command(adapter):
@@ -36,6 +37,25 @@ def command(adapter):
         "revision-1", 1, datetime.now(UTC) + timedelta(minutes=10), "{}")
 
 
+def test_enrolled_ecs_service_stops_and_remains_idle(ecs_app):
+    compute = EcsServiceCompute("ecs-source-compute", ecs=ecs_app["ecs"], ec2=ecs_app["ec2"],
+                                **ecs_app["identity"])
+    previous = compute.endpoints()
+    assert len(previous) == 1 and answers(previous[0], ecs_app["token"])
+    assert compute.readback(command(compute), datetime.now(UTC)).status == EffectStatus.UNKNOWN
+    cmd = command(compute)
+    compute.apply(cmd)
+    assert compute.readback(cmd, datetime.now(UTC)).status == EffectStatus.APPLIED
+    assert compute.endpoints() == []
+    deadline = time.monotonic() + 60
+    while answers(previous[0], ecs_app["token"]):
+        assert time.monotonic() < deadline, "the stopped ECS task still answers"
+        time.sleep(2)
+    compute.apply(cmd)
+    assert compute.readback(cmd, datetime.now(UTC)).status == EffectStatus.APPLIED
+
+
+@pytest.mark.postgres
 def test_leaving_aws_data_and_compute_is_measured_drill_by_drill(
         ecs_app, postgres_database, cloud_business):
     b = cloud_business

@@ -9,6 +9,7 @@ from the named local profile and are never printed.
 """
 
 import base64
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -157,26 +158,30 @@ def ecs_app(aws):
         {"Name": "vpc-id", "Values": [vpc["VpcId"]]},
         {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]]
     me = urllib.request.urlopen("https://checkip.amazonaws.com", timeout=10).read().decode()
-    group = ec2.create_security_group(
-        GroupName=f"sova-test-ecs-{run}-{uuid4().hex[:6]}", VpcId=vpc["VpcId"],
-        Description="sova test source app, this machine only",
-        TagSpecifications=[{"ResourceType": "security-group", "Tags": aws["tags"]}])["GroupId"]
-    ec2.authorize_security_group_ingress(GroupId=group, IpProtocol="tcp", FromPort=80,
-                                         ToPort=80, CidrIp=me.strip() + "/32")
     cluster, service = f"sova-test-ecs-{run}", f"sova-test-orders-{run}"
     token = "sova-" + run + "-" + secrets.token_hex(8)
-    ecs.create_cluster(clusterName=cluster, tags=ecs_tags(aws))
-    definition = ecs.register_task_definition(
-        family=f"sova-test-app-{run}", networkMode="awsvpc", cpu="256", memory="512",
-        requiresCompatibilities=["FARGATE"], tags=ecs_tags(aws),
-        runtimePlatform={"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
-        containerDefinitions=[{
-            "name": "app", "image": IMAGE, "essential": True,
-            "portMappings": [{"containerPort": 80, "protocol": "tcp"}],
-            "command": ["sh", "-c", f"mkdir -p /www && echo {token} > /www/index.html"
-                        " && exec httpd -f -p 80 -h /www"]}],
-    )["taskDefinition"]["taskDefinitionArn"]
-    try:
+    with ExitStack() as cleanup:
+        group = ec2.create_security_group(
+            GroupName=f"sova-test-ecs-{run}-{uuid4().hex[:6]}", VpcId=vpc["VpcId"],
+            Description="sova test source app, this machine only",
+            TagSpecifications=[{"ResourceType": "security-group", "Tags": aws["tags"]}])["GroupId"]
+        cleanup.callback(_delete_probe_security_group, ec2, group)
+        ec2.authorize_security_group_ingress(GroupId=group, IpProtocol="tcp", FromPort=80,
+                                             ToPort=80, CidrIp=me.strip() + "/32")
+        ecs.create_cluster(clusterName=cluster, tags=ecs_tags(aws))
+        cleanup.callback(ecs.delete_cluster, cluster=cluster)
+        definition = ecs.register_task_definition(
+            family=f"sova-test-app-{run}", networkMode="awsvpc", cpu="256", memory="512",
+            requiresCompatibilities=["FARGATE"], tags=ecs_tags(aws),
+            runtimePlatform={"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
+            containerDefinitions=[{
+                "name": "app", "image": IMAGE, "essential": True,
+                "portMappings": [{"containerPort": 80, "protocol": "tcp"}],
+                "command": ["sh", "-c", f"mkdir -p /www && echo {token} > /www/index.html"
+                            " && exec httpd -f -p 80 -h /www"]}],
+        )["taskDefinition"]["taskDefinitionArn"]
+        cleanup.callback(_delete_probe_task_definition, ecs, definition)
+        cleanup.callback(_delete_probe_service, ecs, cluster, service)
         registered = ecs.create_service(
             cluster=cluster, serviceName=service, taskDefinition=definition, desiredCount=1,
             launchType="FARGATE", tags=ecs_tags(aws), propagateTags="SERVICE",
@@ -187,20 +192,31 @@ def ecs_app(aws):
         yield {"ecs": ecs, "ec2": ec2, "token": token, "identity": {
             "cluster_arn": registered["clusterArn"], "service_arn": registered["serviceArn"],
             "created_at": registered["createdAt"]}}
-    finally:
-        ecs.update_service(cluster=cluster, service=service, desiredCount=0)
+
+
+def _delete_probe_service(ecs, cluster, service):
+    try:
         ecs.delete_service(cluster=cluster, service=service, force=True)
-        ecs.get_waiter("services_inactive").wait(cluster=cluster, services=[service],
-                                                 WaiterConfig={"Delay": 10, "MaxAttempts": 60})
-        ecs.deregister_task_definition(taskDefinition=definition)
-        ecs.delete_task_definitions(taskDefinitions=[definition])
-        ecs.delete_cluster(cluster=cluster)
-        for _ in range(18):  # the task's network interface is released a little later
-            try:
-                ec2.delete_security_group(GroupId=group)
-                break
-            except ec2.exceptions.ClientError:
-                time.sleep(10)
+    except ecs.exceptions.ServiceNotFoundException:
+        return
+    ecs.get_waiter("services_inactive").wait(cluster=cluster, services=[service],
+                                             WaiterConfig={"Delay": 10, "MaxAttempts": 60})
+
+
+def _delete_probe_task_definition(ecs, definition):
+    ecs.deregister_task_definition(taskDefinition=definition)
+    ecs.delete_task_definitions(taskDefinitions=[definition])
+
+
+def _delete_probe_security_group(ec2, group):
+    for attempt in range(18):  # the task's network interface is released a little later
+        try:
+            ec2.delete_security_group(GroupId=group)
+            return
+        except ec2.exceptions.ClientError as error:
+            if error.response["Error"]["Code"] != "DependencyViolation" or attempt == 17:
+                raise
+            time.sleep(10)
 
 
 def answers(address, token):
