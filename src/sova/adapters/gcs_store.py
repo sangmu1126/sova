@@ -50,7 +50,9 @@ in either direction:
     later ones find nothing left to remove.
 """
 
+import base64
 import hashlib
+import math
 import re
 import time
 from urllib.parse import parse_qs, quote, urlsplit
@@ -70,10 +72,11 @@ _HEADERS = {"ContentType": "contentType", "CacheControl": "cacheControl",
             "ContentLanguage": "contentLanguage"}
 _CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads require
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]")
-_WRITE = ("storage.objects.create", "storage.objects.delete")
+_WRITE = ("storage.objects.create", "storage.objects.delete", "storage.objects.update")
 MARKER = "sova-handoff-"
 CHANGED_AT, BINDINGS, METAGENERATION = MARKER + "at", MARKER + "bindings", MARKER + "meta"
 _BOOKKEEPING = (CHANGED_AT, BINDINGS, METAGENERATION)
+_SYNC_TAG = "sova-handoff-sync"
 WRITER_ROLE = "roles/storage.objectAdmin"
 
 
@@ -208,11 +211,23 @@ class GcsS3Client:
 
     def put_bucket_tagging(self, Bucket, Tagging):  # noqa: N803
         """Bucket labels, the GCS counterpart of bucket tags (replaced as a set)."""
-        current = self._bucket(Bucket, "PutBucketTagging").get("labels") or {}
+        bucket = self._bucket(Bucket, "PutBucketTagging")
+        current = bucket.get("labels") or {}
         wanted = {t["Key"]: t["Value"] for t in Tagging.get("TagSet", ())}
-        labels = {**dict.fromkeys(current), **wanted}  # None removes a label
+        labels = {key: wanted.get(key) for key in current.keys() | wanted.keys()
+                  if current.get(key) != wanted.get(key)}
+        if any(key.startswith(MARKER) and key != _SYNC_TAG for key in labels):
+            raise ContractError("Bucket tags cannot change the handoff IAM markers")
+        if not labels:
+            return
+        generation = _bucket_generation(bucket)
+        # The copy's own tag may advance the bucket metadata without changing IAM.
+        # A conditional write keeps a concurrent policy or label change unconfirmed.
+        if set(labels) == {_SYNC_TAG} and current.get(METAGENERATION) == str(generation):
+            labels[METAGENERATION] = str(generation + 1)
         self._call("PutBucketTagging", "PATCH", self._bucket_url(Bucket),
-                   json={"labels": labels}, missing="NoSuchBucket")
+                   json={"labels": labels}, params={"ifMetagenerationMatch": str(generation)},
+                   missing="NoSuchBucket")
 
     # -- objects -----------------------------------------------------------------
     def _metadata(self, bucket, key, operation, generation=None):
@@ -415,10 +430,25 @@ class GcsS3Client:
 
 
 def _bindings_mark(bindings):
-    return hashlib.sha256(canonical_json({"bindings": sorted(
+    raw = canonical_json({"bindings": sorted(
         ({"role": b["role"], "members": sorted(b.get("members", [])),
           "condition": b.get("condition")} for b in bindings or ()),
-        key=lambda b: (b["role"], b["members"]))}, limit=1 << 20).encode()).hexdigest()[:16]
+        key=lambda b: (b["role"], b["members"]))}, limit=1 << 20).encode()
+    return base64.b32encode(hashlib.sha256(raw).digest()).decode().rstrip("=").lower()
+
+
+def _bucket_generation(bucket):
+    generation = bucket.get("metageneration")
+    if type(generation) is not str or not re.fullmatch(r"[1-9][0-9]{0,19}", generation):
+        raise ContractError("Bucket metageneration could not be verified")
+    return int(generation)
+
+
+def _controlled_bucket(bucket, expected_name):
+    config = bucket.get("iamConfiguration") if isinstance(bucket, dict) else None
+    uniform = config.get("uniformBucketLevelAccess") if isinstance(config, dict) else None
+    return (isinstance(uniform, dict) and uniform.get("enabled") is True
+            and config.get("publicAccessPrevention") == "enforced" and bucket.get("name") == expected_name)
 
 
 class GcsBucketIamAccess:
@@ -446,8 +476,12 @@ class GcsBucketIamAccess:
         return self.principals[name]
 
     def _policy(self):
-        return self.rest.get(self.url + "/iam", params={"optionsRequestedPolicyVersion": 3},
-                             missing_ok=True)
+        policy = self.rest.get(self.url + "/iam", params={"optionsRequestedPolicyVersion": 3},
+                               missing_ok=True)
+        if policy is not None and (type(policy) is not dict or type(policy.get("etag")) is not str
+                                   or not policy["etag"] or type(policy.get("bindings", [])) is not list):
+            raise ContractError("Versioned bucket IAM policy required")
+        return policy
 
     def _labels(self):
         found = self.rest.get(self.url, missing_ok=True)
@@ -477,13 +511,16 @@ class GcsBucketIamAccess:
         bucket = self._bucket()
         if bucket is None:
             raise ContractError("Bucket does not exist")
-        labels, generation = bucket.get("labels") or {}, int(bucket["metageneration"])
+        labels, generation = bucket.get("labels") or {}, _bucket_generation(bucket)
         mark = _bindings_mark(bindings)
+        changed_at = labels.get(CHANGED_AT)
         untouched = (labels.get(METAGENERATION) == str(generation)
-                     and labels.get(BINDINGS) == mark)
+                     and labels.get(BINDINGS) == mark
+                     and isinstance(changed_at, str)
+                     and re.fullmatch(r"[1-9][0-9]{0,15}", changed_at) is not None)
         wanted = dict(extra or {})
         if changed or not untouched:
-            wanted[CHANGED_AT] = str(int(self.clock()))
+            wanted[CHANGED_AT] = str(math.ceil(self.clock()))
         if any(labels.get(k) != v for k, v in wanted.items()) or not untouched:
             wanted.update({BINDINGS: mark, METAGENERATION: str(generation + 1)})
             try:
@@ -500,11 +537,13 @@ class GcsBucketIamAccess:
 
     def _settled(self, bucket, policy):
         labels = bucket.get("labels") or {}
-        if labels.get(METAGENERATION) is None:
-            return True  # the handoff never changed this bucket: nothing of its own pending
-        return (labels[METAGENERATION] == str(bucket.get("metageneration"))
+        at = labels.get(CHANGED_AT)
+        generation = bucket.get("metageneration")
+        return (isinstance(at, str) and re.fullmatch(r"[1-9][0-9]{0,15}", at) is not None
+                and isinstance(generation, str) and re.fullmatch(r"[1-9][0-9]{0,19}", generation) is not None
+                and labels.get(METAGENERATION) == generation
                 and labels.get(BINDINGS) == _bindings_mark(policy.get("bindings"))
-                and self.clock() - int(labels.get(CHANGED_AT, 0)) >= self.propagation_seconds)
+                and self.clock() - int(at) >= self.propagation_seconds)
 
     # -- BucketAccess --------------------------------------------------------------
     def deny(self, name, principals):
@@ -512,6 +551,8 @@ class GcsBucketIamAccess:
             raise ContractError("Principals required")
         marker = self._marker(name)
         members = {self._p(p) for p in principals}
+        if not _controlled_bucket(self._bucket(), self.bucket):
+            raise ContractError("A private bucket with uniform access is required for the IAM handoff")
         policy = self._policy()
         if policy is None:
             raise ContractError("Bucket does not exist")
@@ -527,6 +568,8 @@ class GcsBucketIamAccess:
 
     def open_writer(self, principal):
         member = self._p(principal)
+        if not _controlled_bucket(self._bucket(), self.bucket):
+            raise ContractError("A private bucket with uniform access is required for the IAM handoff")
         policy = self._policy()
         if policy is None:
             raise ContractError("Bucket does not exist")
@@ -560,8 +603,9 @@ class GcsBucketIamAccess:
         names = {p: self._p(p) for p in principals}  # an unknown writer is an error
         bucket, policy = self._bucket(), self._policy()
         labels = (bucket or {}).get("labels") or {}
-        markers = {k for k in labels if k.startswith(MARKER) and k not in _BOOKKEEPING}
-        if bucket is None or policy is None or not self._settled(bucket, policy) or (
+        markers = {k for k, value in labels.items()
+                   if k.startswith(MARKER) and value == "deny" and k not in (*_BOOKKEEPING, _SYNC_TAG)}
+        if not _controlled_bucket(bucket, self.bucket) or policy is None or not self._settled(bucket, policy) or (
                 self._marker(by) not in markers if by is not None else not markers):
             return dict.fromkeys(names, False)
         return {p: all(self._access(member, permission) == "CANNOT_ACCESS"
@@ -570,7 +614,7 @@ class GcsBucketIamAccess:
     def writable_by(self, principal):
         member = self._p(principal)
         bucket, policy = self._bucket(), self._policy()
-        if bucket is None or policy is None or not self._settled(bucket, policy):
+        if not _controlled_bucket(bucket, self.bucket) or policy is None or not self._settled(bucket, policy):
             return False
         return all(self._access(member, permission) == "CAN_ACCESS" for permission in _WRITE)
 

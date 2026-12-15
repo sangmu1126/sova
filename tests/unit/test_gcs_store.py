@@ -72,7 +72,10 @@ class Store:
             return Response(200, self.policy)
         if url == B and method == "GET":
             return Response(200, {"name": "orders-src", "labels": dict(self.labels),
-                                  "metageneration": str(self.metageneration), **self.bucket_metadata})
+                                  "metageneration": str(self.metageneration),
+                                  "iamConfiguration": {"uniformBucketLevelAccess": {"enabled": True},
+                                                       "publicAccessPrevention": "enforced"},
+                                  **self.bucket_metadata})
         if url == B and method == "PATCH":
             expected = (params or {}).get("ifMetagenerationMatch")
             if expected is not None and expected != str(self.metageneration):
@@ -86,7 +89,9 @@ class Store:
             return Response(200, {})
         if url == TROUBLE:
             member = json["accessTuple"]["principal"]
-            return Response(200, {"overallAccessState": self.access.get(member, "CAN_ACCESS")})
+            permission = json["accessTuple"]["permission"]
+            return Response(200, {"overallAccessState": self.access.get(
+                (member, permission), self.access.get(member, "CAN_ACCESS"))})
         if url == B + "/o/a%2Fb.gz":
             generation = (params or {}).get("generation", "77")
             if (params or {}).get("alt") == "media":
@@ -169,6 +174,55 @@ def test_deny_removes_only_those_members_and_marks_the_statement():
     assert store.labels["sova-test"] == "run1" and store.labels["sova-handoff-at"]
 
 
+@pytest.mark.parametrize("config", [{}, {"uniformBucketLevelAccess": {"enabled": True}},
+                                   {"uniformBucketLevelAccess": {"enabled": False},
+                                    "publicAccessPrevention": "enforced"}])
+def test_cloud_bucket_iam_cannot_prove_a_fence_if_public_or_legacy_access_is_possible(config):
+    store = Store()
+    controlled = access(store)
+    controlled.deny("FenceWrites", ("app",))
+    store.bucket_metadata = {"iamConfiguration": config}
+    store.access = {APP.partition(":")[2]: "CANNOT_ACCESS"}
+    assert controlled.denied(("app",), by="FenceWrites") == {"app": False}
+    assert controlled.writable_by("app") is False
+    with pytest.raises(ContractError, match="private bucket with uniform access"):
+        controlled.open_writer("app")
+
+
+def test_metadata_mutation_and_forged_markers_do_not_count_as_a_writer_fence():
+    store = Store()
+    member = APP.partition(":")[2]
+    store.access = {member: "CANNOT_ACCESS", (member, "storage.objects.update"): "CAN_ACCESS"}
+    controlled = access(store)
+    controlled.deny("FenceWrites", ("app",))
+    assert controlled.denied(("app",), by="FenceWrites") == {"app": False}
+    del store.access[(member, "storage.objects.update")]
+    assert controlled.denied(("app",), by="FenceWrites") == {"app": True}
+    for key, malformed in (("sova-handoff-fencewrites", "pending"), ("sova-handoff-at", "unknown")):
+        assert len(store.labels["sova-handoff-bindings"]) == 52
+        old = store.labels[key]
+        store.labels[key] = malformed
+        assert controlled.denied(("app",), by="FenceWrites") == {"app": False}
+        store.labels[key] = old
+
+
+def test_initial_copy_marker_keeps_the_verified_target_deny_and_cannot_replace_it():
+    store = Store()
+    member = APP.partition(":")[2]
+    store.access = {member: "CANNOT_ACCESS"}
+    controlled = access(store)
+    controlled.deny("TargetNoAccess", ("app",))
+    client = GcsS3Client(rest(store))
+    tags = client.get_bucket_tagging(Bucket="orders-src")["TagSet"]
+    tags.append({"Key": "sova-handoff-sync", "Value": "initial-copy"})
+    client.put_bucket_tagging(Bucket="orders-src", Tagging={"TagSet": tags})
+    assert controlled.denied(("app",)) == {"app": True}
+    assert store.labels["sova-handoff-sync"] == "initial-copy"
+    assert store.labels["sova-handoff-meta"] == str(store.metageneration)
+    with pytest.raises(ContractError, match="cannot change the handoff IAM markers"):
+        client.put_bucket_tagging(Bucket="orders-src", Tagging={"TagSet": []})
+
+
 def test_a_policy_changed_in_between_is_not_overwritten():
     store = Store()
     a = access(store)
@@ -183,6 +237,14 @@ def test_a_policy_changed_in_between_is_not_overwritten():
     store.request = racing
     with pytest.raises(ContractError, match="changed in between"):
         a.deny("FenceWrites", ("app",))
+
+
+def test_bucket_policy_without_an_etag_is_never_replaced():
+    store = Store()
+    store.policy.pop("etag")
+    with pytest.raises(ContractError, match="Versioned bucket IAM policy required"):
+        access(store).deny("FenceWrites", ("app",))
+    assert not any(method == "PUT" for method, *_ in store.requests)
 
 
 def test_only_cannot_access_is_denied_and_only_can_access_is_writable():
