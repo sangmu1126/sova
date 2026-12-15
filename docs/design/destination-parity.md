@@ -181,3 +181,11 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 비공개 등록의 `arm`에는 Key Vault와 Private Endpoint를 넣고, 최상위에는 `version: 1`, `secret`, `version_id`, `expected_hmac_sha256`, `ca_sha256`을 둔다. `--arm-token-file`과 `--vault-token-file`을 분리한다. 데이터 읽기는 등록 시크릿으로 한정한 Entra 역할을 사용한다. 독립 증거 생산자가 만든 32바이트 비교 키를 `--comparison-key-file`로 전달한다. 파일은 소유자만 읽을 수 있는 64자리 소문자 16진수다. 등록의 HMAC은 `sova.azure.key-vault.value.v1` 뒤에 NUL 한 바이트와 원본 UTF-8 값을 붙인 데이터로 계산한다. 시크릿이나 비교 키를 인자로 넘기거나 결과에 넣지 않는다.
 
 응답의 버전·호스트·활성 여부·만료 시각을 대조하고 25KiB 안에서만 값을 비교한다. 일반 SHA-256이나 HMAC 결과를 내보내지 않는다. `d4ccffa`에서 Azure 합성 응답 90개를 통과했다. 별도 루프백 TLS 시험에서는 맞는 CA와 호스트에서만 HTTP 요청 한 건을 보냈고, 다른 CA와 호스트에는 요청을 보내지 않았다. 두 보고서 SHA-256은 `c0f289a9bb13fc441f27985cedf93e79b279bdd98c601c78ed41cdaaa9ac2321`, `3ce78d97ad311d2264895b1495256835a0dd58990a69bc949490e355be0400d8`이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/vault-private-tls`에 있다. Azure 실제 접근·권한 회수·시크릿 회전은 운영 인수에서 확인한다.
+
+### Azure Container Apps 리비전의 선언과 트래픽 관측
+
+`discover-azure-arm`의 Container Apps 등록에 `container_revision`을 추가할 수 있다. 리비전 이름과 생성 시각, 일반 컨테이너 이름별 SHA-256, 초기화 컨테이너 이름별 SHA-256을 고정한다. 하위 리비전의 ARM 식별자와 생성 시각이 다르거나, 이미지 태그만 있고 digest가 없거나, 등록과 다른 컨테이너가 있으면 관측을 거부한다. 자격 파일과 등록은 각 조회 전 다시 확인한다. 리비전을 읽기 전후에 부모의 활성 리비전 모드·준비 상태와 ingress·트래픽 설정을 비교하며 중간에 바뀌면 그 관측을 사용하지 않는다. [Container Apps 리비전 조회](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps-revisions/get-revision?view=rest-resource-manager-containerapps-2025-07-01) · [리비전과 앱 구성의 범위](https://learn.microsoft.com/en-us/azure/container-apps/revisions)
+
+결과는 공급자가 보고한 리비전의 활성 여부, 복제본 수, 트래픽 비중과 상태를 담는다. 비어 있거나 잘못된 상태는 미확인으로 표시한다. 템플릿의 환경 변수·시크릿과 사설 주소는 결과에서 제외한다. 실제 실행 이미지와 사용자 요청 경로는 별도 검증 항목이다.
+
+`f82a115`에서 Azure ARM·Blob·Key Vault 합성 응답 시험 101개가 통과했다. 등록 리비전의 재생성, 이미지 변경·태그 단독·초기화 컨테이너 누락, 경로 변경, 권한 회수를 포함한다. 첫 시험에서는 기존 CLI의 시험 입력 생성기가 비어 있는 선택 필드를 추가해 기존 계약 검증에서 실패했다. 선택 필드를 생략한 기존 입력을 복구한 뒤 통과했다. Azure 계정 접속과 자원 생성은 없었다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-container-revision-retry/results.xml`의 SHA-256은 `fbc17f91926076396b2a6d97de8c2c72830fb7678c4bc45c44626f71469cc800`이다.
