@@ -48,6 +48,10 @@ Kubernetes namespace만으로 적대적 테넌트의 충분한 격리를 선언�
 
 `e9c6b04`는 Cloud Storage의 반복 페이지와 잘못된 버킷·진행 중 업로드 목록을 거부한다. 단위 시험 77개가 통과했다. 고정 리비전으로 실제 S3와 GCS에서 왕복 복사했고, GCS 개별 페이지로 같은 객체의 두 버전을 읽었다. 진행 중인 시험 업로드를 실제로 조회·취소하고 목록이 빈 상태를 확인했다. 태그 제한에 걸린 복사에서는 먼저 정렬되는 태그 없는 파일도 목적지에 쓰이지 않았다. 두 비공개 버킷과 보존 버전을 모두 회수했다. 보고서 SHA-256은 `0e15f3d6ca1b330a2b8049ec68be39484fad9bb2d19e34d7d84c20ad5245fb09`다. [GCS 객체 목록 페이지 처리](https://docs.cloud.google.com/storage/docs/paginate-results) · [GCS 진행 중인 분할 업로드 조회](https://docs.cloud.google.com/storage/docs/xml-api/get-bucket-uploads)
 
+`3b7e26d`부터 일반 복사는 양쪽 버킷에서 보존 상태를 읽고 Object Lock 또는 기본 보류 표시가 확인되면 멈춘다. 보존 상태를 조회할 권한이 없거나 응답이 불분명해도 보류한다. 버킷 보존 정책 없이 개별 객체에 붙은 보류 표시도 전체 복사 전에 확인한다. 해당 데이터의 이전에는 보존 속성을 검증하는 별도 경로가 필요하다. [Amazon S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) · [Cloud Storage 객체 보류](https://docs.cloud.google.com/storage/docs/object-holds)
+
+개인 AWS와 GCS에서 시험용 객체에 일시 보류를 설정했다. 버킷의 보존 정책이 없어도 해당 객체와 별도 일반 객체가 모두 AWS에 쓰이지 않았고 최종 확인은 `UNKNOWN`이었다. 보류를 해제하고 양쪽 전용 버킷을 회수했다. 로컬의 실제 HTTPS Versity 두 곳에서는 잠금이 있는 출발지의 대상 생성과 복사, 준비 뒤 잠금이 생긴 목적지의 쓰기 활성화를 각각 거부했다. 전체 33개 시험이 통과했고 컨테이너 두 개와 볼륨 여섯 개를 회수했다. 첫 반복에서는 시험 버킷의 버전 관리가 빠져 목적지 잠금 설정 자체가 거부됐다. 실제 클라우드 시험 보고서 SHA-256은 `7e1cc8cf2de79eaa27dda70ac153c09f31504fc4d55e558dd3c885c3f06564b4`, HTTPS 저장소 결과 XML은 `7cff75cee90a96aeff1db39f3269355b8654698cabde5e65fd2bedfaac258ef8`다.
+
 ## 2026-11-02 구현 경계
 
 상담 reference workload의 실제 컨테이너에서 인증서/hostname 검증 PG 연결, 잘못된 CA·비밀번호의 거부와 복원, 비루트·읽기 전용 실행, 재시작 후 DB·파일 보존을 확인한다. 운영자 schema/초대 관리 도구를 서비스 이미지에 넣지 않는다.
