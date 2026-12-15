@@ -115,6 +115,40 @@ def test_discovery_must_name_the_issuer_asked_for():
         impostor.verify(ISSUER, token())
 
 
+@pytest.mark.parametrize("key_url", ["https://other.example.test/keys", ISSUER + '/../other/certs',
+                                      "http://idp.example.test/realms/orders/certs", None])
+def test_discovery_cannot_move_keys_outside_the_registered_issuer(key_url):
+    def handle(request):
+        assert request.url.path.endswith("/.well-known/openid-configuration")
+        return httpx.Response(200, json={"issuer": ISSUER, "jwks_uri": key_url})
+
+    with pytest.raises(ContractError, match="outside the registered issuer"):
+        probes(transport=httpx.MockTransport(handle)).verify(ISSUER, token())
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_explicit_external_key_endpoint_is_exact_and_must_have_distinct_keys(ambiguous):
+    pinned = "https://registered.example.test/public/keys"
+    numbers = KEY.public_key().public_numbers()
+    key = {"kty": "RSA", "kid": "k1", "n": _uint(numbers.n), "e": _uint(numbers.e)}
+    hits = []
+
+    def handle(request):
+        hits.append(str(request.url))
+        if len(hits) == 1:
+            return httpx.Response(200, json={"issuer": ISSUER, "jwks_uri": pinned})
+        assert str(request.url) == pinned
+        return httpx.Response(200, json={"keys": [key, key] if ambiguous else [key]})
+
+    probe = probes(transport=httpx.MockTransport(handle), trusted_key_urls={ISSUER: pinned})
+    if ambiguous:
+        with pytest.raises(ContractError, match="ambiguous issuer key identifier"):
+            probe.verify(ISSUER, token())
+    else:
+        assert probe.verify(ISSUER, token())["sub"] == "s-1"
+    assert len(hits) == 2
+
+
 def test_an_unreachable_issuer_fails_closed():
     def refuse(request):
         raise httpx.ConnectError("refused", request=request)

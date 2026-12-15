@@ -15,6 +15,7 @@ from gcp_fixtures import idp_login
 from keycloak_fixtures import CLIENT
 import pytest
 
+from sova.adapters.gcp_identity_platform_directory import SECURE_TOKEN_JWKS
 from sova.adapters.keycloak_identity import SUBJECT, KeycloakIdentityMigration
 from sova.adapters.oidc_probes import OidcProbes
 from sova.domain.contracts import EffectCommand, EffectStatus, ResourceScope
@@ -50,8 +51,9 @@ def test_accounts_move_to_keycloak_with_groups_but_without_passwords(idp_tenant,
     assert evidence["source_accounts"] == 3 and evidence["federated_accounts"] == []
     tokens, error = idp_login(idp_tenant, "alice@example.test", idp_tenant["passwords"]["alice"])
     assert error is None, error
-    source = OidcProbes(client_id=idp_tenant["project"])
-    claims = source.verify(idp_tenant["directory"].issuer, tokens["idToken"])
+    issuer = idp_tenant["directory"].issuer
+    source = OidcProbes(client_id=idp_tenant["project"], trusted_key_urls={issuer: SECURE_TOKEN_JWKS})
+    claims = source.verify(issuer, tokens["idToken"])
     assert claims["sub"] == idp_tenant["uids"]["alice"]
     assert claims["firebase"]["tenant"] == idp_tenant["tenant"]
     alice = keycloak_target["server"].find(keycloak_target["realm"], "alice@example.test")

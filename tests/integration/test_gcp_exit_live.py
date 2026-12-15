@@ -37,6 +37,7 @@ import pytest
 from sova.adapters import platform_lockout as lockout
 from sova.adapters.gcp_cloud_dns_route import CloudDnsRoute
 from sova.adapters.gcp_cloud_run_compute import CloudRunServiceCompute
+from sova.adapters.gcp_identity_platform_directory import SECURE_TOKEN_JWKS
 from sova.adapters.gcp_rest import GcpApiError
 from sova.adapters.gcp_secret_manager import SecretManagerToKubernetes
 from sova.adapters.keycloak_identity import KeycloakIdentityMigration
@@ -169,8 +170,9 @@ def _leave(b, kc, target_probes, idp_tenant, users, onprem_password, migrated_at
         return not found, {"probe": "no_credential_copied", "pre_migration_credentials": found}
 
     def permission_equivalence(_):
-        source_claims = OidcProbes(client_id=idp_tenant["project"]).verify(
-            idp_tenant["directory"].issuer, source_tokens["idToken"])
+        issuer = idp_tenant["directory"].issuer
+        source_claims = OidcProbes(client_id=idp_tenant["project"], trusted_key_urls={issuer: SECURE_TOKEN_JWKS}
+                                  ).verify(issuer, source_tokens["idToken"])
         tokens, error = target_probes.login(kc["issuer"], users["alice"], onprem_password["alice"])
         if error:
             return False, {"probe": "permission_equivalence", "target": error}

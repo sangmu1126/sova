@@ -1,13 +1,43 @@
-"""Decode bounded public RS256 keys published by an OIDC issuer."""
+"""Read bounded OIDC metadata and decode public RS256 keys."""
 
 import base64
+import json
 import re
+import time
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from sova.domain.contracts import ContractError
 
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+_MAX_METADATA_BYTES = 262_144
+
+
+def unique_json_members(members):
+    result = dict(members)
+    if len(result) != len(members):
+        raise ValueError("Duplicate JSON member")
+    return result
+
+
+def read_issuer_json(http, url, *, timeout):
+    deadline = time.monotonic() + timeout
+    try:
+        with http.stream("GET", url, follow_redirects=False,
+                         headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as response:
+            response.raise_for_status()
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise ValueError("Unsupported metadata encoding")
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                if len(body) + len(chunk) > _MAX_METADATA_BYTES or time.monotonic() >= deadline:
+                    raise ValueError("Issuer metadata outside response limits")
+                body.extend(chunk)
+            if time.monotonic() >= deadline:
+                raise ValueError("Issuer metadata outside response deadline")
+            return json.loads(body, object_pairs_hook=unique_json_members)
+    except (ValueError, RecursionError):
+        raise ContractError("Issuer metadata unavailable or invalid") from None
 
 
 def _uint(encoded, limit):

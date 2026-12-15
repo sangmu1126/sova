@@ -22,34 +22,21 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from sova.adapters.oidc_signing_keys import rs256_keys
+from sova.adapters.oidc_signing_keys import read_issuer_json, rs256_keys, unique_json_members
 from sova.domain.contracts import ContractError
 from sova.service.control_plane import Principal, Role
 
 SKEW = 60
-_MAX_JWKS_BYTES = 262_144
 _JWT_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def fetch_jwks_document(url):
     import httpx
 
-    deadline = time.monotonic() + 5.0
     try:
-        with httpx.stream("GET", url, timeout=5.0, follow_redirects=False,
-                          headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as response:
-            response.raise_for_status()
-            if response.headers.get("content-encoding", "identity").lower() != "identity":
-                raise ValueError("Unsupported key set encoding")
-            body = bytearray()
-            for chunk in response.iter_bytes():
-                if len(body) + len(chunk) > _MAX_JWKS_BYTES or time.monotonic() >= deadline:
-                    raise ValueError("Key set outside response limits")
-                body.extend(chunk)
-            if time.monotonic() >= deadline:
-                raise ValueError("Key set outside response deadline")
-            return json.loads(body, object_pairs_hook=_unique_members)
-    except (httpx.HTTPError, ValueError, RecursionError):
+        with httpx.Client(timeout=5.0) as http:
+            return read_issuer_json(http, url, timeout=5.0)
+    except (httpx.HTTPError, ContractError):
         raise AuthenticationUnavailable("Identity provider unavailable") from None
 
 
@@ -77,13 +64,6 @@ def _b64(part):
     if not _JWT_SEGMENT.fullmatch(part):
         raise ValueError("Invalid JWT encoding")
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
-
-
-def _unique_members(members):
-    result = dict(members)
-    if len(result) != len(members):
-        raise ValueError("Duplicate JWT member")
-    return result
 
 
 def _claim(claims, path):
@@ -136,8 +116,8 @@ class BearerAuthenticator:
             raise Unauthenticated("Token exceeds the accepted size")
         try:
             header_b64, payload_b64, signature_b64 = token.split(".")
-            header = json.loads(_b64(header_b64), object_pairs_hook=_unique_members)
-            claims = json.loads(_b64(payload_b64), object_pairs_hook=_unique_members)
+            header = json.loads(_b64(header_b64), object_pairs_hook=unique_json_members)
+            claims = json.loads(_b64(payload_b64), object_pairs_hook=unique_json_members)
             signature = _b64(signature_b64)
         except (ValueError, RecursionError):
             raise Unauthenticated("Malformed token") from None

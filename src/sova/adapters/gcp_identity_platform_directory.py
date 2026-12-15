@@ -26,6 +26,7 @@ from sova.adapters.keycloak_identity import AccountBoundExceeded
 from sova.domain.contracts import ContractError
 
 API = "https://identitytoolkit.googleapis.com/v1"
+SECURE_TOKEN_JWKS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
 _TENANT = re.compile(r"[A-Za-z][A-Za-z0-9-]{3,39}")
 _DROPPED = frozenset({"passwordHash", "salt", "mfaInfo", "lastRefreshAt", "validSince"})
 PAGE = 500
