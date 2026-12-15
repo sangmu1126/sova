@@ -688,7 +688,7 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     program = replace(base, verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.digest)
     repo = PostgresMigrationProgramRepository(lifecycle)
     with pytest.raises(ContractError, match="exact run"):
-        repo.save_program(replace(program, run_digest=None), actor_id="program-registrar")
+        repo.save_program(replace(program, run_digest=None, verifier_issuers=()), actor_id="program-registrar")
     repo.save_program(program, actor_id="program-registrar")
     PostgresVerifierRegistry(lifecycle.connect, tenant_id=tenant, application_id=application).publish(VerifierTrustChange(
         tenant, application, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
