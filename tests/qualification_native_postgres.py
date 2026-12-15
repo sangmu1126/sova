@@ -1130,7 +1130,7 @@ def main(argv=None):
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
-            report["passed"] = (counts["tests"] == 6 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 7 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["scheduled"] == observation["first_attempt_accepted"]
                                 == observation["client_confirmed"] == observation["database_reconciled"] == 2
