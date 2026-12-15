@@ -571,6 +571,20 @@ it("shows comparable service level windows only on the matching obligation", () 
     readiness(f, now).report?.areas[5].requirements[0].proof?.service_level
       ?.after.requests,
   ).toBe(100);
+  const parallel = {
+    ...level,
+    maximum_concurrency: 3,
+    before: { ...level.before, peak_in_flight: 2 },
+    after: { ...level.after, peak_in_flight: 3 },
+  };
+  actual.proof = { ...proof, service_level: parallel };
+  expect(
+    readiness(f, now).report?.areas[5].requirements[0].proof?.service_level
+      ?.after.peak_in_flight,
+  ).toBe(3);
+  const oversubscribed = { ...parallel, maximum_concurrency: 2 };
+  actual.proof = { ...proof, service_level: oversubscribed };
+  expect(() => readiness(f, now)).toThrow();
   actual.proof = {
     ...proof,
     service_level: { ...level, after: { ...level.after, errors: 6 } },

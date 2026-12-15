@@ -62,6 +62,8 @@ function ServiceLevelReadback({ value }: { value: ServiceLevelProof }) {
             {window.errors.toLocaleString("ko-KR")}건 ·{" "}
             {value.latency_ms.toLocaleString("ko-KR")}ms 이내 성공{" "}
             {window.within_latency.toLocaleString("ko-KR")}건
+            {window.peak_in_flight !== undefined &&
+              ` · 동시 요청 최대 ${window.peak_in_flight}/${value.maximum_concurrency}건`}
             <br />
           </span>
         );

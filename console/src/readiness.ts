@@ -8,12 +8,14 @@ interface SloWindow {
   errors: number;
   within_latency: number;
   report_sha256: string;
+  peak_in_flight?: number;
 }
 
 export interface ServiceLevelProof {
   method: "request_slo_windows_v2";
   probe_sha256: string;
   latency_ms: number;
+  maximum_concurrency?: number;
   before: SloWindow;
   after: SloWindow;
 }
@@ -263,10 +265,10 @@ function clientCompletion(proof: unknown) {
   );
 }
 
-function sloWindow(value: unknown): value is SloWindow {
+function sloWindow(value: unknown, concurrency?: number): value is SloWindow {
   return (
     object(value) &&
-    Object.keys(value).length === 7 &&
+    Object.keys(value).length === (concurrency === undefined ? 7 : 8) &&
     typeof value.environment_id === "string" &&
     !!value.environment_id &&
     typeof value.started_at === "string" &&
@@ -278,6 +280,13 @@ function sloWindow(value: unknown): value is SloWindow {
     ) &&
     Number(value.requests) > 0 &&
     Number(value.requests) <= 1_000_000_000 &&
+    (concurrency === undefined
+      ? value.peak_in_flight === undefined
+      : typeof value.peak_in_flight === "number" &&
+        Number.isSafeInteger(value.peak_in_flight) &&
+        value.peak_in_flight >= 1 &&
+        value.peak_in_flight <=
+          Math.min(concurrency, Number(value.requests))) &&
     Number(value.errors) + Number(value.within_latency) <=
       Number(value.requests) &&
     typeof value.report_sha256 === "string" &&
@@ -286,9 +295,18 @@ function sloWindow(value: unknown): value is SloWindow {
 }
 
 function serviceLevel(value: unknown, observedAt: number) {
+  if (!object(value)) return false;
+  const { maximum_concurrency: concurrency } = value;
+  if (
+    concurrency !== undefined &&
+    (typeof concurrency !== "number" ||
+      !Number.isSafeInteger(concurrency) ||
+      concurrency < 1 ||
+      concurrency > 16)
+  )
+    return false;
   return (
-    object(value) &&
-    Object.keys(value).length === 5 &&
+    Object.keys(value).length === (concurrency === undefined ? 5 : 6) &&
     value.method === "request_slo_windows_v2" &&
     typeof value.probe_sha256 === "string" &&
     /^[a-f0-9]{64}$/.test(value.probe_sha256) &&
@@ -296,8 +314,8 @@ function serviceLevel(value: unknown, observedAt: number) {
     Number.isSafeInteger(value.latency_ms) &&
     value.latency_ms >= 1 &&
     value.latency_ms <= 300_000 &&
-    sloWindow(value.before) &&
-    sloWindow(value.after) &&
+    sloWindow(value.before, concurrency) &&
+    sloWindow(value.after, concurrency) &&
     value.before.environment_id !== value.after.environment_id &&
     value.before.report_sha256 !== value.after.report_sha256 &&
     Date.parse(value.before.ended_at) <= Date.parse(value.after.started_at) &&
