@@ -41,6 +41,7 @@ from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
 from sova.interfaces.placement_evidence import sign_placement
 from sova.adapters.postgres_governance import PostgresSecurityHolds
+from sova.adapters.postgres_logical_replication import replication_name
 from sova.security.domain.governance import SecurityHold
 from sova.qualification.requests import OrderIntent, reconcile
 from sova.service.workspace import plan_detail
@@ -91,6 +92,42 @@ def confirm_managed_writer(business, active, fenced):
                         password=foreign_credential).close()
 
 
+def observe_online_catchup(business, worker, route, client):
+    original, destination = (business["names"][side] for side in ("src", "tgt"))
+    name = replication_name(original, destination)
+    worker.wait(worker.sync_ready.exists)
+    assert route.get() == original
+    assert not any(event.get("action") == "pause_admission" for event in worker.events())
+    with business["connect"](original) as conn:
+        assert conn.execute("""SELECT count(*) FROM pg_replication_slots s
+            JOIN pg_stat_replication a ON a.pid=s.active_pid JOIN pg_stat_ssl t ON t.pid=a.pid
+            WHERE s.slot_name=%s AND s.active AND a.usename=%s AND t.ssl""",
+                            (name, business["replication_role"])).fetchone() == (1,)
+    for index in range(1, 4):
+        assert client.submit(OrderIntent(f"live-{index}", "cdc-customer", f"live-{index}", str(index))) == 200
+
+    def current_orders():
+        with business["connect"](destination) as conn:
+            rows = conn.execute("SELECT idempotency_key, amount FROM orders WHERE customer=%s ORDER BY idempotency_key",
+                                ("cdc-customer",)).fetchall()
+        return rows == [(f"live-{index}", index) for index in range(1, 4)]
+
+    assert worker.wait(current_orders, timeout=15)
+    assert route.get() == original and not any(event.get("action") == "pause_admission" for event in worker.events())
+    worker.sync_release.touch(mode=0o600)
+    return {"writes_confirmed_while_syncing": 3, "read_back_before_fence": 3, "logical_stream_tls": True}
+
+
+def confirm_replication_removed(business):
+    source, target = (business["names"][side] for side in ("src", "tgt"))
+    name = replication_name(source, target)
+    with business["connect"](source) as conn:
+        assert conn.execute("""SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=%s),
+            EXISTS(SELECT 1 FROM pg_publication WHERE pubname=%s)""", (name, name)).fetchone() == (False, False)
+    with business["connect"](target) as conn:
+        assert conn.execute("SELECT EXISTS(SELECT 1 FROM pg_subscription WHERE subname=%s)", (name,)).fetchone() == (False,)
+
+
 def independent_fixture_publications(h, plan, revision, signer):
     at = observed_database_time(h.connect)
     detail = plan_detail(h.connect, PostgresLifecycleRepository(h.connect, tenant_id=h.tenant),
@@ -119,6 +156,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     cloud_target = read_workspace_cloud_peer(target_path, "target") if target_path else None
     linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
     placement = os.environ.get("SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT") == "1"
+    cdc = os.environ.get("SOVA_TEST_WORKSPACE_ONLINE_CDC") == "1"
+    if cdc:
+        assert separate_databases and outcome == "failback" and not any((cloud, cloud_target, managed_path, linux))
     if placement:
         assert outcome == "complete" and cloud is None and cloud_target is None
     if cloud:
@@ -134,7 +174,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     else:
         business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
                     else request.getfixturevalue("http_business"))
-    h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
+    h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None, forward_cdc=cdc)
     placement_signer = None
     if placement:
         placement_signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="workspace-placement",
@@ -236,8 +276,10 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 assert admitted["unit_digest"] == json.loads(revision.canonical)["unit"]["unit_digest"]
                 # The browser already enqueued the operation. This independent
                 # process consumes the existing ledger rather than a UI shortcut.
-                worker = WorkerProcess(h, label="workspace-worker", pause_after="copy_content",
+                worker = WorkerProcess(h, label="workspace-worker", pause_after="apply_final_changes" if cdc else "copy_content",
                     stop_before_stabilization=outcome == "failback")
+                if cdc:
+                    report["online_sync"] = observe_online_catchup(business, worker, h.route, client)
                 if placement:
                     worker.wait(lambda: any(e.get("event") == "drive_returned" and e.get("state") == "SOURCE_ACTIVE"
                                             for e in worker.events()))
@@ -290,6 +332,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     if managed_path:
                         confirm_managed_writer(business, "tgt", "src")
                         report["managed_target_verified_tls_and_rejected_source_credential"] = True
+                    if cdc:
+                        confirm_replication_removed(business)
+                        report["online_sync"]["replication_objects_removed"] = True
                     if linux:
                         began = time.time_ns()
                         probe = client.client.get(edge.origin + "/healthz")
@@ -330,7 +375,13 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert durable.rows("src") == durable.rows("tgt") == []
                     report["durable_order"].update(state="accepted", matching_rows=0)
                     expected_requests, expected_errors = 1, 2
-                applied_copy_once(worker.events())
+                if cdc:
+                    events = worker.events()
+                    applied_copy_once(events, "start_sync")
+                    applied_copy_once(events, "apply_final_changes")
+                    assert not any(event.get("action") == "copy_content" for event in events)
+                else:
+                    applied_copy_once(worker.events())
                 private_file(visible / "execution.ready", "{}")
                 if outcome == "failback":
                     returned = checkpoint(visible / "reverse-compiled.json", browser)
@@ -391,7 +442,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 assert measurement["data_integrity"] == "SATISFIED"
                 if outcome == "unknown":
                     assert measurement["counts"]["not_committed_requests"] == 1
-                assert measurement["counts"]["confirmed_requests"] == expected_requests
+                assert measurement["counts"]["confirmed_requests"] == expected_requests + (3 if cdc else 0)
                 assert measurement["counts"]["http_error_attempts"] == expected_errors
                 stdout, stderr = browser.communicate(timeout=170 if outcome == "failback" else 45)
                 browser_collected = True

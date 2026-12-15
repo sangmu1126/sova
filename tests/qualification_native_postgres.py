@@ -284,6 +284,8 @@ def main(argv=None):
     parser.add_argument("--journey-case", choices=("complete", "unknown", "failback"))
     parser.add_argument("--journey-independent-placement", action="store_true",
                         help="Read and publish independent placement observations in the owned browser journey")
+    parser.add_argument("--journey-online-cdc", action="store_true",
+                        help="Observe a TLS logical catch-up before fencing in the owned browser failback journey")
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
@@ -374,6 +376,9 @@ def main(argv=None):
             or not args.journey_private_managed_peers.is_absolute()
             or not args.journey_private_managed_peers.is_file()):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
+    if args.journey_online_cdc and ((args.suite, args.journey_case) != ("journey", "failback")
+            or not args.journey_haproxy or clouds or linux_db or args.journey_private_managed_peers):
+        parser.error("Online CDC requires the local three-database failback journey and its dedicated HAProxy")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -619,6 +624,8 @@ def main(argv=None):
             suite_env["SOVA_TEST_WORKSPACE_HAPROXY"] = str(args.journey_haproxy)
         if args.journey_independent_placement:
             suite_env["SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT"] = "1"
+        if args.journey_online_cdc:
+            suite_env["SOVA_TEST_WORKSPACE_ONLINE_CDC"] = "1"
     output = args.artifacts.resolve()
     output.mkdir(mode=0o700)
     os.umask(0o077)
@@ -1044,6 +1051,12 @@ def main(argv=None):
                         "managed_return_verified_tls_and_rejected_target_credential",
                     ))
                     browser_verified &= report["private_managed_browser_verified"]
+                if args.journey_online_cdc:
+                    report["browser_verified_online_cdc"] = journey.get("online_sync") == {
+                        "writes_confirmed_while_syncing": 3, "read_back_before_fence": 3,
+                        "logical_stream_tls": True, "replication_objects_removed": True,
+                    } and journey["measurement"]["counts"]["confirmed_requests"] == 7
+                    browser_verified &= report["browser_verified_online_cdc"]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}

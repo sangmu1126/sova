@@ -68,9 +68,9 @@ def orders(h, *, edge_binary=None):
         journal.close()
 
 
-def applied_copy_once(events):
-    started = [e for e in events if e["event"] == "apply_started" and e["action"] == "copy_content"]
-    committed = [e for e in events if e["event"] == "apply_committed" and e["action"] == "copy_content"]
+def applied_copy_once(events, action="copy_content"):
+    started = [e for e in events if e["event"] == "apply_started" and e["action"] == action]
+    committed = [e for e in events if e["event"] == "apply_committed" and e["action"] == action]
     assert len(started) == len(committed) == 1
     assert started[0]["command_digest"] == committed[0]["command_digest"]
 

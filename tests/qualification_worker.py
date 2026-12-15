@@ -86,6 +86,10 @@ class PauseAfterApply:
         self.inner.apply(command)
         trace(s["trace"], event="apply_committed", owner=s["owner"], action=command.action,
               command_digest=command.fingerprint)
+        if command.action == "start_sync" and s.get("sync_checkpoint"):
+            ready, release = s["sync_checkpoint"]
+            trace(ready, event="sync_before_fence", command_digest=command.fingerprint)
+            self._await_release(release)
         if command.action == s["pause_after"]:
             trace(s["ready"], event="after_apply_barrier", command_digest=command.fingerprint)
             if s.get('remote_after_apply'):
@@ -94,11 +98,15 @@ class PauseAfterApply:
                 with self.connect(s["names"]["tgt"], application_name=s["owner"], connect_timeout=10) as conn:
                     conn.execute('SELECT pg_sleep(30)')
                 return
-            deadline = time.monotonic() + 30
-            while not Path(s["release"]).exists():
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Owned after-apply barrier timed out")
-                time.sleep(0.01)
+            self._await_release(s["release"])
+
+    @staticmethod
+    def _await_release(release):
+        deadline = time.monotonic() + 30
+        while not Path(release).exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Owned after-apply barrier timed out")
+            time.sleep(0.01)
 
     def readback(self, command, now):
         return self.inner.readback(command, now)
@@ -111,6 +119,7 @@ def child(path):
     db_config = json.loads(Path(spec["business_dsns_file"]).read_text())
     connections, passwords = db_config["databases"], db_config["passwords"]
     per_database = db_config["database_passwords"]
+    source_conninfo = db_config.get("source_replication_conninfo")
     roles = {spec["app_role"], spec["batch_role"]}
     if passwords and set(passwords) != roles:
         raise ValueError("Exact run-owned business role credentials required")
@@ -141,9 +150,11 @@ def child(path):
                 "source_db": names["src"], "target_db": names["tgt"],
                 "scratch_db": names["scratch"], "other_db": names["other"],
                 "app_role": spec["app_role"], "writer_roles": (spec["app_role"], spec["batch_role"]),
-                "tables": TABLES, "schema_sql": SCHEMA, "probe_insert": PROBE_INSERT, "route": route, "placement": FixturePlacement(tenant, app, control_connect=_connect(config))}
+                "tables": TABLES, "schema_sql": SCHEMA, "probe_insert": PROBE_INSERT, "route": route,
+                "source_conninfo": source_conninfo, "verify_subscription_source": bool(source_conninfo),
+                "placement": FixturePlacement(tenant, app, control_connect=_connect(config))}
 
-    factory = postgres_factory(spec["adapter_id"], resolve)
+    factory = postgres_factory(spec["adapter_id"], resolve, cdc=bool(source_conninfo))
     def wrapped(tenant, app, revision):
         execution = factory(tenant, app, revision)
         def measure(obligation, times):
@@ -190,6 +201,9 @@ class WorkerProcess:
         self.path = h.directory / (label + ".json")
         self.ready = h.directory / (label + ".ready")
         self.release = h.directory / (label + ".release")
+        forward_cdc = h.forward_cdc and not reverse
+        self.sync_ready = h.directory / (label + ".sync.ready") if forward_cdc else None
+        self.sync_release = h.directory / (label + ".sync.release") if forward_cdc else None
         self.trace_file = h.directory / "worker-trace.jsonl"
         key = private_file(h.directory / (label + ".key"), h.signer._key.private_bytes_raw().hex())
         names = dict(h.business["names"])
@@ -200,6 +214,7 @@ class WorkerProcess:
         connections = private_file(h.directory / (label + ".dsns"), json.dumps({
             "databases": database_dsns, "passwords": h.business.get("role_passwords", {}),
             "database_passwords": h.business.get("database_role_passwords", {}),
+            "source_replication_conninfo": h.business["replication_conninfo"](names["src"]) if forward_cdc else None,
         }))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
@@ -214,6 +229,7 @@ class WorkerProcess:
             **route,
             "key_file": str(key), "key_id": h.signer.key_id,
             "pause_after": pause_after, "trace": str(self.trace_file),
+            "sync_checkpoint": [str(self.sync_ready), str(self.sync_release)] if forward_cdc else None,
             "tag_requests": business_dsn is not None, "remote_after_apply": remote_after_apply,
             "stop_before_stabilization": stop_before_stabilization,
             "ready": str(self.ready), "release": str(self.release)}))
@@ -265,6 +281,8 @@ class WorkerProcess:
             self.wait(lambda: any(e["event"] == "stop_requested" and e["owner"] == self.owner
                                   for e in self.events()), timeout=5)
             self.release.touch(mode=0o600)
+            if self.sync_release is not None:
+                self.sync_release.touch(mode=0o600)
         try:
             code = self.process.wait(timeout=15)
         except subprocess.TimeoutExpired:
