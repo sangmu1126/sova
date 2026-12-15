@@ -1051,6 +1051,7 @@ def main(argv=None):
                 browser_verified = (journey["browser"].get("plan_workload_map_visible") is True
                                     and journey["browser"].get("polling_after_update_failure") is True
                                     and journey["browser"].get("live_plan_updates_reconnected") is True
+                                    and journey["browser"].get("plan_worker_measurements_visible") is True
                                     and journey["independent_database_servers"] is True and durable == expected)
                 if args.journey_independent_placement:
                     report["browser_verified_independent_placement"] = (

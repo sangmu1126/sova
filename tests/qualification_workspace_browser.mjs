@@ -176,6 +176,11 @@ try {
   await a.getByLabel("계획", { exact: true }).selectOption(compiled.plan_id);
   await unavailableStream;
   await a.getByTestId("plan-update-connection").filter({ hasText: /^계획 상태 정기 조회$/ }).waitFor();
+  await a.getByRole("button", { name: "검증 기록", exact: true }).click();
+  const initialMeasurements = a.getByRole("region", { name: "계획별 실행 측정", exact: true });
+  await initialMeasurements.getByText("이 계획에서 받은 측정이 없습니다.", { exact: true }).first().waitFor();
+  if (await initialMeasurements.getByText("통과", { exact: true }).count() !== 0)
+    throw new Error("An unrun plan must not show successful worker measurements");
   await a.getByRole("button", { name: "승인·실행", exact: true }).click();
   await a.getByText("계획 작성자는 이 계획을 승인할 수 없습니다.", { exact: false }).waitFor();
   if (!await a.getByRole("button", { name: "계획 승인", exact: true }).isDisabled()) throw new Error("Self approval enabled");
@@ -360,6 +365,14 @@ try {
   await independence.screenshot({ path: join(c.directory, "independence.png") });
 
   await a.screenshot({ path: join(c.directory, "execution-status.png"), fullPage: true });
+  await a.getByRole("button", { name: "검증 기록", exact: true }).click();
+  const finalMeasurements = a.getByRole("region", { name: "계획별 실행 측정", exact: true });
+  const provenMeasurement = finalMeasurements.getByText("서명 증거", { exact: true }).first();
+  await provenMeasurement.waitFor({ timeout: 15000 });
+  await provenMeasurement.click();
+  await finalMeasurements.locator("details[open] code").filter({ hasText: /^[a-f0-9]{64}$/ }).waitFor();
+  await finalMeasurements.screenshot({ path: join(c.directory, "worker-evidence.png") });
+  await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
   await a.setViewportSize({ width: 390, height: 844 });
   const overflow = await a.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   await a.screenshot({ path: join(c.directory, "mobile.png"), fullPage: true });
@@ -377,6 +390,7 @@ try {
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
     polling_after_update_failure: true, live_plan_updates_reconnected: true,
+    plan_worker_measurements_visible: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,
     unregistered_program_denied: c.outcome === "complete",
     forward_plan_id: compiled.plan_id,

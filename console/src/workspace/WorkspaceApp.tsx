@@ -27,6 +27,7 @@ import { TrustPanel } from "./TrustPanel";
 import { HarborEvidence } from "./HarborEvidence";
 import { PlanProtection } from "./PlanProtection";
 import { PlanPlacement } from "./PlanPlacement";
+import { PlanWorkerEvidence } from "./PlanWorkerEvidence";
 import { PlanIndependence } from "./PlanIndependence";
 import { PlanTopology } from "./PlanTopology";
 import { NativePlanView } from "../features/native/NativePlanPanel";
@@ -1262,22 +1263,28 @@ export function WorkspaceApp() {
               {tab === "evidence" && detail && (
                 <section className="native-card">
                   <h2>검증·복구 경계</h2>
-                  <p>
-                    현재 계획의 서버 기록입니다. 서명 증거는 기존 API에서 원문
-                    관측과 연결해 확인합니다.
-                  </p>
-                  <pre>
-                    {JSON.stringify(
-                      {
-                        plan_digest: detail.plan_digest,
-                        compiled_digest: detail.compiled_digest,
-                        obligations: detail.plan.obligations,
-                        current: fresh ? observation : "unavailable",
-                      },
-                      null,
-                      2,
-                    )}
-                  </pre>
+                  <PlanWorkerEvidence
+                    key={detail.plan_digest}
+                    path={`${base}/plans/${segment(detail.plan_id)}`}
+                    plan={detail.plan_id}
+                    digest={detail.plan_digest}
+                    obligations={detail.plan.obligations}
+                  />
+                  <details>
+                    <summary>계획과 실행 원장 상세</summary>
+                    <pre>
+                      {JSON.stringify(
+                        {
+                          plan_digest: detail.plan_digest,
+                          compiled_digest: detail.compiled_digest,
+                          obligations: detail.plan.obligations,
+                          current: fresh ? observation : "unavailable",
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
+                  </details>
                 </section>
               )}
             </>
