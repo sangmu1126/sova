@@ -298,3 +298,13 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 원문은 `local-dev-records/sova-witness-atomic-dec14-RTTPLT/{baseline,verified,legacy}/authority`에 있다. 실패 기준, 수정 후 HTTPS, 수정 후 HTTP 실행 보고서의 SHA-256은 각각 `046badb654432fa6741c264e19e1f65ce0b06abb549ff5501c68350d9ab87668`, `d970a521d892c71123ad7b1339426bddda0aa6d05b510bcc54e194d0e1a696cd`, `09756b55d69e09beacc7ee412803943e38b01d0168da3b5ebafe7dac6870147f`다. 수정 후 두 경로의 복구 증거 SHA-256은 `d0fca7d1201cbe994d59fbc7c417e9ceefef48171c0310b2618d4c6c512efa9f`다.
 
 같은 커밋에서 실제 PostgreSQL 이전·복귀·논리 복제 시험 34개도 통과했다. 실행 원문은 위 경로의 `handoff` 디렉토리에 있다. 실행 보고서 SHA-256은 `c5f3a9051109c17d151449a9a2576a6a5160cafce8e5513dc2e663a5cf5c5e29`다. 전용 PostgreSQL 프로세스 종료와 시험 데이터 디렉토리 제거를 확인했다.
+
+### 12월 15일 잠긴 권한 기록의 전체 버전 확인
+
+기준 `90061e3`에서 실제 Versity 저장소가 `IsTruncated=true`로 돌려준 첫 페이지만 전달했을 때, 수집기가 예전 권한 기록을 최신으로 반환하는 회귀를 재현했다. `da30818`은 조회 대상 버킷과 접두어, 마지막 페이지 수신 여부를 확인한다. 조회가 중단되면 권한 조회와 후속 기록 쓰기를 모두 거부한다. 잠금과 버전 상태가 어긋난 경우도 현재 권한 상태로 인정하지 않는다.
+
+고정된 수정본에서 실제 HTTPS Versity와 별도 TLS PostgreSQL 세 대로 원장 시험 26개를 모두 통과했다. 같은 소스의 객체 이전 회귀 37개를 별도로 통과했다. 전용 컨테이너·볼륨과 임시 DB를 정리했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/witness-actual-direct.BMQTDR`에 있다. 원장 실행 보고서 SHA-256은 `fed5c0a9181cc6fec57be4221a96b0774e1d4074f9747b7df89dd08d172834d8`, 객체 회귀 XML은 `9cc5c24781c6aa76cabe629b11f4e12e3700b11a9fad184ad3da0b378e740aac`다.
+
+### 12월 15일 실제 브라우저 첨부 재전송
+
+`f8ce803`의 실제 Chromium에서 직접 HTTPS Versity, mTLS OpenBao, TLS PostgreSQL을 사용해 업로드를 검증했다. 저장 직후 회신을 잃게 만든 시험에서 브라우저가 같은 첨부 ID로 재시도했고 예상한 파일을 다시 읽었다. 다른 상담방의 요청은 거부됐다. 브라우저 시험 한 건을 통과했고 이 시행이 만든 객체 저장소와 DB 파일을 제거했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/encrypted-browser-latest.C2atlc`에 있으며 실행 보고서 SHA-256은 `29f238e137d5d0f06cbec19d9585c38ae9039443d602a4e7ac46b93f9ede97a5`다.

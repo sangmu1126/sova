@@ -1105,7 +1105,7 @@ Identity Pool·IAM role 연계, 앱 클라이언트·redirect URI·Lambda trigge
 | AWS RDS PostgreSQL 17.11 → 로컬 PostgreSQL | 공통 적합성 시험 8개 통과, 1개 건너뜀 | superuser 없이도 기존 앱 세션 종료, 내용·sequence·ORDER-01 동일, 목적지에서 업무 지속. RDS는 prepared transaction이 기본으로 꺼져 있어 그 시험은 해당 없음 |
 | 전송 암호화 probe | RDS에서 통과 | TLS는 RDS CA로 `verify-full` 검증. 로컬 참조 서버는 계속 FAIL |
 | 권한 witness, S3 Object Lock | 2개 통과 | governance 모드 1시간 보존. 버전 삭제·보존 단축이 거부되고, 삭제 표식은 감지 |
-| CloudTrail 변경 수집기 | 1개 통과 | 실제 버킷 정책 변경이 91초 뒤 이벤트 이력에 보여 `policy` 사건으로 한 번 기록. watermark는 15분 지연 원칙 유지 |
+| CloudTrail 변경 수집기 | 1개 통과 | 실제 버킷 정책 변경이 91초 뒤 이벤트 이력에 보여 `policy` 사건으로 한 번 기록. 수집기는 환경의 완전성 기준을 갱신하지 않는다. |
 | control plane 전체 흐름, RDS → 온프레미스 | 통과 | 승인·수용·권한 기록·효과 원장 명령·서명 측정 증거로 인계 완료. 실측 쓰기 정지 시간 **4501ms**(접수 정지 관측 → 활성화 관측) |
 | 권한 witness, compliance 모드 | 통과 | 버킷 소유자도 보존 우회 삭제·기간 단축·governance로 강등 모두 거부. 버킷은 1시간 보존이 끝난 뒤 지움 |
 | 기존 RDS 보안 설정 수집기(읽기 전용) | 통과 | 그동안 가짜 응답으로만 시험한 수집기를 실제 인스턴스에 실행. 공개 접근·삭제 보호·Multi-AZ·암호화 없음은 FAIL, 백업 보존은 PASS로 실제와 일치 |
@@ -1123,7 +1123,7 @@ Identity Pool·IAM role 연계, 앱 클라이언트·redirect URI·Lambda trigge
 - 자원 자체를 바꾸는 호출(생성·삭제·버전 관리·암호화·복원·재시작 등)은 `resource`다.
 - 그 밖의 쓰기는 버리지 않고 `unclassified`다. 예를 들어 `ModifyDBInstance`는 크기 변경·네트워크 변경·역할 변경이 섞여 있다.
 - 읽기 호출과 AWS가 거부한 호출은 변경이 아니다.
-- CloudTrail은 호출 몇 분 뒤에 이력에 넣는다(최대 15분). 그래서 watermark는 `지금 - 15분`을 넘지 않는다. 매번 watermark부터 다시 찾으므로 늦게 들어온 사건도 한 번 기록된다. 재시작하면 피드의 watermark에서 이어 간다.
+- 수집기는 정해진 기간의 이력을 매번 다시 조회하고 저장된 사건과 같은 항목은 한 번만 기록한다. 독립 검증기가 남긴 완전성 기준 시각보다 앞선 사건도 조회 기간에 속하면 확인한다. 이벤트 도착 지연과 누락이 있을 수 있어 이 수집기는 완전성 기준을 갱신하지 않는다.
 - 이벤트 이력은 한 리전의 90일 관리 이벤트이며, 객체 쓰기 같은 데이터 이벤트는 없다. 운영에서는 조직 단위 trail이 원천이어야 한다.
 
 하지 않은 것은 다음과 같다.

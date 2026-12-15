@@ -74,3 +74,12 @@ TLS PostgreSQL에서 같은 목적지의 다른 출발지 관측, 계약·의무
 운영 콘솔에서 현재 확인된 검증 근거의 SHA-256, 검증기 버전, 관측 시각을 직접 확인할 수 있다. 등록 목록의 검증기와 다르거나 근거가 보고서보다 먼저 만료되면 해당 응답을 통과로 표시하지 않는다. TLS PostgreSQL과 Chromium·Keycloak을 사용한 시험 11개에서 원문 해시 표시, 다른 앱의 기록 비표시, 로그아웃 뒤 화면 정리를 확인했다. 기록과 화면은 `local-dev-records/sova-program-visible-proof-20261207-b`에 있다.
 
 12월 15일 `d547c0c`에서 최신 서명 근거·신뢰 상태·서비스 계약을 응답 직전에 다시 확인한다. 처음 읽은 뒤 근거가 바뀌면 해당 요청은 미확인으로 끝내고 다음 조회에서 새 근거를 평가한다. 실제 TLS PostgreSQL에 이전 근거를 읽은 직후 다른 구성 리비전의 새 서명을 저장한 시험에서, 기존 응답은 먼저 읽은 통과를 반환했다. 수정 후 해당 요청의 보고서를 비우고 다음 요청은 해당 의무를 미확인으로 표시했다. 별도 의무의 유효한 판정은 유지했다. 프로그램 시험 4개가 통과했고 실행 보고서 SHA-256은 `a56960f6b02449dede93a355829f68e7e8c4707e7a6ce8c1a91ff8a98fa49284`다.
+## 클라우드 관리 활동 수집
+
+AWS CloudTrail과 Google Cloud Admin Activity에서 등록한 자원의 관리 이벤트를 읽는다. 변경이 발생한 환경과 자원 식별자를 원장에 기록한다. `policy`, `resource`, `unclassified`를 구분한다. AWS는 이벤트 안의 자원 이름이 등록한 이름과 정확히 일치해야 한다. Google Cloud는 등록 프로젝트의 로그에서 정확한 자원 경로 또는 그 하위 경로만 받는다. 서로 다른 타임스탬프에 같은 Google `insertId`가 있는 경우 둘 다 남긴다.
+
+수집기는 조회 페이지가 마지막까지 도착했는지 검사한다. 조회 기간은 최대 24시간이다. 환경의 독립 완전성 기준 시각보다 이전에 발생한 이벤트도 기간 내에서 재조회한다. 로그가 없거나 덜 도착했다고 해서 환경이 변경되지 않았다는 결론을 내리지 않는다. 콘솔은 기록을 보여 주며, 전환 허용에 필요한 완전성 기준은 별도 검증 경로를 사용한다. [AWS LookupEvents](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_LookupEvents.html) · [Google Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list)
+
+12월 15일 `f8a6ae6`의 AWS 실제 조회에서는 이미 회수한 전용 버킷의 관리 이벤트 4건을 읽었다. 자원 변경 2건과 미분류 2건이었고 조회용 클라우드 자원을 생성하지 않았다. `f8ce803`의 GCP 실제 조회에서는 IAM 정책 변경 1건과 자원 변경 3건을 확인했다. TLS PostgreSQL 재조회, 다른 테넌트에서의 조회 결과 0건, 새 수집기로 다시 조회했을 때 추가 기록 0건, 완전성 기준을 쓰지 않은 것을 확인했다. GCP 조회 원장의 임시 DB도 제거했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff` 아래 `aws-cloudtrail-bounded.kKKIWh/report.json`과 `gcp-admin-audit-store.1vZfXw/report.json`에 있다. SHA-256은 각각 `a09ecaf66f6bd32d50e8fc37d620bc9568943a6308bebb35bbb84527ec496ece`, `505676eb3910ec230cf444d515d3026bc9d2e959dc9bbc0a1a09fb02e02e3f08`이다.
