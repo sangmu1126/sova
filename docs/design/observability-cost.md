@@ -356,3 +356,11 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 서비스 계약의 `availability.telemetry_window`를 사용하면 같은 이전 실행에 결속된 출발지와 목적지의 지표가 필요하다. 환경별 배포 digest와 상태 확인 경로, 수집기 설정 SHA-256, 최소 성공 표본 수를 등록한다. 두 시점에 같은 등록 수집기에서 가져온 표본만 사용하며 최근 성공 표본 수, 서버 오류, 활성 경보를 확인한다. 증거 만료나 보안 보류 해제 뒤에는 다시 측정한다. 증거 발행은 실행 승인과 별개다. [Prometheus 즉시 조회 API](https://prometheus.io/docs/prometheus/latest/querying/api/) · [Prometheus TLS 설정](https://prometheus.io/docs/prometheus/latest/configuration/https/)
 
 `1741dd3`과 `04c87da`에서 전용 TLS PostgreSQL, 실제 Prometheus와 mTLS로 두 앱 환경의 HTTP 요청을 수집했다. 같은 실행에 묶인 증거를 등록된 독립 키로 서명하고 감사 역할의 API로 환경별 성공 수를 확인했다. 변경된 보고서 해시는 서명 전에 거부됐고, 목적지 요청을 멈춘 뒤에는 최신 판정이 `UNKNOWN`으로 바뀌고 이전 성공 요약이 사라졌다. 콘솔 시험 171개와 타입 검사·빌드가 통과했다. 전용 DB와 수집기를 정리했다. 두 실행 보고서 SHA-256은 `d16856a66d99c186ef01a0912332f8326e88cba1ce25b07e64ec22f3472e5302`, `602400870f445ae8174e4c91e07e3cc090cee5d59e22af32c8364d053cd21cb0`이다. 고객의 실제 요청 비율과 SLO는 해당 고객 환경에서 별도로 측정한다.
+
+`945448c`에서는 같은 수집기의 원시 표본을 두 시점 사이에서 대조한다. 실제 Prometheus에 목적지 카운터의 감소와 회복을 기록했다. 끝 시점 값이 시작보다 컸지만 중간 초기화 때문에 판정은 `UNKNOWN`이었다. 본 시험은 수집기에 도달한 표본을 다룬다. 수집되지 않은 개별 요청은 별도 업무 시험으로 확인한다. 보고서 SHA-256은 `aa2a620c47127537072e437974091a55329a22d7d8bd0d733f9a09822e0e62a3`이다. [Prometheus 카운터](https://prometheus.io/docs/concepts/metric_types/)
+
+독립 검증자는 `python -m sova.qualification measure-publish-telemetry-window`로 측정, 서명, 등록 API 제출을 한 번에 실행할 수 있다. `--program`, `--contract`, `--run-binding`으로 같은 실행을 지정하고 `--metrics-backend`, `--issuer`, `--key-id`, `--key-file`을 등록 값으로 둔다. `--report-output`과 `--output`은 서로 다른 비공개 원문·서명 보존 경로다.
+
+`--publication-profile`에는 `origin`, `network_address`, `ca_file`, `ca_sha256`, `bearer_token_file`, `program_sha256`을 넣고 파일을 `--publication-profile-sha256`으로 고정한다. 등록한 사설 주소에 연결하고 TLS 이름과 CA를 확인한다. 토큰에는 증거 제출 권한이 있어야 한다. 응답이 유실되면 유효 시간 안에 `publish-telemetry-window --signed-file`로 같은 서명 파일을 제출할 수 있다. 영수증은 증거 ID·자료 해시·프로그램 해시·실행 미승인 상태를 대조한다. `0`은 `PASS` 제출 확인, `3`은 `UNKNOWN` 제출 확인, `2`는 제출 확인 실패 또는 입력 오류다.
+
+`ba924da`의 실제 TLS API·Prometheus·PostgreSQL에서 측정부터 제출까지 확인했다. 같은 서명 파일을 다시 제출했을 때 동일한 영수증이 돌아왔다. 다른 등록 해시와 감사 전용 토큰은 거부했다. 실제 시험의 SHA-256은 `7eea9d07d413d884db7e9a705f68c2fc43d583745dcd4f99164d57cc08551c7e`이다.
