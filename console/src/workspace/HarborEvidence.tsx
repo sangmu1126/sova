@@ -29,6 +29,8 @@ type Evidence = {
   environment_id: string;
   resource_id: string;
   image_digest: string;
+  image_architecture?: "arm64" | "amd64";
+  image_index_digest?: string;
   execution_authorized: false;
   state: keyof typeof states;
   valid_until?: string;
@@ -55,6 +57,17 @@ export function checkHarborEvidence(
     !Object.hasOwn(states, evidence.state)
   ) {
     throw new Error("등록한 Harbor 검증 범위를 확인할 수 없습니다.");
+  }
+  if (
+    evidence.image_architecture !== undefined ||
+    evidence.image_index_digest !== undefined
+  ) {
+    if (
+      !["arm64", "amd64"].includes(evidence.image_architecture || "") ||
+      !sha256.test(evidence.image_index_digest || "") ||
+      evidence.image_index_digest === evidence.image_digest
+    )
+      throw new Error("등록한 Harbor 이미지 아키텍처를 확인할 수 없습니다.");
   }
   if (evidence.state === "evidence_satisfied" || evidence.state === "blocked") {
     const rows = evidence.results;
@@ -170,6 +183,12 @@ export function HarborEvidence({
           <p>
             이미지 <code>sha256:{data.image_digest}</code>
           </p>
+          {data.image_index_digest && (
+            <p>
+              Linux {data.image_architecture} · OCI 인덱스{" "}
+              <code>sha256:{data.image_index_digest}</code>
+            </p>
+          )}
           {data.results && (
             <ul>
               {data.results.map((row) => (

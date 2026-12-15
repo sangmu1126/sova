@@ -34,6 +34,26 @@ describe("current Harbor evidence", () => {
         .state,
     ).toBe("held");
   });
+  it("keeps the selected platform manifest distinct from the OCI index", () => {
+    const indexed = {
+      ...passing,
+      image_architecture: "arm64",
+      image_index_digest: "d".repeat(64),
+    };
+    expect(
+      checkHarborEvidence(indexed, "orders", candidate).image_architecture,
+    ).toBe("arm64");
+    expect(() =>
+      checkHarborEvidence(
+        {
+          ...indexed,
+          image_index_digest: indexed.image_digest,
+        },
+        "orders",
+        candidate,
+      ),
+    ).toThrow();
+  });
 
   it.each([
     { application_id: "another-app" },
@@ -42,6 +62,8 @@ describe("current Harbor evidence", () => {
     { results: [results[0], results[0], results[2]] },
     { results: [results[0], results[1], { ...results[2], result: "unknown" }] },
     { state: "withdrawn" },
+    { image_architecture: "arm64" },
+    { image_architecture: "386", image_index_digest: "d".repeat(64) },
   ])("refuses contradictory evidence %j", (change) => {
     expect(() =>
       checkHarborEvidence({ ...passing, ...change }, "orders", candidate),
