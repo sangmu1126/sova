@@ -111,3 +111,15 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 `c95cb92`의 GCP Cloud SQL→AWS RDS→Cloud SQL 시작 방향도 같은 브라우저와 다른 계획으로 검증했다. 두 방향 모두 독립 승인을 거쳤으며 업무 주문 4건을 확정했다. 보호된 구간에 접수한 주문은 한 건씩 확정됐고 양쪽 DB에서 서로 다른 업무 자격을 사용했다. 이전과 복귀의 경로 확인까지 각각 32.408초와 24.530초가 걸렸다. 쓰기 정지 관측에는 하네스의 상태 확인 대기가 포함됐다.
 
 최초 정리 보고서는 AWS 중계용 자원의 부재를 확인하지 못해 실패로 남겨 두었다. GCP 정리는 그 실행에서 완료됐다. 동일 시험 태그와 영수증으로 AWS 정리를 재실행한 별도 기록에서는 RDS, 보존 백업, 중계 자원, 네트워크, 임시 역할 및 접근 키가 모두 부재였다. 첫 정리 실패의 내부 원인은 확정하지 못했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace-gcp-first.E2s611/trial`에 있다. 최초 실행 보고서, 브라우저 업무 보고서, 최종 AWS 회수 및 GCP 회수의 SHA-256은 각각 `28e559a90872c7db1a2fbd75cc8cc883bf59f2677aeadefe0a28db4cbcb93add`, `9b80e7a4cd1cb878ad9838cbb6260065380939e1338ea4fecc8cef110ab8811d`, `8e73c834e786ebb6035d5318567648d081fd152e064aa050ff22a44d70221487`, `407e62fc4e1adfe4c45f93d83f5f417602fd9158ffb0cb4c641b2fa8ae84b6f8`이다.
+
+### 이전을 다시 실행하지 않는 사설 자원 회수
+
+통합 시험은 공급자별 완료 상태와 각 정리 시도를 저장한다. 부재를 확인하지 못한 경우 같은 소유 범위를 한 차례 더 확인한다. 완료된 실행은 승인된 개인 GCP 프로젝트와 양쪽 원래 영수증을 사용해 정리를 다시 실행할 수 있다.
+
+```bash
+export SOVA_GCP_TRIAL_PROJECT="<시험에 등록한 개인 프로젝트>"
+python infra/personal-journey/qualify_private_managed_workspace.py \
+  --cleanup-only --artifacts /private/completed-managed-trial
+```
+
+정리 중에는 같은 경로에 둘 이상의 정리 실행이 들어갈 수 없다. 명령은 완료된 시험의 범위, 실행 표식, 계정과 프로젝트만 사용한다. 기존 종합 실행 기록은 보존하며 재확인은 `cleanup-reconciliation.json`에 따로 기록된다. `4b4a319`의 실제 재확인에서 양쪽 전용 자원 부재가 모두 확인됐다. 생성한 자원은 0개다. 재확인 SHA-256은 `43aa7a495cc6536722e93e1be3aa9fa1c13d84183ccbe2363babdb195887fad1`이다.
