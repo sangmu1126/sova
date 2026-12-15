@@ -264,7 +264,8 @@ def main(argv=None):
                                  "core", "scanned-runtime", "harbor-evidence", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
-                                 "program", "protection", "collector", "subscription", "cutover-budget", "lifecycle-audit-export"),
+                                 "program", "protection", "collector", "subscription", "cutover-budget",
+                                 "lifecycle-audit-export", "plan-evidence"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -578,6 +579,9 @@ def main(argv=None):
                 suite_env["SOVA_TEST_LOCAL_MODEL_MULTILINGUAL"] = "1"
     elif args.suite == "core":
         tests, selector, suite_timeout = CORE_TESTS, None, 480
+    elif args.suite == "plan-evidence":
+        tests = ("tests/integration/test_service_worker.py",)
+        selector = "workspace_worker_evidence or indexed_runtime_gate or what_each_probe_observed"
     elif args.suite == "service-runtime":
         tests, selector, suite_timeout = ("tests/integration/test_service_runtime_journey.py",), None, 420
     elif args.suite == "protection":
