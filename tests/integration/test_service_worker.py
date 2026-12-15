@@ -7,6 +7,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 import os
+import asyncio
 import ssl
 import subprocess
 import sys
@@ -28,6 +29,7 @@ import pytest
 from sova_security.domain.protection_parity import Availability, ProtectionEndpoint, ProtectionPolicy, ProtectionRequirement
 from sova_security.domain.protection_profiles import production_protection_profile
 from test_order_http_handoff import http_business as http_business
+from test_order_intake import intake_roles as intake_roles
 from test_service_control_plane import feeds_complete, register_everything, request_of
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
@@ -247,7 +249,7 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])  # done: nothing to take
 
 
-def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request):
+def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles):
     from contextlib import ExitStack
     from qualification_orders import application as order_app, observe as read_orders, serve
     from qualification_postgres import certificates
@@ -256,6 +258,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from sova.domain.migration_program import write_admission_pause_bound_ms
     from sova.qualification.client_completion import build_completion_report
     from sova.qualification.http_orders import OrderHttpClient
+    from sova.qualification.order_gateway import order_gateway
+    from sova.qualification.order_intake_worker import OrderIntakeDispatcher
     from sova.qualification.requests import OrderIntent, RequestJournal
 
     if os.environ.get("SOVA_TEST_PROGRAM_INDEPENDENT") == "1":
@@ -266,7 +270,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
         business = request.getfixturevalue("http_business")
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
-    workload = sha256(b"one order before cutover and one after").hexdigest()
+    workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
     reference = h["program_gate"][2]
     stack = ExitStack()
     request.addfinalizer(stack.close)
@@ -277,7 +281,9 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     tls = tmp_path / "program-https"
     tls.mkdir(mode=0o700)
     certificates(tls)
-    origin = stack.enter_context(serve(order_app(business, h["route"], client_journal.scope, client_token),
+    sides = {business["names"][side]: label for side, label in (("src", "source"), ("tgt", "target"))}
+    origin = stack.enter_context(serve(order_app(business, h["route"], client_journal.scope, client_token,
+                                               database_sides=sides),
         certificate=tls / "server/server.pem", key=tls / "server/server-key.pem"))
     with httpx.Client(timeout=5, trust_env=False) as untrusted:
         with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
@@ -285,6 +291,15 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     secure = stack.enter_context(httpx.Client(timeout=5, follow_redirects=False, trust_env=False,
         verify=ssl.create_default_context(cafile=str(tls / "ca.pem"))))
     client = OrderHttpClient(origin, bearer_token=client_token, journal=client_journal, client=secure)
+    intake, _ = intake_roles(h["tenant"], reference.run_id)
+    dispatch, _ = intake_roles(h["tenant"], reference.run_id, dispatch=True)
+    edge_token = uuid4().hex
+    gateway = order_gateway(origin, ca_file=str(tls / "ca.pem"), bearer_token=client_token,
+                            tenant=h["tenant"], run=reference.run_id, client_token=edge_token, intake=intake)
+    admission_origin = stack.enter_context(serve(gateway, certificate=tls / "server/server.pem",
+                                              key=tls / "server/server-key.pem", lifespan=True))
+    durable = OrderHttpClient(admission_origin, bearer_token=edge_token, journal=client_journal,
+                              client=secure, durable_intake=True)
     first = OrderIntent("before", "verification-client", "before", "31.01")
     assert client.submit(first) == 200
     programs = PostgresMigrationProgramRepository(lifecycle)
@@ -304,15 +319,32 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     assert h["route"].get() == business["names"]["src"]
-    with lifecycle.transaction() as conn, pytest.raises(ContractError, match="timestamps are incomplete"):
-        read_handoff_admission_window(conn, h["plan"])
+    with lifecycle.transaction() as conn:
+        with pytest.raises(ContractError, match="timestamps are incomplete"):
+            read_handoff_admission_window(conn, h["plan"])
+        fenced = conn.execute("""SELECT status FROM sova_control.effects
+            WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
+              AND command_document->>'action'='fence_source_writes'""",
+            (h["tenant"], h["app"], h["plan"].plan_id)).fetchall()
+    assert fenced == [("confirmed_applied",)]
+    during = OrderIntent("during", "verification-client", "during", "29.03")
+    assert durable.submit(during) == 202
+    assert durable.lookup(during) == 200
+    assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "accepted"
     publish_program_proofs(h, include=lambda ob: ob.obligation_id in {
         "migration:single-writer", "migration:final-data", "migration:sequence-safety",
     })
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
     assert h["route"].get() == business["names"]["tgt"]
-    assert client.submit(OrderIntent("after", "verification-client", "after", "29.03")) == 200
+
+    async def dispatch_order():
+        async with httpx.AsyncClient(verify=ssl.create_default_context(cafile=str(tls / "ca.pem")), trust_env=False) as transport:
+            return await OrderIntakeDispatcher(dispatch, origin, bearer_token=client_token, client=transport).tick()
+
+    assert asyncio.run(dispatch_order()) == "confirmed"
+    assert durable.lookup(during) == 200
+    assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "confirmed"
     assert client.lookup(first) == 200
     final_readback = read_orders(business, business["names"]["tgt"], client_journal)
     plan = h["plan"]

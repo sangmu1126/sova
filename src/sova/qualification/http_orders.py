@@ -2,13 +2,12 @@
 
 import asyncio
 import ipaddress
-import json
 from urllib.parse import urlsplit
 
 import httpx
 
 from sova.domain.json_documents import json_document
-from sova.qualification.requests import OrderIntent, receipt_matches
+from sova.qualification.requests import OrderIntent, measured_receipt, receipt_matches
 
 
 def fixed_origin(origin):
@@ -60,16 +59,44 @@ async def order_response(client, origin, *, bearer_token, tenant, run, intent, m
 
 
 
+def _intake_receipt(body, intent, status, kind, headers, requested_acceptance):
+    if type(body) is not dict:
+        return None
+    identity = {"acceptance_id", "customer", "idempotency_key", "state"}
+    expected = identity | {"expires_at"}
+    if body.get("state") == "confirmed":
+        expected |= {"receipt", "served_by"}
+        identity.add("receipt")
+        if body.get("served_by") not in ("source", "target"):
+            return None
+    if set(body) != expected or type(body["expires_at"]) is not str:
+        return None
+    receipt = {key: body[key] for key in identity}
+    expected_order = {"customer": intent.customer, "idempotency_key": intent.idempotency_key, "amount": intent.amount}
+    bound = measured_receipt(receipt, expected_order, kind=kind, status=status)
+    if bound is None:
+        return None
+    acceptance, _ = bound
+    if kind == "submit" and headers.get_list("location") != ["/order-intake/" + acceptance]:
+        return None
+    if kind == "lookup" and acceptance != requested_acceptance:
+        return None
+    return receipt
+
+
 class OrderHttpClient:
-    def __init__(self, origin, *, bearer_token, journal, timeout=5, client=None):
+    def __init__(self, origin, *, bearer_token, journal, timeout=5, client=None, durable_intake=False):
         self.origin = fixed_origin(origin)
         if not isinstance(bearer_token, str) or not bearer_token or any(
                 c.isspace() for c in bearer_token):
             raise ValueError("A bearer token is required")
         if type(timeout) not in (int, float) or not 0 < timeout <= 60:
             raise ValueError("A bounded request timeout is required")
+        if type(durable_intake) is not bool:
+            raise ValueError("An explicit intake mode is required")
         self.journal = journal
         self.token = bearer_token
+        self.durable_intake = durable_intake
         self._owned = client is None
         self.client = client or httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
 
@@ -87,15 +114,22 @@ class OrderHttpClient:
         if not isinstance(intent, OrderIntent):
             raise ValueError("A typed order intent is required")
         self.journal.request(intent)
+        acceptance = self.journal.intake_acceptance(intent.request_id) if self.durable_intake and kind == "lookup" else None
         attempt = self.journal.begin(intent.request_id, kind=kind)
         headers = {"authorization": "Bearer " + self.token,
                    "x-qualification-tenant": self.journal.scope["tenant_id"],
                    "x-qualification-run": self.journal.scope["run_id"],
-                   "idempotency-key": intent.idempotency_key}
+                   "idempotency-key": intent.idempotency_key, "accept-encoding": "identity"}
         try:
             kwargs = {"json": {"customer": intent.customer, "amount": intent.amount}} if kind == "submit" else {
                 "params": {"customer": intent.customer, "idempotency_key": intent.idempotency_key}}
-            with self.client.stream("POST" if kind == "submit" else "GET", self.origin + "/orders",
+            path = "/orders"
+            if self.durable_intake:
+                headers["x-order-customer"] = intent.customer
+                path = "/order-intake" if acceptance is None else "/order-intake/" + acceptance
+                if kind == "lookup":
+                    kwargs = {}
+            with self.client.stream("POST" if kind == "submit" else "GET", self.origin + path,
                                     headers=headers, follow_redirects=False, **kwargs) as response:
                 data = bytearray()
                 for chunk in response.iter_bytes(chunk_size=4096):
@@ -106,14 +140,17 @@ class OrderHttpClient:
                 error = None
                 if 200 <= response.status_code < 300:
                     try:
-                        parsed = json.loads(data) if len(data) <= 16384 else None
+                        parsed = (json_document(data.decode(), 16384) if len(data) <= 16384
+                                  and response.headers.get("content-encoding", "identity") == "identity" else None)
                     except (ValueError, UnicodeError):
                         parsed = None
-                    if receipt_matches(parsed, {"customer": intent.customer,
-                                               "idempotency_key": intent.idempotency_key,
-                                               "amount": intent.amount}):
+                    if self.durable_intake:
+                        receipt = _intake_receipt(parsed, intent, response.status_code, kind, response.headers, acceptance)
+                    elif response.status_code in (200, 201) and receipt_matches(parsed, {
+                        "customer": intent.customer, "idempotency_key": intent.idempotency_key, "amount": intent.amount,
+                    }):
                         receipt = parsed
-                    else:
+                    if receipt is None:
                         error = "invalid_receipt"
                 self.journal.finish(attempt, status=response.status_code, error=error, receipt=receipt)
                 return response.status_code

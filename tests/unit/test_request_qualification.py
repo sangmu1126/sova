@@ -83,6 +83,53 @@ def test_normal_receipt_matches_independent_business_result(journal):
     assert report["service_continuity"] == "NOT_QUALIFIED"
 
 
+def test_durable_admission_and_final_readback_must_bind_the_same_id(journal):
+    acceptance = "a" * 32
+    accepted = {"acceptance_id": acceptance, "customer": INTENT.customer, "idempotency_key": INTENT.idempotency_key,
+                "state": "accepted", "expires_at": "2026-12-15T03:00:00Z"}
+    seen = []
+
+    def replies(request):
+        seen.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json=accepted, headers={"Location": "/order-intake/" + acceptance})
+        if len(seen) == 2:
+            return httpx.Response(200, json=accepted)
+        return httpx.Response(200, json=accepted | {"state": "confirmed", "receipt": RECEIPT, "served_by": "target"})
+
+    with httpx.Client(transport=httpx.MockTransport(replies)) as transport:
+        client = OrderHttpClient("http://localhost", bearer_token="fixture-token", journal=journal,
+                                 client=transport, durable_intake=True)
+        assert client.submit(INTENT) == 202
+        assert client.lookup(INTENT) == 200
+        pending = reconcile(journal.snapshot(), observation(journal))
+        assert pending["requests"][0]["resolution"] == "UNRESOLVED_COMMIT"
+        assert client.lookup(INTENT) == 200
+    inquiry = ("GET", "/order-intake/" + acceptance)
+    assert seen == [("POST", "/order-intake"), inquiry, inquiry]
+    snapshot = journal.snapshot()
+    assert reconcile(snapshot, observation(journal))["counts"]["confirmed_requests"] == 1
+    for replacement in (snapshot["outcomes"][-1]["receipt"] | {"acceptance_id": "b" * 32}, RECEIPT):
+        tampered = deepcopy(snapshot)
+        tampered["outcomes"][-1]["receipt"] = replacement
+        assert reconcile(tampered, observation(journal))["requests"][0]["violations"] == ["DURABLE_ACCEPTANCE_MISMATCH"]
+
+
+def test_durable_client_does_not_reinterpret_a_different_location_as_admission(journal):
+    accepted = {"acceptance_id": "a" * 32, "customer": INTENT.customer, "idempotency_key": INTENT.idempotency_key,
+                "state": "accepted", "expires_at": "2026-12-15T03:00:00Z"}
+    request = httpx.MockTransport(lambda _: httpx.Response(202, json=accepted,
+                                  headers={"Location": "https://other.invalid/order-intake/" + "a" * 32}))
+    with httpx.Client(transport=request) as transport:
+        client = OrderHttpClient("http://localhost", bearer_token="fixture-token", journal=journal,
+                                 client=transport, durable_intake=True)
+        assert client.submit(INTENT) == 202
+        with pytest.raises(ValueError, match="One observed durable submission receipt"):
+            client.lookup(INTENT)
+    outcome, = journal.snapshot()["outcomes"]
+    assert outcome["error"] == "invalid_receipt" and outcome["receipt"] is None
+
+
 @pytest.mark.parametrize("change,reason", [
     (lambda rows: rows.clear(), "ACKNOWLEDGED_RESULT_MISSING"),
     (lambda rows: rows.append(dict(rows[0])), "DUPLICATE_BUSINESS_RESULT"),

@@ -60,6 +60,26 @@ def receipt_matches(receipt, request):
         return False
 
 
+def measured_receipt(receipt, request, *, kind, status):
+    """Return the durable admission ID and final order receipt, if bound."""
+    if status in (200, 201) and receipt_matches(receipt, request):
+        return None, receipt
+    if type(receipt) is not dict or receipt.keys() - {"receipt"} != {
+        "acceptance_id", "customer", "idempotency_key", "state",
+    }:
+        return None
+    acceptance = receipt["acceptance_id"]
+    if (type(acceptance) is not str or not re.fullmatch(r"[a-f0-9]{32}", acceptance)
+            or (receipt["customer"], receipt["idempotency_key"]) != (request["customer"], request["idempotency_key"])):
+        return None
+    if receipt["state"] == "accepted" and "receipt" not in receipt:
+        if (kind, status) in (("submit", 202), ("lookup", 200)):
+            return acceptance, None
+    if receipt["state"] == "confirmed" and status == 200 and receipt_matches(receipt.get("receipt"), request):
+        return acceptance, receipt["receipt"]
+    return None
+
+
 _SCHEMA = """
 CREATE TABLE metadata (document TEXT NOT NULL);
 CREATE TABLE requests (
@@ -201,14 +221,28 @@ class RequestJournal:
             raise ValueError("Monotonic clock regressed")
         request = dict(self.db.execute("SELECT * FROM requests WHERE request_id=?",
                                       (row["request_id"],)).fetchone())
-        if receipt is not None and not receipt_matches(receipt, request):
+        if receipt is not None and measured_receipt(receipt, request, kind=row["kind"], status=status) is None:
             raise ValueError("Receipt does not match the request")
-        if receipt is not None and (status != 200 and status != 201 or error is not None):
+        if receipt is not None and error is not None:
             raise ValueError("A receipt needs a successful HTTP outcome")
         with self.db:
             self.db.execute("INSERT INTO outcomes VALUES (?,?,?,?,?)",
                             (attempt_id, ended, status, error,
                              json.dumps(receipt, sort_keys=True) if receipt is not None else None))
+
+    def intake_acceptance(self, request_id):
+        rows = self.db.execute("""SELECT o.receipt,o.status,r.customer,r.idempotency_key,r.amount
+            FROM attempts a JOIN outcomes o USING (attempt_id) JOIN requests r USING (request_id)
+            WHERE a.request_id=? AND a.kind='submit' AND o.receipt IS NOT NULL AND o.error IS NULL""",
+                               (identifier(request_id),)).fetchall()
+        accepted = set()
+        for row in rows:
+            bound = measured_receipt(json.loads(row["receipt"]), row, kind="submit", status=row["status"])
+            if bound is not None and bound[0] is not None:
+                accepted.add(bound[0])
+        if len(accepted) != 1:
+            raise ValueError("One observed durable submission receipt is required before lookup")
+        return accepted.pop()
 
     def snapshot(self):
         def rows(table):
@@ -255,6 +289,7 @@ def reconcile(journal, observation):
             raise ValueError("Attempt has no request or has an invalid kind")
         by_request[a["request_id"]].append(a)
     results, violations = [], []
+    acceptance_owners = {}
     initial_http_errors = transport_errors = submissions = successful_responses = pending = 0
     observed_by_key = {}
     for row in observation["orders"]:
@@ -265,6 +300,7 @@ def reconcile(journal, observation):
         matching = observed_by_key.get((intent.customer, intent.idempotency_key), ())
         local_violations, confirmations, domains = [], [], {request["clock_id"]}
         acknowledged, sent, missing_outcomes = False, False, False
+        admission, direct_receipt_seen = None, False
         for a in by_request[intent.request_id]:
             domains.add(a["clock_id"])
             sent |= a["kind"] == "submit"
@@ -287,10 +323,25 @@ def reconcile(journal, observation):
                 initial_http_errors += status is not None and not success
                 successful_responses += success
             if success:
-                if out["error"] or not receipt_matches(out["receipt"], request):
+                bound = measured_receipt(out["receipt"], request, kind=a["kind"], status=status)
+                if out["error"] or bound is None:
                     local_violations.append("INVALID_SUCCESS_RECEIPT")
                 else:
-                    confirmations.append((a["clock_id"], out["ended_ns"], out["receipt"]["order_id"]))
+                    acceptance, confirmed = bound
+                    if acceptance is not None:
+                        owner = acceptance_owners.setdefault(acceptance, intent.request_id)
+                        if (owner != intent.request_id or direct_receipt_seen or admission not in (None, acceptance)
+                                or (a["kind"] == "lookup" and admission is None)):
+                            local_violations.append("DURABLE_ACCEPTANCE_MISMATCH")
+                            continue
+                        admission = acceptance
+                    elif admission is not None:
+                        local_violations.append("DURABLE_ACCEPTANCE_MISMATCH")
+                        continue
+                    else:
+                        direct_receipt_seen = True
+                    if confirmed is not None:
+                        confirmations.append((a["clock_id"], out["ended_ns"], confirmed["order_id"]))
         if len(matching) > 1:
             local_violations.append("DUPLICATE_BUSINESS_RESULT")
         if matching:

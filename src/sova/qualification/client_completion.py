@@ -13,7 +13,7 @@ from sova.domain.migration_program import (
     write_admission_pause_bound_ms,
 )
 from sova.domain.plans import LifecyclePlan
-from sova.qualification.requests import receipt_matches, reconcile
+from sova.qualification.requests import measured_receipt, reconcile
 
 
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
@@ -65,8 +65,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     for request in journal["requests"]:
         attempt = first.get(request["request_id"])
         outcome = outcomes.get(attempt["attempt_id"]) if attempt else None
-        if (outcome is not None and outcome["status"] in (200, 201) and outcome["error"] is None
-                and receipt_matches(outcome["receipt"], request)):
+        if (outcome is not None and outcome["error"] is None
+                and measured_receipt(outcome["receipt"], request, kind="submit", status=outcome["status"]) is not None):
             first_accepted += 1
     confirmed = measured["counts"]["confirmed_requests"]
     total_times = [row["total_completion_ms"] for row in measured["requests"]]
