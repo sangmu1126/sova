@@ -364,9 +364,15 @@ def hosted_zone(aws):
     created = r53.create_hosted_zone(Name=name, CallerReference=uuid4().hex,
                                      HostedZoneConfig={"Comment": "sova test, run-scoped"})
     zone_id = created["HostedZone"]["Id"].rsplit("/", 1)[-1]
-    r53.change_tags_for_resource(ResourceType="hostedzone", ResourceId=zone_id,
-                                 AddTags=aws["tags"])
     try:
+        r53.change_tags_for_resource(ResourceType="hostedzone", ResourceId=zone_id,
+                                     AddTags=aws["tags"])
+        change = created["ChangeInfo"]["Id"]
+        deadline = time.monotonic() + 150
+        while r53.get_change(Id=change)["ChangeInfo"]["Status"] != "INSYNC":
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The new run-scoped Route 53 zone was not in sync")
+            time.sleep(3)
         yield {"r53": r53, "id": zone_id, "name": name,
                "servers": created["DelegationSet"]["NameServers"]}
     finally:
