@@ -24,7 +24,8 @@ STEPS = ('stage_target', 'pause_admission', 'fence_source_writes', 'copy_content
          'verify_final_state', 'record_activation_intent', 'activate_target', 'commit_route', 'stabilize')
 ACTIONS = tuple(s for s in STEPS if s not in ('record_activation_intent', 'stabilize'))
 PROBES = {'zone', 'write_denied', 'content_equal', 'order_effects_once', 'cross_tenant_denied',
-          'transport_encrypted', 'restore_drill', 'single_writer', 'measured_budget'}
+          'transport_encrypted', 'restore_drill', 'single_writer', 'measured_budget',
+          'declared_fixture_placement', 'cold_start_without_source'}
 LIMIT = 256
 
 
