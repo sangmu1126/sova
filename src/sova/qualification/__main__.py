@@ -92,7 +92,7 @@ def service_level_artifact(args, *, now):
     return {"artifact": artifact, "signed": False, "authorizes_execution": False}
 
 
-def retained_restore_artifact(args, *, now):
+def read_retained_restore(args, *, now):
     from sova.adapters.kubernetes.https import private_text
     from sova.domain import retained_restore
     from sova.domain.contracts import ContractError, digest, utc
@@ -117,7 +117,44 @@ def retained_restore_artifact(args, *, now):
     retained_restore.check_observation(observation, policy, environment=program.target_scope.environment_id,
         program_issued_at=program.issued_at, observed_at=now, valid_until=expiry)
     artifact = bind_program_observation(program, contract.fingerprint, retained_restore.OBLIGATION, observation, run=reference.run)
-    return {"artifact": artifact, "valid_until": expiry.isoformat(), "signed": False, "authorizes_execution": False}
+    return program, artifact, expiry
+
+
+def sign_retained_restore(args, *, now):
+    from uuid import uuid4
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+    from sova.adapters.kubernetes.https import private_text
+    from sova.adapters.local_output import new_owned_output
+    from sova.domain import retained_restore
+    from sova.domain.contracts import ContractError, canonical_json, utc
+    from sova.domain.evidence import EvidenceRecord, VerificationResult
+
+    program, artifact, expiry = read_retained_restore(args, now=now)
+    obligation = next((item.obligation for item in program.requirements
+                       if item.obligation.obligation_id == retained_restore.OBLIGATION), None)
+    if (obligation is None or obligation.verifier_version != retained_restore.VERIFIER
+            or obligation.scope != program.target_scope
+            or dict(program.verifier_issuers).get(obligation.verifier_version) != args.issuer
+            or not 1 <= args.valid_minutes <= 60):
+        raise ContractError("Independent issuer, target restore channel and bounded validity required")
+    observed = utc(datetime.fromisoformat(artifact["observation"]["verified_at"]))
+    valid_until = min(expiry, observed + timedelta(minutes=args.valid_minutes))
+    if now >= valid_until:
+        raise ContractError("Measured restore is outside the verifier's allowed lifetime")
+    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_text(args.key_file, limit=128).strip()))
+    signer = Ed25519EvidenceSigner(key, issuer_id=args.issuer, key_id=args.key_id)
+    fingerprint = sha256(canonical_json(artifact, limit=65536).encode()).hexdigest()
+    record = EvidenceRecord("restore-" + uuid4().hex, obligation.obligation_id, obligation.scope, program.revisions,
+                            obligation.verifier_version, observed, valid_until, VerificationResult.PASS,
+                            retained_restore.METHOD, fingerprint)
+    signed = {"envelope": signer.sign(record, issued_at=now).document, "artifact": artifact}
+    with new_owned_output(args.output, label="Signed restore observation") as output:
+        output.write((canonical_json(signed, limit=131072) + "\n").encode())
+    return {"evidence_id": record.evidence_id, "artifact_sha256": fingerprint, "valid_until": valid_until.isoformat(),
+            "signed": True, "authorizes_execution": False}
 
 
 def main(argv=None):
@@ -129,11 +166,18 @@ def main(argv=None):
     slo = sub.add_parser("post-change-slo", help="Prepare an unsigned observation from two pinned private request reports")
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
     restore = sub.add_parser("retained-restore-observation", help="Prepare an unsigned observation for a pinned restore report")
+    signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
     for field in ("program", "contract", "run-binding"):
-        for input_parser in (slo, capture, restore):
+        for input_parser in (slo, capture, restore, signed_restore):
             input_parser.add_argument("--" + field, type=Path, required=True)
-    restore.add_argument("--restore-report", type=Path, required=True)
-    restore.add_argument("--restore-report-sha256", required=True)
+    for restore_parser in (restore, signed_restore):
+        restore_parser.add_argument("--restore-report", type=Path, required=True)
+        restore_parser.add_argument("--restore-report-sha256", required=True)
+    signed_restore.add_argument("--key-file", type=Path, required=True)
+    signed_restore.add_argument("--issuer", required=True)
+    signed_restore.add_argument("--key-id", required=True)
+    signed_restore.add_argument("--valid-minutes", type=int, default=30)
+    signed_restore.add_argument("--output", type=Path, required=True)
     for field in ("source-report", "target-report"):
         slo.add_argument("--" + field, type=Path, required=True)
     for phase in ("source", "target"):
@@ -155,8 +199,13 @@ def main(argv=None):
             print(json.dumps(observed, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command == "retained-restore-observation":
-            artifact = retained_restore_artifact(args, now=datetime.now(UTC))
-            print(json.dumps(artifact, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            _, artifact, expiry = read_retained_restore(args, now=datetime.now(UTC))
+            summary = {"artifact": artifact, "valid_until": expiry.isoformat(), "signed": False, "authorizes_execution": False}
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "sign-retained-restore-observation":
+            signed = sign_retained_restore(args, now=datetime.now(UTC))
+            print(json.dumps(signed, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         with args.observation.open("rb") as f:
             raw = f.read(1_048_577)

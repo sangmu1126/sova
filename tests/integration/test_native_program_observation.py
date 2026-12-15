@@ -312,7 +312,8 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
     document["spec"]["security"]["program_gate_required"] = True
     registered = plane.register(service["people"][Role.REGISTRAR], "service_contract", app,
         registry_codec.encode(ServiceContract.from_document(document)), expected_revision=0)
-    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="restore-observer", key_id="restore-key")
+    restore_key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(restore_key, issuer_id="restore-observer", key_id="restore-key")
     base_program = six_area_program(source, target, revisions, issued_at=issued, valid_until=valid_until, run=run)
     issuers = {item.obligation.verifier_version: "unconfigured-test-verifier" for item in base_program.requirements}
     issuers[retained_restore.VERIFIER] = signer.issuer_id
@@ -357,6 +358,24 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
     prepared = json.loads(capsys.readouterr().out)
     assert prepared["signed"] is prepared["authorizes_execution"] is False
     assert prepared["artifact"]["observation"]["report_sha256"] == sha256(raw.encode()).hexdigest()
+    key_file, signed_output = (tmp_path / filename for filename in ("offline-key", "signed-restore.json"))
+    key_file.touch(mode=0o600)
+    key_file.write_text(restore_key.private_bytes_raw().hex())
+    sign_command = ["sign-retained-restore-observation", *cli[1:], "--restore-report-sha256", sha256(raw.encode()).hexdigest(),
+                    "--key-file", str(key_file), "--key-id", signer.key_id, "--output", str(signed_output)]
+    assert qualification_cli(sign_command + ["--issuer", "wrong-issuer"]) == 2
+    assert not signed_output.exists()
+    assert qualification_cli(sign_command + ["--issuer", signer.issuer_id, "--valid-minutes", "0"]) == 2
+    assert not signed_output.exists()
+    capsys.readouterr()
+    assert qualification_cli(sign_command + ["--issuer", signer.issuer_id]) == 0
+    signed_summary = json.loads(capsys.readouterr().out)
+    assert signed_summary["signed"] is True and signed_summary["authorizes_execution"] is False
+    assert signed_output.stat().st_mode & 0o777 == 0o600
+    signed = json.loads(signed_output.read_text())
+    assert signed["artifact"] == prepared["artifact"]
+    assert qualification_cli(sign_command + ["--issuer", signer.issuer_id]) == 2
+    assert json.loads(signed_output.read_text()) == signed
 
     def publication(index, facts):
         captured = issued + timedelta(seconds=20, microseconds=index)
@@ -390,7 +409,11 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
         for index, facts in enumerate(invalid):
             submit(index, facts, 422)
         assert read()["result"] == "unknown"
-        submit(len(invalid), prepared["artifact"]["observation"], 201)
+        publication_error = client.post(url + "/migration-observations", headers=issuer.token(tenant, "auditor"), json=signed)
+        assert publication_error.status_code == 403
+        first_publish = client.post(url + "/migration-observations", headers=issuer.token(tenant, "attestor"), json=signed)
+        assert first_publish.status_code == 201 and first_publish.json()["evidence_id"] == signed_summary["evidence_id"]
+        assert client.post(url + "/migration-observations", headers=issuer.token(tenant, "attestor"), json=signed).json() == first_publish.json()
         result = read()
         assert result["result"] == "pass"
         assert result["proof"]["retained_restore"] == {
