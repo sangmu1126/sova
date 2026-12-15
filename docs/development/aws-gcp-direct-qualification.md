@@ -99,6 +99,7 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 `667cef2`에서는 실제 세션의 만료까지 기다린 뒤 같은 브라우저에서 다시 인증했다. 콘솔은 같은 테넌트·운영자에게 허용된 복귀 계획을 서버에서 조회했다. 이전·복귀의 실행 접수는 각각 한 번이었다. Chromium·Keycloak·HAProxy·독립 TLS PostgreSQL을 사용한 로컬 시험에서 확정 주문 네 건을 대조했다. 쓰기 정지 상한은 1.353초와 1.978초였고 전용 DB를 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/workspace-expired-session-retry/local`의 실행·업무 보고서 SHA-256은 각각 `15b8e6a2d00bb202bdf7a479ee225150971d5ee50ca05b414b67e8037a708546`, `67b8bbc28d19c3fa08bbbeec5be5454010c0241bc1f29714fe1a75819818c83d`다.
 
 같은 `667cef2`로 실제 AWS EC2→GCP Compute Engine→AWS EC2도 재실행했다. 세션 만료 후 같은 Chromium 창에서 비밀번호 재인증을 거쳐 기존 복귀 계획과 최종 상태를 복구했다. 중복 접수 없이 확정 주문 네 건을 대조했다. 실제 HAProxy 재기동과 중간 확인 시간을 포함한 쓰기 정지 상한은 28.886초와 29.796초였다. 양쪽의 전용 자원, 로컬 접속 키, 시험 DB를 회수했다. 이 실행은 전용 시험 경로의 데이터·브라우저 증거를 제공하며, 고객 Edge의 무중단 목표는 별도의 측정으로 판정한다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/workspace-expired-session-retry/aws-to-gcp/browser`에서 실행·업무 보고서 SHA-256은 각각 `a52c2cc113706df2ecf6e461565cc548a5b53b72db78cbdbe89ed3ee05a50aae`, `e9811ec9f178f9725c12ff666ec04245e0d012b2f12f36e66d6135e54590bbe5`다.
-# 사설 관리형 DB 브라우저 검증
+
+## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.
