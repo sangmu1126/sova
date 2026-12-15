@@ -6,12 +6,15 @@ from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.ports.plans import RepositoryConflict
 
 
+MAX_RESERVED_INPUT_BYTES = 262144
+
+
 class PostgresAIDispatch:
     def __init__(self, connect):
         self.connect = connect
 
     def reserve(self, scope, *, request_id, endpoint, policy, daily_limit, output_tokens=512,
-                daily_token_limit=None, unresolved_limit=None):
+                daily_token_limit=None, unresolved_limit=None, input_bytes=None, daily_input_byte_limit=None):
         if type(daily_limit) is not int or not 1 <= daily_limit <= 10000:
             raise ContractError("Bounded AI application daily dispatch count required")
         if daily_token_limit is None:
@@ -20,6 +23,10 @@ class PostgresAIDispatch:
                 or type(daily_token_limit) is not int or not 1 <= daily_token_limit <= 5120000
                 or (unresolved_limit is not None and (type(unresolved_limit) is not int or not 1 <= unresolved_limit <= 64))):
             raise ContractError("Bounded AI application dispatch budgets required")
+        if ((input_bytes is not None and (type(input_bytes) is not int or not 0 <= input_bytes <= MAX_RESERVED_INPUT_BYTES))
+                or (daily_input_byte_limit is not None and (type(daily_input_byte_limit) is not int
+                    or not 1 <= daily_input_byte_limit <= daily_limit * MAX_RESERVED_INPUT_BYTES or input_bytes is None))):
+            raise ContractError("Bounded AI input byte reservation required")
         key = (scope.tenant_id, scope.application_id)
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL lock_timeout TO '2s'")
@@ -31,7 +38,7 @@ class PostgresAIDispatch:
             ).fetchone()
             if duplicate:
                 raise RepositoryConflict("AI request already reserved")
-            used, reserved_tokens, unresolved = conn.execute(
+            used, reserved_tokens, reserved_input_bytes, unresolved = conn.execute(
                 """WITH time AS MATERIALIZED (
                        SELECT clock_timestamp() AS now
                    ), bounds AS (
@@ -40,24 +47,29 @@ class PostgresAIDispatch:
                    SELECT count(*) FILTER (WHERE d.reserved_at>=b.day),
                           coalesce(sum(coalesce(d.reserved_output_tokens,512))
                               FILTER (WHERE d.reserved_at>=b.day), 0),
+                          coalesce(sum(coalesce(d.reserved_input_bytes,%s))
+                              FILTER (WHERE d.reserved_at>=b.day), 0),
                           count(*) FILTER (WHERE d.reserved_at>=b.recent AND v.request_id IS NULL)
                    FROM sova_control.ai_text_dispatches d CROSS JOIN bounds b
                    LEFT JOIN sova_control.ai_text_validations v USING (tenant_id,application_id,request_id)
-                   WHERE d.tenant_id=%s AND d.application_id=%s AND d.reserved_at>=least(b.day,b.recent)""", key,
+                   WHERE d.tenant_id=%s AND d.application_id=%s AND d.reserved_at>=least(b.day,b.recent)""",
+                (MAX_RESERVED_INPUT_BYTES, *key),
             ).fetchone()
             if used >= daily_limit:
                 raise ContractError("AI application daily dispatch limit reached")
             if reserved_tokens + output_tokens > daily_token_limit:
                 raise ContractError("AI application daily output reservation reached")
+            if daily_input_byte_limit is not None and reserved_input_bytes + input_bytes > daily_input_byte_limit:
+                raise ContractError("AI application daily input byte reservation reached")
             if unresolved_limit is not None and unresolved >= unresolved_limit:
                 raise ContractError("AI application has too many unresolved dispatch reservations")
             conn.execute(
                 """INSERT INTO sova_control.ai_text_dispatches
                 (tenant_id,application_id,request_id,environment_id,endpoint_id,policy_digest,deployment_revision,
-                 reserved_output_tokens)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 reserved_output_tokens,reserved_input_bytes)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (*key, request_id, scope.environment_id, endpoint.endpoint_id, policy.fingerprint,
-                 endpoint.deployment_revision, output_tokens),
+                 endpoint.deployment_revision, output_tokens, input_bytes),
             )
 
     def current_dispatch_time(self, scope, *, request_id, endpoint, policy):
@@ -108,6 +120,7 @@ class PostgresAIDispatch:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
             row = conn.execute(
                 """SELECT d.reserved_at, v.validated_at, d.policy_digest, d.deployment_revision, d.reserved_output_tokens,
+                          d.reserved_input_bytes,
                           clock_timestamp()
                    FROM sova_control.ai_text_dispatches d LEFT JOIN sova_control.ai_text_validations v
                      USING (tenant_id, application_id, request_id)
@@ -117,11 +130,11 @@ class PostgresAIDispatch:
             ).fetchone()
         if row is None:
             return None
-        reserved, validated, policy, deployment, output_tokens, now = row
+        reserved, validated, policy, deployment, output_tokens, input_bytes, now = row
         if not utc(reserved) <= (utc(validated) if validated is not None else utc(reserved)) <= utc(now):
             raise ContractError("Invalid persisted AI receipt timestamps")
         return {"request_id": request, "environment_id": scope.environment_id, "endpoint_id": scope.resource_id,
                 "reserved_at": reserved.isoformat(), "validated_at": validated.isoformat() if validated else None,
                 "policy_digest": digest(policy), "deployment_revision": digest(deployment),
-                "reserved_output_tokens": output_tokens,
+                "reserved_output_tokens": output_tokens, "reserved_input_bytes": input_bytes,
                 "state": "validated" if validated else "reserved", "delivery_confirmed": False}

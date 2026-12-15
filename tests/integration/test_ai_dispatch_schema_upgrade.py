@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import psycopg
 import pytest
 
-from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
+from sova.adapters.postgres_ai_dispatch import MAX_RESERVED_INPUT_BYTES, PostgresAIDispatch
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.ports.plans import RepositoryConflict
 from sova.service import schema
@@ -77,6 +77,7 @@ def test_ai_dispatch_upgrade_preserves_receipts_replay_and_budgets(monkeypatch):
     assert unresolved["reserved_at"] == dict(before)["legacy-unresolved"].isoformat()
     assert validated["state"] == "validated" and unresolved["state"] == "reserved"
     assert validated["reserved_output_tokens"] is None and unresolved["reserved_output_tokens"] is None
+    assert validated["reserved_input_bytes"] is None and unresolved["reserved_input_bytes"] is None
     assert ledger.read_receipt(alternate, "legacy-validated") is None
     assert ledger.read_receipt(other_scope, "legacy-validated") is None
 
@@ -86,20 +87,27 @@ def test_ai_dispatch_upgrade_preserves_receipts_replay_and_budgets(monkeypatch):
         ledger.reserve(alternate, request_id="legacy-validated", **limits)
     with pytest.raises(ContractError, match="unresolved dispatch reservations"):
         ledger.reserve(scope, request_id="blocked-unresolved", unresolved_limit=1, **limits)
-    ledger.reserve(alternate, request_id="new-reservation", **limits)
+    legacy_input = 2 * MAX_RESERVED_INPUT_BYTES
+    with pytest.raises(ContractError, match="daily input byte reservation"):
+        ledger.reserve(scope, request_id="blocked-input-budget", input_bytes=8,
+                       daily_input_byte_limit=legacy_input + 7, **limits)
+    assert ledger.read_receipt(scope, "blocked-input-budget") is None
+    ledger.reserve(alternate, request_id="new-reservation", input_bytes=8, daily_input_byte_limit=legacy_input + 8, **limits)
     with pytest.raises(ContractError, match="daily output reservation"):
         ledger.reserve(scope, request_id="blocked-daily", **limits)
     assert ledger.read_receipt(scope, "blocked-daily") is None
-    ledger.reserve(other_scope, request_id="new-reservation", unresolved_limit=1,
+    ledger.reserve(other_scope, request_id="new-reservation", unresolved_limit=1, input_bytes=8, daily_input_byte_limit=8,
                    **(limits | {"daily_token_limit": 32}))
     assert ledger.read_receipt(alternate, "new-reservation")["reserved_output_tokens"] == 32
     assert ledger.read_receipt(other_scope, "new-reservation")["reserved_output_tokens"] == 32
+    assert ledger.read_receipt(alternate, "new-reservation")["reserved_input_bytes"] == 8
 
     if output := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         Path(output, "ai-dispatch-schema-upgrade.json").write_text(json.dumps({
             "prior_migration_count": len(previous), "applied": list(migrations[len(previous):]),
             "current_migration_count": len(migrations), "idempotent_second_apply": True,
             "historical_receipts_preserved": 2, "per_legacy_reservation_tokens": 512,
+            "per_legacy_reservation_input_bytes": MAX_RESERVED_INPUT_BYTES, "legacy_input_budget_denied": True,
             "replay_rejected_across_environments": True, "unresolved_budget_denied": True,
             "daily_budget_denied": True, "other_tenant_unaffected": True, "provider_calls": 0,
         }, indent=2) + "\n")

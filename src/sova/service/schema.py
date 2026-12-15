@@ -65,6 +65,7 @@ MIGRATIONS = (
     "postgres_ai_dispatch_budget_v1.sql",
     "postgres_external_change_observers_v1.sql",
     "postgres_external_change_observers_v2.sql",
+    "postgres_ai_dispatch_input_v1.sql",
 )
 # (table, columns) the runtime role may UPDATE; None means the whole row.
 RUNTIME_UPDATES = (

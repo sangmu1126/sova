@@ -11,6 +11,7 @@ from sova.adapters.ai_text_routes import BedrockTextRoute, LlamaCppTextRoute, VL
 from sova.adapters.azure_arm_inventory import AzureArmBinding, AzureResourceKind
 from sova.adapters.azure_text import AzureOpenAITextRoute
 from sova.adapters.kubernetes.https import private_text
+from sova.adapters.postgres_ai_dispatch import MAX_RESERVED_INPUT_BYTES
 from sova.application.ai_gateway import AIGateway
 from sova.domain.ai_residency import AIEndpointFacts, AIResidencyPolicy, DataClass, DataPhase, LocationRule
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest, identifier, utc
@@ -127,11 +128,16 @@ class HostedTextAI:
                     or type(routes) is not list or not 1 <= len(routes) <= 32):
                 raise ContractError("Bounded AI routes and daily dispatch limit required")
             budget = doc.get("dispatch_budget", {"daily_output_tokens": limit * 512, "unresolved_requests": None})
-            _exact(budget, "daily_output_tokens unresolved_requests")
+            if type(budget) is not dict or set(budget) - {"daily_input_bytes"} != {"daily_output_tokens", "unresolved_requests"}:
+                raise ContractError("AI dispatch budget fields do not match the schema")
             tokens, unresolved = budget["daily_output_tokens"], budget["unresolved_requests"]
             if (type(tokens) is not int or not 1 <= tokens <= limit * 512
                     or ("dispatch_budget" in doc and (type(unresolved) is not int or not 1 <= unresolved <= 64))):
                 raise ContractError("Bounded AI output token and unsettled dispatch budgets required")
+            input_bytes = budget.get("daily_input_bytes")
+            if "daily_input_bytes" in budget and (type(input_bytes) is not int
+                    or not 1 <= input_bytes <= limit * MAX_RESERVED_INPUT_BYTES):
+                raise ContractError("Bounded AI daily input byte budget required")
             bindings = tuple(_binding(route) for route in routes)
             if len({item.endpoint.scope for item in bindings}) != len(bindings):
                 raise ContractError("Duplicate AI route registration")
@@ -140,7 +146,7 @@ class HostedTextAI:
         binding = next((item for item in bindings if item.endpoint.scope == scope), None)
         if binding is None or principal.subject not in binding.subjects:
             raise NotFound("AI route not available to this application and caller")
-        return binding, (limit, tokens, unresolved)
+        return binding, (limit, tokens, unresolved, input_bytes)
 
     def describe(self, principal, scope):
         binding, _ = self._binding(principal, scope)
@@ -161,7 +167,7 @@ class HostedTextAI:
         binding, limits = self._binding(principal, scope)
         if isinstance(binding.transport, AzureOpenAITextRoute) and binding.transport.binding.private_endpoint_id is None:
             raise ContractError("A measured Azure Private Link endpoint is required before inference")
-        daily_limit, daily_token_limit, unresolved_limit = limits
+        daily_limit, daily_token_limit, unresolved_limit, daily_input_byte_limit = limits
         for key in ("deployment_revision", "policy_digest"):
             digest(body[key])
 
@@ -177,7 +183,8 @@ class HostedTextAI:
         def invoke(endpoint, payload, *, request_id):
             self.ledger.reserve(scope, request_id=request_id, endpoint=endpoint, policy=binding.policy,
                 daily_limit=daily_limit, output_tokens=binding.transport.max_tokens,
-                daily_token_limit=daily_token_limit, unresolved_limit=unresolved_limit)
+                daily_token_limit=daily_token_limit, unresolved_limit=unresolved_limit,
+                input_bytes=len(payload.encode("utf-8")), daily_input_byte_limit=daily_input_byte_limit)
 
             def authorize_dispatch():
                 read_current()

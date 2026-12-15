@@ -367,6 +367,57 @@ def test_local_model_uses_pinned_address_and_verifies_the_registered_tls_name(
         assert len(calls) == 1 and resolved_names == []
 
 
+def test_daily_input_budget_counts_utf8_and_is_atomic_across_environments(
+        postgres_database, tmp_path, now, completion_endpoint):
+    origin, ca, calls, _ = completion_endpoint
+    token = tmp_path / "text-token"
+    token.touch(mode=0o600)
+    token.write_text("t" * 32)
+    tenant = "tenant-ai-input-budget"
+    doc = route_document({"origin": origin, "model": "pinned-summary", "ca_file": str(ca),
+                          "ca_sha256": hashlib.sha256(ca.read_bytes()).hexdigest(), "token_file": str(token),
+                          "max_tokens": 16}, now, deployment_sha256="b" * 64, evidence_sha256="a" * 64,
+                         tenant=tenant)
+    doc["daily_dispatch_limit"] = 4
+    doc["dispatch_budget"] = {"daily_output_tokens": 64, "unresolved_requests": 3, "daily_input_bytes": 10}
+    doc["routes"].append(doc["routes"][0] | {"environment_id": "private-target"})
+    registration = tmp_path / "routes.json"
+    registration.touch(mode=0o600)
+    registration.write_text(json.dumps(doc))
+    dsn, role = postgres_database
+    ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
+    hosted = HostedTextAI(str(registration), ledger=ledger, clock=lambda: now)
+    principal = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
+    observer = Principal("auditor", tenant, frozenset({Role.AUDITOR}))
+    app = create_app(None, {"invoke": principal, "audit": observer}.__getitem__, ai_text=hosted)
+    source = URL.replace(TENANT, tenant)
+    target = source.replace(f"/{ENV}/", "/private-target/")
+
+    with TestClient(app) as api:
+        headers = {"authorization": "invoke"}
+        descriptors = {url: api.get(url, headers=headers).json() for url in (source, target)}
+
+        def attempt(url, request_id, text):
+            return api.post(url, headers=headers, json={"request_id": request_id, "text": text,
+                **{key: descriptors[url][key] for key in ("deployment_revision", "policy_digest")}})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submissions = [(source, "first", pool.submit(attempt, source, "first", "한글")),
+                           (target, "second", pool.submit(attempt, target, "second", "일본"))]
+            results = [(url, request_id, future.result()) for url, request_id, future in submissions]
+        assert sorted(response.status_code for _, _, response in results) == [200, 422]
+        assert "daily input byte reservation" in next(response.text for _, _, response in results if response.status_code == 422)
+        assert len(calls) == 1
+        assert attempt(target, "exact-boundary", "abcd").status_code == 200
+        assert attempt(source, "over-boundary", "e").status_code == 422
+        assert len(calls) == 2
+        found = [(url, key) for url, key, response in results if response.status_code == 200]
+        for url, key, size in ((*found[0], 6), (target, "exact-boundary", 4)):
+            receipt = api.get(url + "/receipt", headers={"authorization": "audit"}, params={"request_id": key})
+            assert receipt.status_code == 200 and receipt.json()["reserved_input_bytes"] == size
+            assert "한글" not in receipt.text and "일본" not in receipt.text
+
+
 def test_gemini_uses_only_the_approved_jurisdiction_and_discards_revoked_results(
         postgres_database, tmp_path, now, completion_endpoint):
     _, ca, _, _ = completion_endpoint
