@@ -522,7 +522,7 @@ class ControlPlane:
                 conn.execute("SET LOCAL statement_timeout='2500ms'")
                 if security_hold_snapshot(conn, lifecycle, application) != holds:
                     return frame | {"state": "unavailable"}
-            valid_until = min(rehearsal.valid_until, proof.artifact.valid_until,
+            valid_until = min(rehearsal.valid_until, proof.artifact.valid_until, proof.trust_until,
                               *(item.valid_until for item in proof.evidence))
             if (registry.lookup(candidate.rehearsal_digest, scope) != proof
                     or artifacts.get(candidate.proposal_scope, candidate.rehearsal_digest) != accepted

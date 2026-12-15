@@ -7,7 +7,7 @@ from sova.adapters.postgres_registrations import PostgresRegistrations
 from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.application.harbor_patch_admission import HarborPatchProof
-from sova.domain.contracts import ContractError, ResourceScope, digest, identifier
+from sova.domain.contracts import ContractError, ResourceScope, digest, identifier, utc
 from sova.domain.sandbox_artifacts import HarborPatchRegistration, artifact_obligations, harbor_registration_subject
 from sova.domain.signed_evidence import EvidenceEnvelope
 from sova.ports.plans import RecordNotFound
@@ -27,7 +27,7 @@ class HarborEvidenceRegistry:
             raise ContractError("Registered Harbor artifact and signed evidence ports required")
         self.registration_for = registration_for
         self.current_envelope = current_envelope
-        self.verifier = Ed25519EvidenceVerifier(resolve_trust)
+        self.resolve_trust = resolve_trust
         self.clock = clock
         self.hold_snapshot = hold_snapshot
 
@@ -76,7 +76,15 @@ class HarborEvidenceRegistry:
         if not registration.active:
             return None
         issuers = dict(registration.issuers)
-        evidence = []
+        evidence, trusts = [], {}
+
+        def current_trust(issuer, key):
+            pair = (issuer, key)
+            if pair not in trusts:
+                trusts[pair] = self.resolve_trust(issuer, key)
+            return trusts[pair]
+
+        verifier = Ed25519EvidenceVerifier(current_trust)
         for test in artifact_obligations(registration.sandbox):
             issuer = issuers[test.verifier_version]
             try:
@@ -92,7 +100,13 @@ class HarborEvidenceRegistry:
                 raise ContractError("Current Harbor evidence differs from its registered producer channel")
             if released_at is not None and record.observed_at <= released_at:
                 return None
-            evidence.append(self.verifier.verify(envelope, expected_record=record, now=self.clock()))
+            evidence.append(verifier.verify(envelope, expected_record=record, now=self.clock()))
         if self.registration_for(rehearsal_digest, scope) != registration or self.hold_snapshot() != hold_state:
             return None
-        return HarborPatchProof(registration.sandbox, registration.artifact, tuple(evidence), registration.environment_digest)
+        if any(self.resolve_trust(*pair) != seen for pair, seen in trusts.items()):
+            return None
+        trust_until = min(trust.valid_until for trust in trusts.values())
+        if utc(self.clock()) >= trust_until:
+            return None
+        return HarborPatchProof(registration.sandbox, registration.artifact, tuple(evidence), registration.environment_digest,
+                                trust_until)

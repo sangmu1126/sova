@@ -1,6 +1,7 @@
 """Use a Harbor-qualified image in the existing approved patch workflow."""
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from sova.application.sandbox_admission import SandboxArtifactAdmission
 from sova.domain.contracts import ContractError, digest, utc
@@ -17,6 +18,7 @@ class HarborPatchProof:
     artifact: SandboxArtifact
     evidence: tuple[EvidenceRecord, ...]
     environment_digest: str
+    trust_until: datetime
 
     def __post_init__(self):
         if (not isinstance(self.sandbox, SandboxRequest) or not isinstance(self.artifact, SandboxArtifact)
@@ -25,6 +27,7 @@ class HarborPatchProof:
                 or len({item.evidence_id for item in self.evidence}) != len(self.evidence)):
             raise ContractError("Bounded and uniquely identified Harbor proof required")
         digest(self.environment_digest)
+        object.__setattr__(self, "trust_until", utc(self.trust_until))
 
 
 def require_rehearsal_binding(request, sandbox, artifact):
@@ -72,7 +75,7 @@ class HarborPatchAdmission:
             if check["eligible_for_approval"] is not True:
                 raise ContractError("Harbor eligibility must be independently verified before patch admission")
             accepted_ids = {row["evidence_id"] for row in check["results"]}
-            expiry = min(expiry, artifact.valid_until, *(item.valid_until for item in proof.evidence
+            expiry = min(expiry, artifact.valid_until, proof.trust_until, *(item.valid_until for item in proof.evidence
                                                          if item.evidence_id in accepted_ids))
             bindings[tested.scope] = proof
         if any(self.registered_proof(request.fingerprint, scope) != proof for scope, proof in bindings.items()):

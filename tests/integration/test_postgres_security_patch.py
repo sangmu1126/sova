@@ -245,6 +245,13 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
 
         publish_harbor_trust(1, trust)
         state["revoke_harbor_trust"] = lambda: publish_harbor_trust(2, replace(trust, revoked=True))
+
+        def shorten_harbor_trust():
+            deadline = clock() + timedelta(seconds=20)
+            publish_harbor_trust(2, replace(trust, valid_until=deadline))
+            return deadline
+
+        state["shorten_harbor_trust"] = shorten_harbor_trust
         registry = HarborEvidenceRegistry.from_postgres(lifecycle.connect, tenant_id=scope.tenant_id,
                                                          application_id=scope.application_id, clock=clock)
         verify_harbor = Ed25519EvidenceVerifier(current_trust.resolve)
@@ -499,10 +506,17 @@ def test_pg_revoked_scan_issuer_blocks_approved_patch_before_provider_call(setup
     assert state["calls"] == 0
 
 
-@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released", "profile-changed"])
+@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released",
+                                    "profile-changed", "trust-window"])
 def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(postgres_bundle, change):
     state, run, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True)
     current, publish = state["harbor_registration"], state["publish_candidate"]
+    if change == "trust-window":
+        deadline = state["shorten_harbor_trust"]()
+        response = state["read_candidate"]()
+        assert response.status_code == 200 and response.json()["state"] == "evidence_satisfied"
+        assert datetime.fromisoformat(response.json()["valid_until"]) == deadline < current.artifact.valid_until
+        return
     if change == "withdrawn":
         assert publish(replace(current, active=False), 1).status_code == 200
         assert publish(current, 2).status_code == 422
