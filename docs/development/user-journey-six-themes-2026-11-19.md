@@ -297,3 +297,11 @@ Bedrock `apac.amazon.nova-lite-v1:0`의 실제 모델 리전은 서울·도쿄·
 기존 이미지가 이 리비전과 달라 처음에는 자원 생성 전에 중단됐다. 새로 빌드한 이미지의 로컬 적재를 빠뜨린 다음 시도에서는 전환 전 종료하고 해당 AWS 자원을 전부 회수했다. `2f10185`부터는 이미지 적재와 정확한 해시·플랫폼·실행 사용자를 먼저 확인한다. 실제 로컬에 없는 이미지를 넣은 시험에서 클라우드 자원이나 실행 폴더가 만들어지지 않았다. 성공한 복귀의 목적지 이미지 `sha256:9eae3caad1e951efa263e78c4ef26fa7f696f3d293ee97ba7311119dfbde1377`는 패키지 레이어를 고정하고 앱 레이어를 다시 빌드했으며, 네트워크를 막은 Trivy로 검사한 54개 패키지 항목에서 탐지된 취약점은 없었다.
 
 성공한 복귀 시험의 EC2·디스크·접속 엔드포인트·전용 네트워크와 임시 역할을 회수했다. Linux 목적지 DB와 제어 DB도 종료하고 시험 파일을 삭제했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-browser-rebuilt-current.GG5dcD/browser-failback`이다. 실행과 업무 보고서 SHA-256은 `997913968c5fd71a12874d061a3d93dc6af636ef7cca59dd1c45f5647d06fed8`, `a00f398aee5216652ddda75a367ee764e22015c938b00e7316dc9297ab66974d`다. 패키지 검사 보고서의 SHA-256은 `19933a4aae634061b7c8a1cf863ac0740d675935a3b50f6786e86407dea275e4`다.
+
+### 최신 AWS 브라우저 정방향 이전과 안정화
+
+`ad09ffb`에서 실제 AWS EC2의 TLS 앱·PostgreSQL을 ARM64 Linux VM으로 옮겼다. Chromium에서 작성자와 승인자가 다른 계정으로 진행했고, 실제 목적지 앱을 확인한 뒤 안정화를 마쳤다. 쓰기 차단 중 안정 접수 경로는 신규 주문 여덟 건을 처음부터 HTTP 202로 받았다. 여덟 건의 주문, 처리 기록, 영수증을 목적지 DB에서 각 한 번 대조했다. 최초 접수 최대 27.128ms, 최초 접수 시도부터 확정 관측까지 최대 13.396초였다. 별도 직접 주문 경로는 예상한 HTTP 503 한 건을 반환했고 세 논리 요청은 최종 확정했다. 미확정 주문은 없었다.
+
+독립 HAProxy 조회를 포함한 쓰기 정지 상한은 13.638초였다. 시험의 중간 확인도 이 시간에 포함한다. 이 수치는 순차로 접수한 전용 환경의 결과다. 고객 부하 조건이나 쓰기 중단 없는 직접 경로의 운영 자격은 발급하지 않았다. 대상 워크로드 지도는 실행 중 관측했고, 종료 후 AWS 전용 자원과 로컬 DB 파일을 회수했다.
+
+원문은 `local-dev-records/sova-dec15-production-BxRjzDff/aws-browser-complete-ready-image.7ffMjB/browser-complete`다. 실행과 업무 보고서 SHA-256은 `abb06e797c718bf8703590292aaf18f53c45165d2ec0fb752cef488beda57068`, `8151ba39c0155beaee01f9c643935ed17eb82cce535591663a72daed709f6c05`다. Chromium 시험 한 건이 통과했고 건너뛴 시험은 없다. 시험 결과 XML의 SHA-256은 `1fe57ee064b578b7d2b41980ac298c3c81d7665fe45ecd4947e9409fac5c8e7f`다.
