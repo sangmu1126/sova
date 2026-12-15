@@ -1,6 +1,7 @@
 """Provider boundaries for the disposable direct cloud qualification."""
 
 from importlib import import_module
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -163,3 +164,37 @@ def test_cleanup_accepts_missing_deletion_task_only_with_role_absence(runner):
     )
 
     peer.remove_temporary_role("ours")
+
+
+def test_native_aws_access_key_is_retired_when_provider_cleanup_cannot_connect(runner, tmp_path):
+    from aws_native_trial import _finish_trial
+
+    key = tmp_path / "aws-ssh"
+    key.touch(mode=0o600)
+    path = tmp_path / "result.json"
+    record = {"aws_cleanup_verified": True}
+
+    def failed_connect():
+        assert not key.exists()
+        raise RuntimeError("Temporary provider outage")
+
+    with pytest.raises(RuntimeError, match="provider outage"):
+        _finish_trial(path, record, failed_connect)
+    assert not key.exists()
+    assert json.loads(path.read_text()) == record
+    assert record["local_access_key_absent"] is True and record["aws_cleanup_verified"] is False
+
+
+def test_native_aws_cleanup_runs_even_when_local_key_fails_ownership_check(runner, tmp_path):
+    from aws_native_trial import _finish_trial
+
+    key = tmp_path / "aws-ssh"
+    key.mkdir()
+    path = tmp_path / "result.json"
+    record = {"temporary_role": False}
+    peer = SimpleNamespace(cleanup=lambda: {"instance": [], "volume": []})
+    with pytest.raises(RuntimeError, match="SSH key ownership"):
+        _finish_trial(path, record, lambda: peer)
+    assert key.is_dir()
+    assert json.loads(path.read_text()) == record
+    assert record["local_access_key_absent"] is False and record["aws_cleanup_verified"] is True

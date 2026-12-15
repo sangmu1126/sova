@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import tempfile
@@ -45,6 +46,19 @@ def _reconcile(peer, record):
         if peer.get_eice_role() is not None:
             raise RuntimeError("AWS temporary trial role cleanup is unconfirmed")
     record["aws_cleanup_verified"] = True
+
+
+def _finish_trial(path, record, connect):
+    record["aws_cleanup_verified"] = False
+    record["local_access_key_absent"] = False
+    try:
+        try:
+            record["local_access_key_absent"] = retire_workspace_access_key(path.parent / "aws-ssh")
+        finally:
+            _reconcile(connect(), record)
+    finally:
+        record["completed_at"] = datetime.now(UTC).isoformat()
+        save(path, record)
 
 
 def _interrupted(signum, _frame):
@@ -107,11 +121,8 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
             for sig in previous:
                 signal.signal(sig, signal.SIG_IGN)
             try:
-                _reconcile(peer, record)
-                record["local_access_key_absent"] = retire_workspace_access_key(peer.key)
+                _finish_trial(record_file, record, lambda: peer)
             finally:
-                record["completed_at"] = datetime.now(UTC).isoformat()
-                save(record_file, record)
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
         print(f"AWS: scoped cleanup verified={record['aws_cleanup_verified']}", flush=True)
@@ -129,17 +140,18 @@ def main():
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 65536:
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_size > 65536):
             raise ValueError("AWS cleanup requires a bounded run-owned receipt")
         record = json.loads(source.read(65537))
     os.umask(0o077)
     if (record.get("scope"), record.get("aws_account"), record.get("aws_region"),
-            record.get("provisioning_started")) != (SCOPE, ACCOUNT, REGION, True):
+            record.get("provisioning_started")) != (SCOPE, ACCOUNT, REGION, True) or not re.fullmatch(
+                r"[0-9a-f]{12}", record.get("run_id", "")):
         raise ValueError("Exact private AWS source receipt required")
     with aws_trial_role_lock():
-        _reconcile(AWSPeer(path.parent, record["run_id"], "default"), record)
-        save(path, record)
-    print(json.dumps({"aws_cleanup_verified": True}))
+        _finish_trial(path, record, lambda: AWSPeer(path.parent, record["run_id"], "default"))
+    print(json.dumps({field: record[field] for field in ("aws_cleanup_verified", "local_access_key_absent")}))
 
 
 if __name__ == "__main__":
