@@ -68,3 +68,11 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 ## 이전 계획에 연결한 감사 연속성
 
 `d33ac89`의 시험은 전용 TLS PostgreSQL의 같은 시험용 원장에서 기준본과 후속본을 별도로 캡처했다. 적재한 기록 2건을 대조했고, 복구 검증 API에서 재사용한 스냅샷·다른 실행·기록 누락을 거부했다. 서명 검증 결과에 감사 원문과 계정명을 공개하지 않았다. 실제 암호화·복호화와 읽기 권한 경계를 포함해 시험 3개가 통과했다. 별도 콘솔 시험 176개를 통과했다. `audit-exact/run.json`의 SHA-256은 `3d6f84060f987e7ae4fbb413fa37bd28397e2ea42b200330fae492e023f2ab2d`다. [이전 계획의 감사 기록 대조](../design/security-governance.md#이전-계획에서-목적지-감사-기록-대조)
+
+## 개인 AWS EC2와 Linux VM 사이의 이전 및 복귀
+
+`5c39999`에서 개인 AWS의 전용 AMD64 EC2와 로컬 Linux ARM64 VM에서 각각 주문 앱과 독립 TLS PostgreSQL을 실행했다. 실제 Chromium·Keycloak·HAProxy를 통해 출발지 승인, 목적지 전환, 신규 주문, 별도 승인에 따른 출발지 복귀를 검증했다. 논리 주문 4건을 모두 확정했고 결과가 불명확한 쓰기는 0건이었다. 5번의 제출 중 HTTP 오류 응답이 1건 있었고 전송 오류는 0건이었다. 데이터 무결성은 `SATISFIED`, 업무 연속성은 `NOT_QUALIFIED`로 기록했다. 이 시나리오에서 전체 안정화 조건을 검증하거나 운영 자격을 발급하지 않았다.
+
+실행기가 생성한 전용 EC2와 부속 자원의 정리, 로컬 임시 액세스 키 부재, 시험 DB 파일 제거를 확인했다. `aws-current-patched-qualification` 아래 `browser-failback/run.json`, `browser-failback/workspace-user-journey-failback.json`, `aws-source-failback/result.json`의 SHA-256은 각각 `9eadc30f152fa0b11b2b7d4915cdcb2f1bbc44a8e977cff20ae4b47255cb3b1b`, `50bd420ff81686a09e6925010f8448890120ddbdc28030b410cfbe420005b055`, `948bf13da22feb31014d9098e899276741ee6754dff47c115bca2aa33075f5a2`다.
+
+이 실행에서는 EC2를 시작한 뒤 연결 엔드포인트가 준비될 때까지 기다렸다. 다음 실행부터 `5d9c925`의 준비 단계에서 전용 엔드포인트의 소유 계정·네트워크·보안 그룹·상태가 모두 맞아야 EC2를 시작한다. 준비 지연 중 과금되는 컴퓨팅을 먼저 시작하는 구간을 줄이기 위한 변경이다. 단위 시험 9개로 확인했다. [EC2 Instance Connect 엔드포인트 준비 상태](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-ec2-instance-connect-endpoints.html)
