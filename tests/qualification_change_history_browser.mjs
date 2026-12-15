@@ -128,6 +128,10 @@ try {
   await region.locator("article").filter({ has: page.getByRole("heading", { name: "목적지 기능·보호 재현" }) })
     .locator("summary").click();
   await region.getByText("현재 계획에 연결된 근거를 확인하지 못했습니다", { exact: true }).waitFor();
+  const slo = region.locator("article").filter({ has: page.getByRole("heading", { name: "비용·횡단 관측", exact: true }) });
+  await slo.locator("summary").click();
+  await slo.getByText(/전환 전 · 요청 100건 · 오류 2건 · 250ms 이내 성공 96건/).waitFor();
+  await slo.getByText(/전환 후 · 요청 100건 · 오류 2건 · 250ms 이내 성공 97건/).waitFor();
   const storage = await page.evaluate(() => [...Object.entries(localStorage), ...Object.entries(sessionStorage)]);
   if (storage.some(([k, v]) => /access_token|refresh_token|id_token/.test(v) || k.startsWith("oidc.user:"))) throw new Error("Persistent token");
   if (errors) throw new Error("Browser error");
@@ -156,7 +160,7 @@ try {
     readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true, bounded_client_completion_visible: true,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
-    incomplete_run_visible: true, unbound_evidence_reason_visible: true,
+    incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,
     harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
     logout_cleared: true, page_errors: errors }));
 } catch {

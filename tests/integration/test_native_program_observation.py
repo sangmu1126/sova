@@ -194,7 +194,7 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
 
 
 
-def test_native_post_change_slo_requires_bound_windows_before_showing_pass(service):
+def test_native_readiness_requires_bound_post_change_slo_windows_before_showing_pass(service):
     from sova.domain import post_change_slo
     from sova.domain.service_contracts import ServiceContract
 

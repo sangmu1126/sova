@@ -119,6 +119,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
     from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
     from sova.adapters.registration import registry_codec as codecs
+    from sova.domain import post_change_slo
     from sova.domain.change_impact import ChangeEvent, ChangeKind
     from sova.domain.contracts import ResourceScope
     from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
@@ -126,6 +127,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, six_area_program,
     )
     from sova.domain.signed_evidence import VerifierTrust
+    from sova.domain.service_contracts import ServiceContract
     from sova.domain.verifier_registry import VerifierTrustChange
     from sova.service.control_plane import Principal, Role
     from sova.service.direct_cloud_reads import RATE_PROFILES
@@ -135,14 +137,21 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     visible = artifacts / "change-history-browser"
     visible.mkdir(mode=0o700)
-    record = h.world["contract"]
+    policy = {"probe_sha256": "1" * 64, "window_seconds": 30, "minimum_requests": 40, "latency_ms": 250,
+              "maximum_error_ppm": 20_000, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 200_000}
+    document = h.world["contract"].document
+    document["spec"]["availability"]["post_change_slo"] = policy
+    document["spec"]["security"]["program_gate_required"] = True
+    record = ServiceContract.from_document(document)
     registrar = Principal("fixture-bootstrap", h.tenant, frozenset({Role.REGISTRAR}))
     contract = h.plane.register(registrar, "service_contract", h.app, codecs.encode(record), expected_revision=0)
     at = datetime.now(UTC) - timedelta(seconds=2)
     until = at + timedelta(minutes=16)
+    run = {"run_id": "browser-observed-run", "cutover_operation_id": "browser-cutover",
+           "postcheck_operation_id": "browser-postcheck"}
     program = six_area_program(ResourceScope(h.tenant, h.app, "aws", "browser-orders"),
         ResourceScope(h.tenant, h.app, "onprem", "browser-orders"), RevisionSet("a" * 64, "b" * 64, "c" * 64, "d" * 64),
-        issued_at=at, valid_until=until)
+        issued_at=at - timedelta(minutes=2), valid_until=until, run=run)
     receipt_check = VerificationObligation("migration:client-receipts", program.target_scope,
                                            Gate.POSTFLIGHT, CLIENT_COMPLETION_VERIFIER)
     program = replace(program, requirements=program.requirements + (
@@ -153,13 +162,13 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="browser-verifier", key_id="browser-test-key")
     obligation = program.requirements[0].obligation
     different_plan = next(r.obligation for r in program.requirements if r.obligation.obligation_id == "destination:identity")
+    slo = next(r.obligation for r in program.requirements if r.obligation.obligation_id == post_change_slo.OBLIGATION)
     trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (obligation.scope,),
-                         (obligation.verifier_version, receipt_check.verifier_version, different_plan.verifier_version), at, until)
+                         (obligation.verifier_version, receipt_check.verifier_version, different_plan.verifier_version,
+                          slo.verifier_version), at, until)
     registry = PostgresVerifierRegistry(h.connect, tenant_id=h.tenant, application_id=h.app)
     registry.publish(VerifierTrustChange(h.tenant, h.app, 1, trust, "test-requester", "test-approver",
                                         "Browser assurance observation", at, at + timedelta(minutes=1)))
-    run = {"run_id": "browser-observed-run", "cutover_operation_id": "browser-cutover",
-           "postcheck_operation_id": "browser-postcheck"}
     artifact = bind_program_observation(program, contract.digest, obligation.obligation_id,
                                         {"fixture_status": 200}, run=run)
     observations = PostgresEvidenceObservations(h.connect, tenant_id=h.tenant)
@@ -188,6 +197,19 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                           obligation_id=receipt_check.obligation_id, verifier_version=receipt_check.verifier_version,
                           artifact_digest=completion_digest)
     evidence_store.save_envelope(signer.sign(measurement, issued_at=at))
+    before = {"environment_id": "aws", "started_at": (at - timedelta(seconds=70)).isoformat(),
+              "ended_at": (at - timedelta(seconds=40)).isoformat(), "requests": 100, "errors": 2,
+              "within_latency": 96, "report_sha256": "2" * 64}
+    after = before | {"environment_id": "onprem", "started_at": (at - timedelta(seconds=35)).isoformat(),
+                      "ended_at": (at - timedelta(seconds=5)).isoformat(), "within_latency": 97, "report_sha256": "3" * 64}
+    service_level = bind_program_observation(program, contract.digest, slo.obligation_id, {
+        "method": post_change_slo.METHOD, "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"],
+        "before": before, "after": after,
+    }, run=run)
+    slo_digest = observations.record(h.app, slo.obligation_id, service_level)
+    measured_slo = replace(evidence, evidence_id="browser-service-level", obligation_id=slo.obligation_id,
+                           verifier_version=slo.verifier_version, artifact_digest=slo_digest)
+    evidence_store.save_envelope(signer.sign(measured_slo, issued_at=at))
     older = at - timedelta(days=2)
     prices = []
     for provider, observed, hourly in (("aws", at, "0.026"), ("azure", older, "0.106")):
@@ -255,6 +277,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["readiness_http_status"] == 200 and report["signed_readiness_visible"]
             assert report["artifact_digest_visible"]
             assert report["bounded_client_completion_visible"]
+            assert report["post_change_service_level_visible"]
             assert report["incomplete_run_visible"]
             assert report["unbound_evidence_reason_visible"]
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
@@ -265,7 +288,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
-                          fixture_onprem_meter=True, fixture_harbor_proofs=True,
+                          fixture_onprem_meter=True, fixture_harbor_proofs=True, fixture_service_level=True,
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())
             (visible / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     finally:
