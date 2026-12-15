@@ -105,11 +105,60 @@ def test_pooled_intake_checks_revocation_on_the_existing_session(intake_roles, p
         assert conn.execute("SELECT pg_backend_pid(),current_setting('sova.pool_probe', true)").fetchone() == (original, "")
     with psycopg.connect(postgres_database[0]) as admin:
         admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (role,))
+    assert not store.admission_ready()
     assert store.status(UUID(hex=first["acceptance_id"]), "customer-a") is None
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         store.accept(OrderIntent("test", "customer-a", "after-revocation", "17.00"))
     with store.connect() as conn:
         assert conn.execute("SELECT pg_backend_pid()").fetchone()[0] == original
+
+
+def test_gateway_readiness_and_orders_fail_closed_after_pooled_login_drift(intake_roles, postgres_database):
+    pytest.importorskip("psycopg_pool")
+    tenant, run = "intake-readiness", uuid4().hex
+    store, role = intake_roles(tenant, run, pool_connections=1)
+    app = order_gateway("https://active.example.test", ca_file=ssl.get_default_verify_paths().cafile,
+                        bearer_token="a" * 32, tenant=tenant, run=run, intake=store, client_token="b" * 32)
+    headers = {"authorization": "Bearer " + "b" * 32, "x-qualification-tenant": tenant,
+               "x-qualification-run": run, "idempotency-key": "blocked"}
+    order = {"customer": "buyer", "amount": "2.00"}
+    with (
+        TestClient(app) as client,
+        psycopg.connect(postgres_database[0], autocommit=True) as admin,
+    ):
+        first = store.accept(OrderIntent("test", "buyer", "original", "1.00"))
+        key = UUID(hex=first["acceptance_id"])
+        with store.connect() as conn:
+            backend, tls = conn.execute(
+                "SELECT pg_backend_pid(),(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())"
+            ).fetchone()
+        assert tls
+        ready = client.get("/readyz")
+        assert (ready.status_code, ready.json(), ready.headers["cache-control"]) == (
+            200, {"status": "ready"}, "no-store")
+        for disable, restore in (
+            ("VALID UNTIL '2000-01-01 UTC'", "VALID UNTIL 'infinity'"),
+            ("BYPASSRLS", "NOBYPASSRLS"),
+        ):
+            # Commands are fixed test cases and the login is an SQL identifier.
+            admin.execute(sql.SQL("ALTER ROLE {} " + disable).format(sql.Identifier(role)))
+            try:
+                assert client.get("/healthz").status_code == 200
+                outage = client.get("/readyz")
+                assert (outage.status_code, outage.json()) == (503, {"status": "unavailable"})
+                assert store.status(key, "buyer") is None
+                denied = client.post("/order-intake", json=order, headers=headers)
+                assert (denied.status_code, denied.json()) == (503, {"error": "order acceptance unconfirmed"})
+            finally:
+                admin.execute(sql.SQL("ALTER ROLE {} " + restore).format(sql.Identifier(role)))
+            assert client.get("/readyz").status_code == 200
+            assert store.status(key, "buyer") == first
+        with store.connect() as conn:
+            assert conn.execute("SELECT pg_backend_pid()").fetchone()[0] == backend
+        assert admin.execute(
+            "SELECT idempotency_key FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s",
+            (tenant, run)
+        ).fetchall() == [("original",)]
 
 
 def test_role_binding_preserves_the_case_of_registered_logins(intake_roles):

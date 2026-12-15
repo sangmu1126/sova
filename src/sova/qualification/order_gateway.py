@@ -129,6 +129,7 @@ def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, tra
             app.state.intake_admissions = asyncio.Semaphore(INTAKE_ACTIVE_ADMISSIONS)
             app.state.intake_queue = asyncio.Semaphore(INTAKE_ACTIVE_ADMISSIONS + INTAKE_WAITING_ADMISSIONS)
             app.state.intake_lookups = asyncio.Semaphore(4)
+            app.state.intake_probe = asyncio.Lock()
             yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -147,6 +148,19 @@ def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, tra
     @app.get("/healthz")
     async def live():
         return {"status": "ok"}
+
+    if intake is not None:
+        @app.get("/readyz")
+        async def ready():
+            probe = app.state.intake_probe
+            if not probe.locked():
+                try:
+                    async with probe:
+                        if await run_in_threadpool(intake.admission_ready):
+                            return result(200, body={"status": "ready"})
+                except PostgresError:
+                    pass
+            return result(503, body={"status": "unavailable"})
 
     async def upstream(intent, method, timeout):
         return await order_response(app.state.upstream, origin, bearer_token=bearer_token, tenant=tenant,

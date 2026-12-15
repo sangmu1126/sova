@@ -84,14 +84,14 @@ def serve_intake_gateway(directory, *, origin, ca, certificate, key, tls, servic
             with httpx.Client(verify=tls, timeout=1, trust_env=False, follow_redirects=False) as client:
                 while process.poll() is None and time.monotonic() < deadline:
                     try:
-                        response = client.get(entry + "/healthz")
-                        if response.status_code == 200 and response.json() == {"status": "ok"}:
+                        response = client.get(entry + "/readyz")
+                        if response.status_code == 200 and response.json() == {"status": "ready"}:
                             break
                     except httpx.TransportError:
                         pass
                     time.sleep(.05)
                 else:
-                    raise RuntimeError("Run-owned intake gateway did not start")
+                    raise RuntimeError("Run-owned intake gateway did not become ready")
             yield entry, process
         finally:
             if process.poll() is None:

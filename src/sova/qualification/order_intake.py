@@ -31,6 +31,7 @@ class IntakeLeaseLost(ContractError):
 _MAX_ATTEMPTS = 16
 MAX_STATUS_IDS = 32
 _FIELDS = "acceptance_id,customer,idempotency_key,amount,state,receipt,served_by,expires_at,attempts,lease_until"
+_RLS_ACTIVE = "pg_catalog.row_security_active('sova_order_intake.orders'::regclass)"
 
 
 def open_intake(config, *, tenant, run):
@@ -112,6 +113,7 @@ def install_order_intake(conn):
         conn.execute(_LOCK_INTAKE_REGISTRATION)
         conn.execute(migration_sql("postgres_order_intake_v1.sql"))
         conn.execute(migration_sql("postgres_order_intake_v2.sql"))
+        conn.execute(migration_sql("postgres_order_intake_v3.sql"))
 
 
 def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):
@@ -182,6 +184,23 @@ class PostgresOrderIntake:
             if pool is not None:
                 pool.wait(5)
 
+    def admission_ready(self):
+        """Read the current primary and scope protection without accepting an order."""
+        with self.connect() as conn:
+            self._configure_transaction(conn, read_only=True)
+            return conn.execute(f"""SELECT NOT pg_is_in_recovery() AND current_setting('fsync')='on'
+                AND {_RLS_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)
+                AND has_table_privilege('sova_order_intake.orders','SELECT')
+                AND NOT has_table_privilege('sova_order_intake.orders','INSERT,DELETE,TRUNCATE,TRIGGER')
+                AND NOT has_any_column_privilege('sova_order_intake.orders','UPDATE')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_attribute
+                    WHERE attrelid='sova_order_intake.orders'::regclass AND attnum>0 AND NOT attisdropped
+                      AND has_column_privilege(attrelid,attnum,'INSERT')
+                          IS DISTINCT FROM (attname IN ('tenant_id','run_id','customer','idempotency_key',
+                                                       'amount','expires_at'))
+                )""", self.scope).fetchone()[0]
+
     @staticmethod
     def _configure_transaction(conn, *, read_only):
         if read_only:
@@ -210,18 +229,24 @@ class PostgresOrderIntake:
             self._configure_transaction(conn, read_only=False)
             # Take the same lock as the storage trigger in a separate statement.
             # The subsequent read gets a new snapshot after any earlier insert commits.
-            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))", self.scope)
+            _, row_security = conn.execute(
+                f"SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s)),{_RLS_ACTIVE}", self.scope
+            ).fetchone()
+            if not row_security:
+                raise psycopg.errors.InsufficientPrivilege("Order intake row security must be active")
             identity = (*self.scope, intent.customer, intent.idempotency_key)
             row = conn.execute("SELECT " + _FIELDS + ",clock_timestamp() FROM sova_order_intake.orders "
-                "WHERE (tenant_id,run_id,customer,idempotency_key)=(%s,%s,%s,%s)", identity).fetchone()
+                "WHERE (tenant_id,run_id,customer,idempotency_key)=(%s,%s,%s,%s)"
+                f" AND (SELECT {_RLS_ACTIVE})", identity).fetchone()
             if row is not None:
                 if row[3] != Decimal(intent.amount):
                     raise IntakeConflict("Existing acceptance has a different amount")
             else:
-                row = conn.execute("""INSERT INTO sova_order_intake.orders
+                row = conn.execute(f"""INSERT INTO sova_order_intake.orders
                     (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
                     SELECT %s,%s,%s,%s,%s,clock_timestamp()+%s
-                    WHERE (SELECT count(*) FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s)<%s
+                    WHERE (SELECT {_RLS_ACTIVE})
+                      AND (SELECT count(*) FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s)<%s
                     RETURNING """ + _FIELDS + ",clock_timestamp()",
                     (*identity, Decimal(intent.amount), self.window, *self.scope, self.capacity)).fetchone()
                 if row is None:
@@ -243,7 +268,8 @@ class PostgresOrderIntake:
         with connect() as conn:
             self._configure_transaction(conn, read_only=True)
             rows = conn.execute("SELECT " + _FIELDS + ",statement_timestamp() FROM sova_order_intake.orders "
-                "WHERE tenant_id=%s AND run_id=%s AND acceptance_id=ANY(%s::uuid[]) AND customer=%s",
+                "WHERE tenant_id=%s AND run_id=%s AND acceptance_id=ANY(%s::uuid[]) AND customer=%s"
+                f" AND (SELECT {_RLS_ACTIVE})",
                 (*self.scope, list(acceptance_ids), customer)).fetchall()
         found = {row[0]: self._snapshot(row[:-1], utc(row[-1])) for row in rows}
         return [found[value] for value in acceptance_ids if value in found]
@@ -254,9 +280,10 @@ class PostgresOrderIntake:
         token = uuid4()
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=False)
-            row = conn.execute("""WITH candidate AS (
+            row = conn.execute(f"""WITH candidate AS (
                    SELECT tenant_id,run_id,acceptance_id FROM sova_order_intake.orders
                    WHERE tenant_id=%s AND run_id=%s AND expires_at>clock_timestamp()
+                     AND (SELECT {_RLS_ACTIVE})
                      AND ready_at<=clock_timestamp() AND attempts<%s
                      AND (state='pending' OR (state='leased' AND lease_until<=clock_timestamp()))
                    ORDER BY ready_at,accepted_at,acceptance_id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -276,8 +303,9 @@ class PostgresOrderIntake:
             raise ContractError("Current intake lease and bounded submission time required")
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=True)
-            return conn.execute("""SELECT EXISTS(SELECT 1 FROM sova_order_intake.orders
+            return conn.execute(f"""SELECT EXISTS(SELECT 1 FROM sova_order_intake.orders
                 WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s AND lease_token=%s
+                  AND (SELECT {_RLS_ACTIVE})
                   AND state='leased' AND lease_until>clock_timestamp()+%s)""",
                 (*self.scope, lease.acceptance_id, lease.token, timedelta(seconds=reserve_seconds))).fetchone()[0]
 
@@ -293,12 +321,13 @@ class PostgresOrderIntake:
         target = "review" if review_required else ("pending" if receipt is None else "confirmed")
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=False)
-            changed = conn.execute("""UPDATE sova_order_intake.orders
+            changed = conn.execute(f"""UPDATE sova_order_intake.orders
                 SET state=CASE WHEN %s='pending' AND (attempts>=%s OR expires_at<=clock_timestamp()+%s)
                                THEN 'review' ELSE %s END,
                     receipt=%s, served_by=%s, lease_token=NULL, lease_until=NULL,
                     ready_at=clock_timestamp()+%s
                 WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s AND lease_token=%s
+                  AND (SELECT {_RLS_ACTIVE})
                   AND state='leased' AND lease_until>clock_timestamp()
                 RETURNING state""", (target, _MAX_ATTEMPTS, timedelta(seconds=retry_seconds), target,
                     Jsonb(receipt) if receipt is not None else None, served_by, timedelta(seconds=retry_seconds),
