@@ -272,3 +272,9 @@ TLS PostgreSQL 세 대, 발행 프로세스 두 개, 125ms 고정 입력 간격,
 `7ce9eb8`의 실제 TLS PostgreSQL에서 같은 연결을 유지한 채 접수 계정을 만료시키거나 행 보안 우회 권한을 부여했다. 프로세스는 계속 살아 있었고 준비·접수는 503이었다. 기존 접수 영수증도 반환되지 않았다. 권한 원복 후 준비와 기존 업무 조회가 돌아왔다. 차단한 주문은 DB에 존재하지 않았다. 기존 스키마와 접수 회귀를 포함한 7개가 통과했고 전용 DB를 제거했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-activity-readiness-native/intake-status/run.json`의 SHA-256은 `851950640bbd2efad7aa483580e02ffad102b47c8b3826b4b580bd5698119bee`다.
 
 `9cc050d`에서 독립 HTTPS 접수 서버의 준비 확인을 사용해 250ms 간격으로 15분 동안 주문 3,600건을 보냈다. 3,600건 모두 입력 기한 내에 처음 전송되고 접수·확정됐으며, 목적지 DB의 주문·금액·영수증을 대조했다. 첫 전송의 최댓값은 241.64ms, 확정 p95는 1.117초, 최대 2.250초였다. 쓰기 정지 상한은 647ms였다. 설정한 부하와 시간 조건을 만족했고 기능 시험 14개가 통과했다. 시험 서버와 DB를 제거했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/intake-queue-observer/standalone-250ms`의 업무·실행 보고서 SHA-256은 `3f8df58716a87145cc3c1bed21015c3b37f8ce36e9362f6cdbf7f1d74ac83dfc`, `75fae76ce7881eb91fdb6fb83880daefb8862ffb3e68c68628132d6a7a12c2e0`다.
+
+### 독립 Linux 발행기를 사용한 125ms 시험
+
+`75bc3df`는 주문 발행기 두 개를 각각 Linux 컨테이너에서 실행한다. 첫 실행에서 컨테이너의 단조 시계 영역이 둘로 확인돼 전송 전에 중단했다. 후속 실행은 같은 시작 기준을 각 발행기의 단조 시계로 변환하고, 시작 전후에 왕복 요청으로 시계 차이를 측정했다. 전송·완료 지연은 발행기 하나의 단조 시계에서 계산한다. 운영 앱과 제어 DB는 같은 Mac에서 계속 실행한다.
+
+125ms 간격 주문 720건 모두 기한 안에 처음 전송됐고 각각 한 번 접수·확정됐다. 최장 최초 전송 시간은 99.96ms, 쓰기 정지 상한은 554ms였다. 전후 시계 차이의 관측 불확실성은 최대 2.585ms였다. 기능 시험 15개와 전용 DB·Linux 발행기 정리를 확인했다. 이 실행은 로컬 사설 경로의 관측이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/linux-intake-125ms.jwI6Ra/results`의 실행·업무 SHA-256은 `3efa610ce1152ebc4de7cda0d24ee3b8d6f95f52430afb8a2b435695cd2995cc`, `60412b452f7eef6d03ee98bcc64acc9e36920f43ca799e0cfaaf71bab9017ae1`이다.
