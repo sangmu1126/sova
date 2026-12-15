@@ -52,6 +52,7 @@ def exercise(args, output, sessions, report):
     for private_session in sessions.values():
         verify_database_tls(private_session)
     report["private_tls_and_negative_controls_verified"] = True
+    save(output / "run.json", report)
     source, target = args.direction.split("-to-")
     with TemporaryDirectory(dir="/tmp", prefix="sova-managed-tls-") as directory:
         binding = Path(directory) / "private-managed-peers.json"
@@ -69,6 +70,7 @@ def exercise(args, output, sessions, report):
             report["browser_report_sha256"] = file_digest(receipt, "sha256").hexdigest()
         report["private_managed_browser_verified"] = (completed.returncode == 0 and raw.get("passed") is True
             and raw.get("private_managed_browser_verified") is True and raw.get("source_commit") == report["source_commit"])
+    save(output / "run.json", report)
 
 
 def main():

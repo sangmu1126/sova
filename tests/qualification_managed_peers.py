@@ -37,5 +37,13 @@ def managed_workspace_business(control_dsn, receipt_path):
     if len(ports) != 2:
         raise ValueError("Provider tunnels must have distinct loopback listeners")
     business = managed_business(control_dsn, sessions[source], None, target=sessions[target], separate_credentials=True)
+    try:
+        with business["connect"](business["names"]["src"]) as conn:
+            # The adapter conformance fixture seeds explicit IDs. Its sequence
+            # probe is independent; the HTTP canary allocates the next real ID.
+            conn.execute("SELECT setval('order_number_seq', (SELECT max(id) FROM orders), true)")
+    except BaseException:
+        business["release"]()
+        raise
     business["workspace_managed_providers"] = {"source": source, "target": target}
     return business
