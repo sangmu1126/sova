@@ -233,6 +233,7 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
         persisted = PostgresSignedEvidence(lifecycle.connect, tenant_id=scope.tenant_id)
         for record in proofs:
             persisted.save_envelope(signer.sign(record, issued_at=max(receipt.issued_at, record.observed_at)))
+        state["harbor_signed_inputs"] = signer, proofs
         current_trust = PostgresVerifierRegistry(lifecycle.connect, tenant_id=scope.tenant_id,
                                                  application_id=scope.application_id)
 
@@ -498,9 +499,9 @@ def test_pg_revoked_scan_issuer_blocks_approved_patch_before_provider_call(setup
     assert state["calls"] == 0
 
 
-@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released"])
+@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released", "profile-changed"])
 def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(postgres_bundle, change):
-    state, run, _, _, _, _, _ = prepare_patch(postgres_bundle, harbor=True)
+    state, run, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True)
     current, publish = state["harbor_registration"], state["publish_candidate"]
     if change == "withdrawn":
         assert publish(replace(current, active=False), 1).status_code == 200
@@ -515,6 +516,25 @@ def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(
         state["move_environment"]()
     if change == "hold-released":
         state["review_hold"]()
+    if change == "profile-changed":
+        from sova.adapters.postgres_registrations import PostgresRegistrations
+
+        sandbox = replace(current.sandbox, agent_image="sandbox/agent@sha256:" + "0" * 64)
+        artifact = replace(current.artifact, request_digest=sandbox.fingerprint)
+        alternate = replace(current, sandbox=sandbox, artifact=artifact)
+        assert publish(alternate, 1).status_code == 422
+        # Model a retained registration created before rehearsal binding was checked.
+        tenant = current.sandbox.scope.tenant_id
+        registrations = PostgresRegistrations(lifecycle.connect, tenant_id=tenant)
+        registrations.register("harbor_patch", alternate.subject_id, alternate.document, expected_revision=1,
+                               registered_by="legacy-registrar")
+        signer, previous = state["harbor_signed_inputs"]
+        records = PostgresSignedEvidence(lifecycle.connect, tenant_id=tenant)
+        for record in previous:
+            observed_at = record.observed_at + timedelta(milliseconds=100)
+            latest = replace(record, evidence_id=record.evidence_id + "-alternate", observed_at=observed_at,
+                             revisions=replace(record.revisions, artifact_digest=artifact.fingerprint))
+            records.save_envelope(signer.sign(latest, issued_at=observed_at))
     if change:
         expected = {"withdrawn": "withdrawn", "digest-changed": "blocked"}.get(change, "unavailable")
         assert state["read_candidate"]().json()["state"] == expected

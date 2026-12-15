@@ -27,6 +27,17 @@ class HarborPatchProof:
         digest(self.environment_digest)
 
 
+def require_rehearsal_binding(request, sandbox, artifact):
+    profile = request.profile
+    if (sandbox.scope not in {target.scope for target in request.targets}
+            or (sandbox.source_digest, sandbox.tests_digest, sandbox.agent_image.rsplit("@sha256:", 1)[1],
+                sandbox.verifier_image.rsplit("@sha256:", 1)[1], artifact.patch_digest) != (
+                    request.proposal.base_source_digest, profile.test_bundle_digest, profile.runner_image_digest,
+                    profile.verifier_image_digest, request.proposal.patch_artifact_digest)
+            or sandbox.timeout_seconds > profile.max_seconds):
+        raise ContractError("Harbor result does not bind the registered target, patch and rehearsal profile")
+
+
 class HarborPatchAdmission:
     def __init__(self, *, sandbox, rehearsal, registered_proof, clock):
         if (not isinstance(sandbox, SandboxArtifactAdmission) or not isinstance(rehearsal, RehearsalAdmissionService)
@@ -50,13 +61,9 @@ class HarborPatchAdmission:
             if not isinstance(proof, HarborPatchProof):
                 raise ContractError("Current Harbor proof is required for every tested target")
             sandbox, artifact = proof.sandbox, proof.artifact
-            if ((sandbox.scope, sandbox.source_digest, sandbox.tests_digest,
-                 sandbox.agent_image.rsplit("@sha256:", 1)[1], sandbox.verifier_image.rsplit("@sha256:", 1)[1],
-                 artifact.patch_digest, artifact.image_digest, artifact.fingerprint) !=
-                (tested.scope, request.proposal.base_source_digest, request.profile.test_bundle_digest,
-                 request.profile.runner_image_digest, request.profile.verifier_image_digest,
-                 request.proposal.patch_artifact_digest, tested.image_digest, tested.provenance_digest)
-                    or sandbox.timeout_seconds > request.profile.max_seconds
+            require_rehearsal_binding(request, sandbox, artifact)
+            if ((sandbox.scope, artifact.image_digest, artifact.fingerprint) !=
+                    (tested.scope, tested.image_digest, tested.provenance_digest)
                     or artifact.created_at > receipt.issued_at):
                 raise ContractError("Harbor result does not bind the exact tested patch, image and rehearsal profile")
             check = self.sandbox.assess(actor, sandbox, artifact, proof.evidence,

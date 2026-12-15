@@ -449,6 +449,7 @@ class ControlPlane:
         tenant = self._require(principal, Role.REGISTRAR)
         registrations = self._registrations(tenant)
         if kind == "harbor_patch":
+            from sova.application.harbor_patch_admission import require_rehearsal_binding
             from sova_security.adapters.postgres_modernization import PostgresSecurityArtifacts
             from sova_security.domain.remediation import RehearsalRequest
 
@@ -464,6 +465,8 @@ class ControlPlane:
                 raise ContractError("Registered rehearsal does not include the Harbor target")
             if record.active and (stored.revoked or not rehearsal.created_at <= utc(self.clock()) < rehearsal.valid_until):
                 raise ContractError("Active Harbor candidate requires a current rehearsal")
+            if record.active:
+                require_rehearsal_binding(rehearsal, record.sandbox, record.artifact)
         return registrations.register(
             kind, subject_id, document, expected_revision=expected_revision,
             registered_by=principal.subject)
@@ -475,6 +478,7 @@ class ControlPlane:
     def harbor_evidence(self, principal, application, subject):
         from sova.adapters.harbor_evidence_registry import HarborEvidenceRegistry
         from sova.adapters.postgres_governance_evidence import security_hold_snapshot
+        from sova.application.harbor_patch_admission import require_rehearsal_binding
         from sova.domain.sandbox_artifacts import assess_sandbox_artifact
         from sova_security.adapters.postgres_modernization import PostgresSecurityArtifacts
         from sova_security.domain.remediation import RehearsalRequest
@@ -508,9 +512,10 @@ class ControlPlane:
             artifacts = PostgresSecurityArtifacts(self.connect, tenant_id=tenant)
             accepted = artifacts.get(candidate.proposal_scope, candidate.rehearsal_digest)
             rehearsal = accepted.value
-            if (not isinstance(rehearsal, RehearsalRequest) or scope not in {target.scope for target in rehearsal.targets}
-                    or proof.artifact != candidate.artifact or proof.sandbox != candidate.sandbox):
+            if (not isinstance(rehearsal, RehearsalRequest) or proof.artifact != candidate.artifact
+                    or proof.sandbox != candidate.sandbox):
                 raise ContractError("Current Harbor candidate binding differs")
+            require_rehearsal_binding(rehearsal, proof.sandbox, proof.artifact)
             report = assess_sandbox_artifact(proof.sandbox, proof.artifact, proof.evidence,
                 policy_digest=rehearsal.proposal.policy_digest, environment_digest=proof.environment_digest, now=self.clock())
             with lifecycle.transaction() as conn:
