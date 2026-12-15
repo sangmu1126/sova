@@ -36,6 +36,7 @@ type Snapshot = {
   evaluated_at?: string;
   valid_until?: string;
   checks?: Check[];
+  evidence_refresh_required?: true;
 };
 
 export function checkProtection(raw: unknown, plan: string, digest: string) {
@@ -46,7 +47,10 @@ export function checkProtection(raw: unknown, plan: string, digest: string) {
     data.plan_id !== plan ||
     data.plan_digest !== digest ||
     data.authorizes_execution !== false ||
-    !Object.hasOwn(summary, data.state)
+    !Object.hasOwn(summary, data.state) ||
+    (data.evidence_refresh_required !== undefined &&
+      (data.evidence_refresh_required !== true ||
+        (data.state !== "blocked" && data.state !== "held")))
   )
     throw new Error(message);
   if (
@@ -153,7 +157,9 @@ export function PlanProtection({
           : data
             ? expired
               ? "증거 유효기간 만료"
-              : summary[data.state]
+              : data.state === "blocked" && data.evidence_refresh_required
+                ? "보안 보류 해제 후 새 통제 증거 필요"
+                : summary[data.state]
             : "증거 조회 중"}
       </p>
       {!!data?.checks?.length && (

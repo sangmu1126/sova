@@ -30,11 +30,20 @@ describe("protected cutover read model", () => {
     expect(checkProtection(data, "plan", "a".repeat(64)).state).toBe("expired");
   });
 
+  it("shows when protection evidence must be refreshed after a security hold", () => {
+    const data = { ...frame(), evidence_refresh_required: true };
+    expect(
+      checkProtection(data, "plan", "a".repeat(64)).evidence_refresh_required,
+    ).toBe(true);
+  });
+
   it.each([
     { state: "satisfied" },
     { authorizes_execution: true },
     { plan_digest: "c".repeat(64) },
     { valid_until: "2026-12-04T00:00:00Z" },
+    { state: "satisfied", evidence_refresh_required: true },
+    { evidence_refresh_required: "true" },
   ])("rejects mismatched response %j", (override) => {
     expect(() =>
       checkProtection({ ...frame(), ...override }, "plan", "a".repeat(64)),
