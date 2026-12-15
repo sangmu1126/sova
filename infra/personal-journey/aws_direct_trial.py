@@ -2,9 +2,13 @@
 
 from base64 import b64decode
 from contextlib import contextmanager
+import fcntl
 import os
+from pathlib import Path
 import re
+import stat
 import subprocess
+import tempfile
 import time
 
 import boto3
@@ -23,6 +27,22 @@ EICE_SERVICE = "ec2-instance-connect.amazonaws.com"
 EICE_ROLE = "AWSServiceRoleForEC2InstanceConnect"
 EICE_ROLE_PATH = f"/aws-service-role/{EICE_SERVICE}/"
 SDK = Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 3, "mode": "standard"})
+
+
+@contextmanager
+def aws_trial_role_lock():
+    """Coordinate ownership of the account-wide service-linked role on this host."""
+    path = Path(tempfile.gettempdir()) / f"sova-native-aws-eice-{os.geteuid()}-{ACCOUNT}.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb") as owner:
+        info = os.fstat(owner.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise RuntimeError("Expected a private AWS trial lock")
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another local AWS trial owns the shared EC2 access role") from None
+        yield
 
 
 def wait_for(read, accepted, *, seconds=180):

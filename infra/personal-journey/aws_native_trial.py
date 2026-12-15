@@ -3,38 +3,20 @@
 import argparse
 from contextlib import contextmanager
 from datetime import UTC, datetime
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import signal
 import stat
-import tempfile
 from uuid import uuid4
 
-from aws_direct_trial import ACCOUNT, REGION, AWSPeer
+from aws_direct_trial import ACCOUNT, REGION, AWSPeer, aws_trial_role_lock
 from gcp_rke2_canary import TENANT, TrialConfig, reserve
 from gcp_trial_source import save
 from workspace_source_orders import DATABASES, ROLE as TRIAL_ROLE, prepare_workspace_orders, retire_workspace_access_key
 
 SCOPE = "aws-native-linux-vm"
-
-
-@contextmanager
-def aws_trial_role_lock():
-    """Avoid concurrent ownership of the account-wide service-linked role on this host."""
-    path = Path(tempfile.gettempdir()) / f"sova-native-aws-eice-{os.geteuid()}-{ACCOUNT}.lock"
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "rb") as owner:
-        info = os.fstat(owner.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise RuntimeError("Expected a private AWS trial lock")
-        try:
-            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("Another local AWS trial owns the shared EC2 access role") from None
-        yield
 
 
 def _reconcile(peer, record):

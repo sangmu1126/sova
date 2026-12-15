@@ -17,7 +17,7 @@ import httpx
 from psycopg.conninfo import make_conninfo
 
 from aws_direct_trial import ACCOUNT, REGION, SDK, TAG, AWSPeer, wait_for
-from aws_native_trial import aws_trial_role_lock
+from aws_direct_trial import aws_trial_role_lock
 from gcp_rke2_canary import daemon, reserve, vm_ssh
 from gcp_trial_source import CLIENT_USER, save, stop
 from managed_db_qualification import qualify_local_destination

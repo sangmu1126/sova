@@ -18,7 +18,7 @@ from time import sleep
 from uuid import uuid4
 
 from aws_direct_trial import ACCOUNT
-from aws_native_trial import aws_trial_role_lock
+from aws_direct_trial import aws_trial_role_lock
 from gcp_trial_source import PROJECT, save, stop
 from managed_db_qualification import verify_database_tls
 from qualify_cloud_sql_private import PrivateTrial, SqlAdmin, client_configuration, private_cloud_sql_session
