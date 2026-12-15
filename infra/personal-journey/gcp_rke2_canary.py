@@ -302,10 +302,7 @@ WantedBy=multi-user.target
         put("/run/sova/" + name, contents, "sova-app", "0640")
     put("/etc/sova-pg/server.pem", cert, "postgres", "0640")
     put("/etc/sova-pg/server-key.pem", private_key, "postgres", "0640")
-    hba = HBA
-    if config.replication_trial:
-        hba += b"hostssl replication sova_trial_replica 127.0.0.1/32 scram-sha-256\n"
-    put("/etc/postgresql/17/main/pg_hba.conf", hba, "postgres", "0640")
+    put("/etc/postgresql/17/main/pg_hba.conf", HBA, "postgres", "0640")
     postgres_config = b"""listen_addresses = '127.0.0.1'
 ssl = on
 ssl_cert_file = '/etc/sova-pg/server.pem'
@@ -315,7 +312,8 @@ max_prepared_transactions = 0
 log_min_error_statement = panic
 """
     if config.replication_trial:
-        postgres_config += b"wal_keep_size = '64MB'\n"
+        postgres_config += (b"wal_level = logical\nmax_replication_slots = 4\n"
+                            b"max_wal_senders = 4\nmax_slot_wal_keep_size = '256MB'\n")
     put("/etc/postgresql/17/main/conf.d/sova.conf", postgres_config)
     put("/etc/systemd/system/sova-trial-app.service", service)
     script.extend(("systemctl restart postgresql@17-main", "runuser -u postgres -- psql -Xq -v ON_ERROR_STOP=1 <<'SOVA_SQL'",

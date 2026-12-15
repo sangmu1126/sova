@@ -128,6 +128,19 @@ def confirm_replication_removed(business):
         assert conn.execute("SELECT EXISTS(SELECT 1 FROM pg_subscription WHERE subname=%s)", (name,)).fetchone() == (False,)
 
 
+def verify_cloud_replication_reader(business):
+    with psycopg.connect(business["replication_conninfo"](business["names"]["src"])) as conn:
+        assert conn.execute("""SELECT rolreplication, rolcanlogin,
+                rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls,
+                EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid),
+                has_database_privilege(r.oid, 'postgres', 'CONNECT'),
+                (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
+            FROM pg_roles r WHERE rolname=current_user""").fetchone() == (True, True, False, False, False, True)
+        assert conn.execute("SELECT count(*) FROM orders").fetchone() == (50,)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
+            conn.execute("DELETE FROM orders WHERE false")
+
+
 def independent_fixture_publications(h, plan, revision, signer):
     at = observed_database_time(h.connect)
     detail = plan_detail(h.connect, PostgresLifecycleRepository(h.connect, tenant_id=h.tenant),
@@ -158,7 +171,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     placement = os.environ.get("SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT") == "1"
     cdc = os.environ.get("SOVA_TEST_WORKSPACE_ONLINE_CDC") == "1"
     if cdc:
-        assert separate_databases and outcome == "failback" and not any((cloud, cloud_target, managed_path, linux))
+        assert separate_databases and outcome == "failback" and not any((cloud_target, managed_path, linux))
+        assert cloud is None or (cloud["provider"] == "aws" and "replication_dsn" in cloud)
     if placement:
         assert outcome == "complete" and cloud is None and cloud_target is None
     if cloud:
@@ -174,6 +188,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     else:
         business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
                     else request.getfixturevalue("http_business"))
+    if cdc and cloud:
+        verify_cloud_replication_reader(business)
     h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None, forward_cdc=cdc)
     placement_signer = None
     if placement:
@@ -191,6 +207,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     report = {"fixture_inventory_and_trust": True, "fixture_route": True,
               "operational_qualification": False,
               "independent_database_servers": separate_databases}
+    if cdc and cloud:
+        report["aws_scoped_cdc_reader_verified"] = True
     if managed_path:
         report["private_managed_store_direction"] = business["workspace_managed_providers"]
     try:

@@ -1,16 +1,18 @@
 """Prepare the same isolated order database on either owned cloud peer."""
 
 import os
+import secrets
 import stat
 
 import psycopg
 from psycopg import sql
 
-from sova.qualification.order_schema import SCHEMA
+from sova.qualification.order_schema import SCHEMA, TABLES
 
 
 DATABASES = {"source": "source_orders", "target": "target_orders"}
 ROLE = "orders_user"
+REPLICATION_ROLE = "sova_trial_replica"
 
 
 def retire_workspace_access_key(path):
@@ -30,6 +32,8 @@ def prepare_workspace_orders(config, side="source"):
     database = DATABASES.get(side)
     if database is None or config.app != ROLE or config.names["src" if side == "source" else "tgt"] != database:
         raise ValueError("The physical browser peer requires its bounded order database and runtime role")
+    if config.replication_trial and side != "source":
+        raise ValueError("Only the dedicated cloud source may enable logical replication")
     with psycopg.connect(config.cli_dsn(side, "postgres"), autocommit=True) as admin:
         admin.execute(
             sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}")
@@ -48,3 +52,15 @@ def prepare_workspace_orders(config, side="source"):
         if side == "source":
             admin.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO orders_user")
             admin.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO orders_user")
+        if config.replication_trial:
+            if admin.execute("SHOW wal_level").fetchone() != ("logical",):
+                raise RuntimeError("The dedicated publisher did not enable logical WAL")
+            password = secrets.token_urlsafe(40)
+            role = sql.Identifier(REPLICATION_ROLE)
+            admin.execute(sql.SQL("CREATE ROLE {} LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                                  "NOBYPASSRLS NOINHERIT PASSWORD {}").format(role, sql.Literal(password)))
+            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role))
+            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+            admin.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(
+                sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in TABLES), role))
+            config.roles[REPLICATION_ROLE] = password

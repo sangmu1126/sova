@@ -376,7 +376,7 @@ def main(argv=None):
                                or clouds["source"][1] == clouds["target"][1]
                                or args.journey_case not in ("complete", "failback")):
         parser.error("A cloud-to-cloud browser journey requires two distinct providers and receipt directories")
-    if "source" in clouds and "target" not in clouds and not linux_db:
+    if "source" in clouds and "target" not in clouds and not linux_db and not args.journey_online_cdc:
         parser.error("A single cloud source requires the separately configured Linux target")
     if args.journey_allow_temporary_aws_role and "aws" not in providers:
         parser.error("Temporary AWS role setup requires a run-owned AWS peer")
@@ -387,8 +387,9 @@ def main(argv=None):
             or not args.journey_private_managed_peers.is_file()):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
     if args.journey_online_cdc and ((args.suite, args.journey_case) != ("journey", "failback")
-            or not args.journey_haproxy or clouds or linux_db or args.journey_private_managed_peers):
-        parser.error("Online CDC requires the local three-database failback journey and its dedicated HAProxy")
+            or not args.journey_haproxy or (clouds and (set(clouds) != {"source"} or providers != {"aws"}))
+            or linux_db or args.journey_private_managed_peers):
+        parser.error("Online CDC requires a native local target and local or dedicated AWS source with HAProxy")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -787,8 +788,10 @@ def main(argv=None):
         if clouds:
             names = {"aws": "AWS EC2", "gcp": "GCP Compute Engine"}
             source_name = names[clouds["source"][0]]
-            target_name = (names[clouds["target"][0]] + " app and PostgreSQL"
-                           if "target" in clouds else "local Linux VM target")
+            if "target" in clouds:
+                target_name = names[clouds["target"][0]] + " app and PostgreSQL"
+            else:
+                target_name = "local Linux VM target" if linux_db else "independent native local PostgreSQL target"
             report["runtime"] = f"owned {source_name} app and PostgreSQL, {target_name}, native control database"
             sources.extend(repo / "infra/personal-journey" / name for name in (
                 "aws_native_trial.py", "aws_direct_trial.py", "gcp_native_trial.py", "gcp_rke2_canary.py",
@@ -968,6 +971,7 @@ def main(argv=None):
                     servers[side], cloud_configs[side], cloud_receipts[side] = start_workspace_cloud_peer(
                         root, stack, provider=provider, side=side, artifacts=destination, run=run, token=token,
                         allow_temporary_role=args.journey_allow_temporary_aws_role and provider == "aws",
+                        replication_trial=args.journey_online_cdc,
                     )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
@@ -1116,6 +1120,9 @@ def main(argv=None):
                         "logical_stream_tls": True, "replication_objects_removed": True,
                     } and journey["measurement"]["counts"]["confirmed_requests"] == 7
                     browser_verified &= report["browser_verified_online_cdc"]
+                    if clouds:
+                        report["aws_scoped_cdc_reader_verified"] = journey.get("aws_scoped_cdc_reader_verified") is True
+                        browser_verified &= report["aws_scoped_cdc_reader_verified"]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}
