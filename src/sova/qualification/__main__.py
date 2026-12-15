@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -19,7 +20,7 @@ def _unique(pairs):
     return result
 
 
-def service_level_registration(args, *, now):
+def enrolled_program(args, *, now):
     from sova.adapters.kubernetes.https import private_text
     from sova.adapters.migration_codec import decode_migration_program
     from sova.domain.contracts import ContractError
@@ -30,12 +31,21 @@ def service_level_registration(args, *, now):
     reference = MigrationProgramReference.from_document(json_document(private_text(args.run_binding, limit=8192), 8192))
     contract = ServiceContract(private_text(args.contract))
     program = decode_migration_program(json_document(private_text(args.program, limit=131072), 131072))
-    policy = contract.document["spec"]["availability"].get("post_change_slo")
-    if (policy is None or program.fingerprint != reference.program_sha256 or program_run_digest(reference.run) != program.run_digest
+    if (program.fingerprint != reference.program_sha256 or program_run_digest(reference.run) != program.run_digest
             or program.service_contract_digest != contract.fingerprint
             or (program.source_scope.tenant_id, program.source_scope.application_id) != (contract.tenant_id, contract.service_id)
             or not program.issued_at <= now < program.valid_until):
         raise ContractError("Current enrolled migration policy, contract and run required")
+    return reference, contract, program
+
+
+def service_level_registration(args, *, now):
+    from sova.domain.contracts import ContractError
+
+    reference, contract, program = enrolled_program(args, now=now)
+    policy = contract.document["spec"]["availability"].get("post_change_slo")
+    if policy is None:
+        raise ContractError("Registered post-change SLO policy required")
     return reference, contract, program, policy
 
 
@@ -82,6 +92,34 @@ def service_level_artifact(args, *, now):
     return {"artifact": artifact, "signed": False, "authorizes_execution": False}
 
 
+def retained_restore_artifact(args, *, now):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.domain import retained_restore
+    from sova.domain.contracts import ContractError, digest, utc
+    from sova.domain.json_documents import json_document
+    from sova.domain.migration_program import bind_program_observation
+
+    reference, contract, program = enrolled_program(args, now=now)
+    policy = contract.document["spec"]["operations"].get(retained_restore.POLICY_FIELD)
+    raw = private_text(args.restore_report, limit=65536)
+    fingerprint = sha256(raw.encode()).hexdigest()
+    if fingerprint != digest(args.restore_report_sha256):
+        raise ContractError("Independent retained restore report does not match its pinned digest")
+    report = json_document(raw, 65536)
+    if (type(report) is not dict or set(report) != {"version", "program_sha256", "contract_sha256", "run", "measurement"}
+            or type(report["version"]) is not int or report["version"] != 1
+            or report["program_sha256"] != program.fingerprint or report["contract_sha256"] != contract.fingerprint
+            or report["run"] != reference.run or type(report["measurement"]) is not dict
+            or "report_sha256" in report["measurement"] or policy is None):
+        raise ContractError("Retained restore report does not belong to the enrolled policy and run")
+    observation = report["measurement"] | {"report_sha256": fingerprint}
+    expiry = min(program.valid_until, utc(datetime.fromisoformat(observation["retain_until"])))
+    retained_restore.check_observation(observation, policy, environment=program.target_scope.environment_id,
+        program_issued_at=program.issued_at, observed_at=now, valid_until=expiry)
+    artifact = bind_program_observation(program, contract.fingerprint, retained_restore.OBLIGATION, observation, run=reference.run)
+    return {"artifact": artifact, "valid_until": expiry.isoformat(), "signed": False, "authorizes_execution": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Order-result measurement, not a production qualification")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -90,9 +128,12 @@ def main(argv=None):
     report.add_argument("--observation", type=Path, required=True)
     slo = sub.add_parser("post-change-slo", help="Prepare an unsigned observation from two pinned private request reports")
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
+    restore = sub.add_parser("retained-restore-observation", help="Prepare an unsigned observation for a pinned restore report")
     for field in ("program", "contract", "run-binding"):
-        slo.add_argument("--" + field, type=Path, required=True)
-        capture.add_argument("--" + field, type=Path, required=True)
+        for input_parser in (slo, capture, restore):
+            input_parser.add_argument("--" + field, type=Path, required=True)
+    restore.add_argument("--restore-report", type=Path, required=True)
+    restore.add_argument("--restore-report-sha256", required=True)
     for field in ("source-report", "target-report"):
         slo.add_argument("--" + field, type=Path, required=True)
     for phase in ("source", "target"):
@@ -112,6 +153,10 @@ def main(argv=None):
         if args.command == "measure-slo-window":
             observed = capture_service_level_window(args, now=datetime.now(UTC))
             print(json.dumps(observed, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "retained-restore-observation":
+            artifact = retained_restore_artifact(args, now=datetime.now(UTC))
+            print(json.dumps(artifact, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         with args.observation.open("rb") as f:
             raw = f.read(1_048_577)

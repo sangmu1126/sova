@@ -292,8 +292,9 @@ def test_native_readiness_requires_bound_post_change_slo_windows_before_showing_
                                                 pause_at=issued + timedelta(seconds=39))
 
 
-def test_native_readiness_requires_retained_restore_evidence_from_this_run(service):
+def test_native_readiness_requires_retained_restore_evidence_from_this_run(service, tmp_path, capsys):
     from sova.domain.service_contracts import ServiceContract
+    from sova.qualification.__main__ import main as qualification_cli
 
     plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
     target = ResourceScope(tenant, app, "onprem", "orders")
@@ -311,16 +312,18 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
     document["spec"]["security"]["program_gate_required"] = True
     registered = plane.register(service["people"][Role.REGISTRAR], "service_contract", app,
         registry_codec.encode(ServiceContract.from_document(document)), expected_revision=0)
-    program = six_area_program(source, target, revisions, issued_at=issued, valid_until=valid_until, run=run)
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="restore-observer", key_id="restore-key")
+    base_program = six_area_program(source, target, revisions, issued_at=issued, valid_until=valid_until, run=run)
+    issuers = {item.obligation.verifier_version: "unconfigured-test-verifier" for item in base_program.requirements}
+    issuers[retained_restore.VERIFIER] = signer.issuer_id
+    program = replace(base_program, verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=registered.digest)
     lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
     PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="test-publisher")
-    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="restore-observer", key_id="restore-key")
     PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
         tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
             (target,), (retained_restore.VERIFIER,), issued, valid_until),
         "requester", "approver", "Register restore verifier", issued, valid_until))
-    spec = {"program_sha256": program.fingerprint, "contract_sha256": registered.digest,
-            "issuers": {retained_restore.VERIFIER: signer.issuer_id}, "run": run}
+    spec = {"program_sha256": program.fingerprint, "contract_sha256": registered.digest, "issuers": issuers, "run": run}
     reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
                                      "migration_program": spec}])
     issuer = Issuer()
@@ -338,6 +341,22 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
         "verified_at": (issued + timedelta(seconds=13)).isoformat(),
         "retain_until": (issued + timedelta(days=1)).isoformat(),
     }
+    binding = {"program_sha256": program.fingerprint, "run": run}
+    raw = json.dumps(binding | {"version": 1, "contract_sha256": registered.digest,
+        "measurement": {key: value for key, value in measurement.items() if key != "report_sha256"}})
+    cli = ["retained-restore-observation"]
+    for name, contents in (("program", json.dumps(program.document)), ("contract", json.dumps(document)),
+                           ("run-binding", json.dumps(binding)), ("restore-report", raw)):
+        path = tmp_path / f"{name}.json"
+        path.touch(mode=0o600)
+        path.write_text(contents)
+        cli.extend(("--" + name, str(path)))
+    assert qualification_cli(cli + ["--restore-report-sha256", "0" * 64]) == 2
+    capsys.readouterr()
+    assert qualification_cli(cli + ["--restore-report-sha256", sha256(raw.encode()).hexdigest()]) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    assert prepared["signed"] is prepared["authorizes_execution"] is False
+    assert prepared["artifact"]["observation"]["report_sha256"] == sha256(raw.encode()).hexdigest()
 
     def publication(index, facts):
         captured = issued + timedelta(seconds=20, microseconds=index)
@@ -371,7 +390,7 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
         for index, facts in enumerate(invalid):
             submit(index, facts, 422)
         assert read()["result"] == "unknown"
-        submit(len(invalid), measurement, 201)
+        submit(len(invalid), prepared["artifact"]["observation"], 201)
         result = read()
         assert result["result"] == "pass"
         assert result["proof"]["retained_restore"] == {

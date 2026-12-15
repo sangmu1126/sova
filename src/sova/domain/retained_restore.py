@@ -49,11 +49,10 @@ def applies(record, operations):
             and record.verifier_version == VERIFIER and record.result == VerificationResult.PASS)
 
 
-def require_bound_observation(record, program, operations, observation, *, captured_after=None):
-    policy = operations[POLICY_FIELD]
+def check_observation(observation, policy, *, environment, program_issued_at, observed_at, valid_until, captured_after=None):
     check_policy(policy)
-    if (program.run_digest is None or type(observation) is not dict or set(observation) != _REPORT
-            or observation["method"] != METHOD or observation["environment_id"] != program.target_scope.environment_id
+    if (type(observation) is not dict or set(observation) != _REPORT
+            or observation["method"] != METHOD or observation["environment_id"] != environment
             or observation["archive_profile_sha256"] != policy["archive_profile_sha256"]
             or any(observation[control] is not True for control in _CONTROLS)):
         raise ContractError("A complete retained restore observation for the registered target and archive is required")
@@ -62,13 +61,21 @@ def require_bound_observation(record, program, operations, observation, *, captu
     for key in ("recovered_rows", "excluded_later_rows"):
         _bounded_number(observation[key], 1, 2**53 - 1)
     recovery_point, last_commit, start, verified, retained = (_time(observation, key) for key in _TIMESTAMPS)
-    if (not recovery_point <= last_commit <= start < verified <= record.observed_at < record.valid_until <= retained
-            or start < program.issued_at or (captured_after is not None and start <= captured_after)):
+    if (not recovery_point <= last_commit <= start < verified <= observed_at < valid_until <= retained
+            or start < program_issued_at or (captured_after is not None and start <= captured_after)):
         raise ContractError("Restore timing must belong to this active migration run and current safety decision")
     if (verified - start > timedelta(milliseconds=policy["maximum_recovery_ms"])
             or last_commit - recovery_point > timedelta(milliseconds=policy["maximum_recovery_point_gap_ms"])
             or retained - verified < timedelta(seconds=policy["minimum_retention_seconds"])):
         raise ContractError("Retained restore timing or retention does not meet the service contract")
+
+
+def require_bound_observation(record, program, operations, observation, *, captured_after=None):
+    if program.run_digest is None:
+        raise ContractError("Retained restore evidence requires an exact migration run")
+    check_observation(observation, operations[POLICY_FIELD], environment=program.target_scope.environment_id,
+        program_issued_at=program.issued_at, observed_at=record.observed_at, valid_until=record.valid_until,
+        captured_after=captured_after)
 
 
 def public_summary(observation, operations):
