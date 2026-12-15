@@ -60,7 +60,7 @@ def qualify_local_destination(remote, postgres_bin, output, result):
     verify_database_tls(remote)
     result["tls_negative_controls_denied"] = True
     stopped, transport = {}, {}
-    with TemporaryDirectory(prefix="sova-managed-native-") as temp, ExitStack() as stack:
+    with TemporaryDirectory(dir="/tmp", prefix="sova-db-") as temp, ExitStack() as stack:
         options = {"pg": postgres_bin, "output": output, "env": os.environ.copy(),
                    "stopped": stopped, "transport_denials": transport}
         control = start(Path(temp), "control", stack, **options)
