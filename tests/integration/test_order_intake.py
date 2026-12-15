@@ -10,6 +10,7 @@ import json
 from math import ceil
 import os
 from pathlib import Path
+from shutil import copyfile
 import signal
 import socket
 import ssl
@@ -32,6 +33,7 @@ from handoff_support import admitted_handoff
 from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
 from qualification_intake_client import observe_intake
+from qualification_linux_intake import client_command, linux_client_input, linux_start, remove_owned_intake_load
 from qualification_orders import application, serve, serve_intake_gateway
 from qualification_postgres import INTAKE_LOAD_PROFILES, certificates
 from test_order_http_handoff import http_business as http_business, migrate, prepare
@@ -515,8 +517,8 @@ def stop_dispatcher(process):
             process.wait(timeout=6)
 
 
-def tls_material(tmp_path):
-    certificates(tmp_path)
+def tls_material(tmp_path, *, peer_hostname=None):
+    certificates(tmp_path, peer_hostname=peer_hostname)
     ca = str(tmp_path / "ca.pem")
     cert, key = (tmp_path / "server" / name for name in ("server.pem", "server-key.pem"))
     return ca, cert, key
@@ -688,7 +690,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     dispatch, dispatch_role = intake_roles(tenant, run, dispatch=True, capacity=capacity, window=completion_window)
     separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
-    ca, cert, key = tls_material(tmp_path)
+    linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
+    ca, cert, key = tls_material(tmp_path, peer_hostname="host.docker.internal" if linux_image else None)
     browser_token, service_token = uuid4().hex, uuid4().hex
     headers = {"authorization": "Bearer " + browser_token, "x-qualification-tenant": tenant,
                "x-qualification-run": run, "x-order-customer": "load-test"}
@@ -704,8 +707,13 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("An exact bound on independent client processes is required")
     client_count = int(clients) if separate_client else 1
     events_dir = tmp_path / "offered-load"
+    linux_owner = os.environ.get("SOVA_TEST_INTAKE_LINUX_OWNER") if linux_image else None
+    if linux_image and (not separate_client or not linux_owner):
+        pytest.fail("Owned Linux intake requires the independent client harness and owner binding")
     if separate_client:
         events_dir.mkdir(mode=0o700)
+    if linux_image:
+        copyfile(ca, events_dir / "intake-ca.pem")
 
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
@@ -761,28 +769,38 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers}
-        command = [sys.executable, str(Path(__file__).resolve().parents[1] / "qualification_intake_client.py")]
+        root = Path(__file__).resolve().parents[2]
+        local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
+        if linux_image:
+            body = linux_client_input(body)
+            security = Path(os.environ["SOVA_TEST_INTAKE_LINUX_SECURITY_SOURCE"])
         children = []
         with ExitStack() as clients:
+            if linux_image:
+                clients.callback(remove_owned_intake_load, linux_owner)
             for shard in range(client_count):
                 output_file = events_dir / f"client-{shard}.json"
                 output = clients.enter_context(output_file.open("w"))
                 log = clients.enter_context((events_dir / f"client-{shard}.log").open("w"))
+                command = (client_command(owner=linux_owner, image=linux_image, shard=shard,
+                                          directory=events_dir, repo=root, security=security)
+                           if linux_image else local_command)
                 proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=log, text=True)
                 clients.callback(stop_dispatcher, proc)
                 children.append((proc, output_file))
                 proc.stdin.write(json.dumps(body | {"shard": shard, "client_count": client_count}))
                 proc.stdin.close()
-            readiness = time.monotonic() + 8
-            while not all((events_dir / f"client-{shard}.ready").exists() for shard in range(client_count)):
+            readiness = time.monotonic() + (12 if linux_image else 8)
+            ready_files = [events_dir / f"client-{shard}.ready" for shard in range(client_count)]
+            while not all(ready.exists() for ready in ready_files):
                 if time.monotonic() >= readiness or any(proc.poll() is not None for proc, _ in children):
                     raise RuntimeError("An independent intake client did not become ready")
                 time.sleep(.025)
-            start = time.monotonic() + .25
+            start = linux_start(ready_files) if linux_image else time.monotonic() + .25
             staged = events_dir / "start.tmp"
             staged.write_text(str(start))
             staged.replace(events_dir / "start.monotonic")
-            deadline = start + interval * count + 120
+            deadline = time.monotonic() + interval * count + 122
             while any(proc.poll() is None for proc, _ in children):
                 if (events_dir / "source-confirmed").exists():
                     before_cutover.set()
@@ -915,6 +933,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "load_profile": profile, "offered_interval_ms": round(interval * 1000, 3),
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
+               "client_runtime": "linux-containers" if linux_image else "native-processes" if separate_client else "same-process",
+               "linux_client_image": linux_image,
+               "linux_shared_monotonic_verified": bool(linux_image),
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),

@@ -1,7 +1,9 @@
 """A fixed-rate HTTPS intake client, optionally isolated in its own process."""
 
 import asyncio
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import ssl
@@ -224,18 +226,35 @@ def main():
     directory = Path(config.pop("events_directory"))
     tls = ssl.create_default_context(cafile=config.pop("ca_file"))
     shard, client_count = config["shard"], config["client_count"]
+    clock = config.pop("schedule_clock", "native")
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
     scheduled = directory / "start.monotonic"
 
     async def synchronize_start():
-        (directory / f"client-{shard}.ready").touch(exist_ok=False)
+        ready = directory / f"client-{shard}.ready"
+        if clock == "linux-container" and sys.platform == "linux":
+            namespace = os.readlink("/proc/self/ns/time")
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            sample = {"clock_domain": sha256(f"{boot}/{namespace}".encode()).hexdigest(),
+                      "recorded_monotonic_ns": time.monotonic_ns()}
+            staging = ready.with_suffix(".ready.tmp")
+            with staging.open("x") as stream:
+                json.dump(sample, stream)
+            staging.replace(ready)
+        elif clock == "native":
+            ready.touch(exist_ok=False)
+        else:
+            raise ValueError("The load generator must use its declared clock domain")
         deadline = time.monotonic() + 10
         while not scheduled.exists():
             if time.monotonic() >= deadline:
                 raise TimeoutError("The shared launch deadline was not published")
             await asyncio.sleep(.012)
-        return float(scheduled.read_text())
+        start = float(scheduled.read_text())
+        if clock == "linux-container" and not .05 < start - time.monotonic() <= 3:
+            raise RuntimeError("The shared Linux launch was not in the assigned future window")
+        return start
 
     marked_fence_acceptance = False
     marked_source_confirmation = False

@@ -274,6 +274,8 @@ def main(argv=None):
                         help="Measure established HTTPS writers after a health read on each test client")
     parser.add_argument("--independent-intake-gateway", action="store_true",
                         help="Run the deployed intake CLI in its own local HTTPS process")
+    parser.add_argument("--intake-linux-client-image",
+                        help="Use an immutable local Linux image for the isolated order generators")
     clients = parser.add_mutually_exclusive_group()
     clients.add_argument("--parallel-intake-clients", action="store_true",
                          help="Split the same arrival schedule between two process-local event loops")
@@ -385,6 +387,21 @@ def main(argv=None):
             if file_digest(executable, "sha256").hexdigest() != args.journey_haproxy_sha256:
                 parser.error("HAProxy binary differs from the qualification pin")
     suite_env, identity_owner, suite_timeout = {}, None, 270
+    linux_intake_owner = None
+    if args.intake_linux_client_image:
+        if (args.suite != "intake" or not args.independent_intake_gateway
+                or os.environ.get("DOCKER_CONTEXT") != "desktop-linux"
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", args.intake_linux_client_image)):
+            parser.error("An owned independent intake gateway and pinned local Docker Desktop image are required")
+        image_info = json.loads(subprocess.check_output(
+            ["docker", "--context", "desktop-linux", "image", "inspect", args.intake_linux_client_image], timeout=10))
+        if (len(image_info) != 1 or image_info[0].get("Id") != args.intake_linux_client_image
+                or image_info[0].get("Os") != "linux"):
+            parser.error("Pinned Linux order-client image must already be present locally")
+        linux_intake_owner = "sova-intake-linux-" + uuid4().hex[:24]
+        suite_env.update(DOCKER_CONTEXT="desktop-linux", SOVA_TEST_INTAKE_LINUX_IMAGE=args.intake_linux_client_image,
+                         SOVA_TEST_INTAKE_LINUX_OWNER=linux_intake_owner,
+                         SOVA_TEST_INTAKE_LINUX_SECURITY_SOURCE=str(security_source))
     storage_ca = None
     consultation_replication = args.suite in ("consultation-transition", "consultation-wss")
     if args.suite == "intake":
@@ -754,6 +771,8 @@ def main(argv=None):
         sources.extend(repo / "tests" / path for path in (
             "qualification_postgres.py", "postgres_fixtures.py", "integration/order_prometheus_scrape.py",
         ))
+    if linux_intake_owner:
+        sources.append(repo / "tests/qualification_linux_intake.py")
     if args.suite in ("attachment-rotation", "attachment-browser"):
         report["openbao_sha256"] = args.openbao_sha256
         sources.extend(repo / path for path in (
@@ -1288,6 +1307,12 @@ def main(argv=None):
             pause_upper_bound_ms = write_admission_pause_bound_ms((dispatch, confirmation))
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
+            if linux_intake_owner:
+                report["linux_client_runtime_verified"] = (
+                    proof["client_runtime"] == "linux-containers"
+                    and proof["linux_client_image"] == args.intake_linux_client_image
+                    and proof["linux_shared_monotonic_verified"] is True)
+                report["passed"] = report["passed"] and report["linux_client_runtime_verified"]
             report["met_example_budgets"] = bool(
                 report["passed"]
                 and len(stopped) == 3
@@ -1337,6 +1362,15 @@ def main(argv=None):
                 report["orphaned_identity_removed"] = remove_owned_workspace_identity(identity_owner)
             except (RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
                 report["identity_cleanup_failed"] = True
+                report["passed"] = False
+        if linux_intake_owner:
+            from qualification_linux_intake import remove_owned_intake_load
+
+            try:
+                report["orphaned_intake_clients_removed"] = remove_owned_intake_load(linux_intake_owner)
+                report["linux_client_cleanup_verified"] = True
+            except (RuntimeError, subprocess.SubprocessError):
+                report["linux_client_cleanup_verified"] = False
                 report["passed"] = False
         changes = changed_sources(repo, report["sources_sha256"], report["source_links_sha256"])
         report["source_changes_detected"] = changes
