@@ -140,13 +140,17 @@ def test_public_alb_recovers_from_an_unavailable_backend_at_the_same_address(alb
 @pytest.mark.gcp_live
 def test_a_url_map_switches_real_traffic_to_the_target(gcp_lb_pair):
     pair = gcp_lb_pair
+    assert pair["tls"].check_hostname and pair["tls"].verify_mode == ssl.CERT_REQUIRED
+    with pytest.raises(URLError) as wrong_ca:
+        urlopen(pair["url"], timeout=10, context=ssl.create_default_context())
+    assert isinstance(wrong_ca.value.reason, ssl.SSLCertVerificationError)
     route = UrlMapRoute(pair["rest"], url_map=pair["url_map"],
                         sides={SIDES[0]: pair["backends"]["src"],
                                SIDES[1]: pair["backends"]["tgt"]},
                         observe=observer(pair))
     started = datetime.now(UTC)
     switch_and_check(route)
-    print(f"URL map switch served everywhere after "
+    print(f"URL map served the new backend to the registered HTTPS probe after "
           f"{(datetime.now(UTC) - started).total_seconds():.0f}s")
     # A write prepared from an earlier read is refused: the fingerprint moved.
     stale = route._map()

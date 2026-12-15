@@ -416,16 +416,28 @@ def _lambda_zip(token):
 
 def http_marker(url, tokens, *, tls=None):
     """Which side answered one request (by the token it serves), or None."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect,
+                                         urllib.request.HTTPSHandler(context=tls))
     try:
-        with urllib.request.urlopen(url, timeout=10, context=tls) as response:
-            body = response.read(4096).decode(errors="replace").strip()
+        with opener.open(url, timeout=10) as response:
+            if response.status != 200:
+                return None
+            raw = response.read(4097)
+            if len(raw) > 4096:
+                return None
+            body = raw.decode(errors="replace").strip()
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
         return None
     return next((side for side, token in tokens.items() if token == body), None)
 
 
-def _private_alb_certificate(hostname):
+def private_edge_certificate(host):
     from datetime import UTC, datetime, timedelta
+    from ipaddress import ip_address
 
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -434,7 +446,11 @@ def _private_alb_certificate(hostname):
 
     now = datetime.now(UTC)
     issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Sova disposable edge CA")])
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname.split(".", 1)[0])])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Sova disposable edge")])
+    try:
+        identity = x509.IPAddress(ip_address(host))
+    except ValueError:
+        identity = x509.DNSName(host)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -449,7 +465,7 @@ def _private_alb_certificate(hostname):
           .sign(ca_key, hashes.SHA256())).public_bytes(serialization.Encoding.PEM)
     server = (builder(subject, server_key)
               .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-              .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+              .add_extension(x509.SubjectAlternativeName([identity]), critical=False)
               .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
               .add_extension(x509.KeyUsage(True, False, True, False, False, False, False, False, False), critical=True)
@@ -566,7 +582,7 @@ def alb_pair(aws, request):
         elb.get_waiter("load_balancer_available").wait(LoadBalancerArns=[created["alb"]])
         tls, listener_security = None, {}
         if use_tls:
-            leaf, key, ca = _private_alb_certificate(balancer["DNSName"])
+            leaf, key, ca = private_edge_certificate(balancer["DNSName"])
             certificate = acm.import_certificate(Certificate=leaf, PrivateKey=key, CertificateChain=ca,
                                                  Tags=aws["tags"])["CertificateArn"]
             created["certificate"] = certificate

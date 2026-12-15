@@ -12,10 +12,13 @@ and are never printed.
 import base64
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import shlex
+import ssl
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 import urllib.error
 import urllib.request
@@ -430,11 +433,12 @@ def gcp_lb_pair(gcp, gcp_rest):
     address only (Cloud Armor), whose URL map sends everything to the source
     side; each side is a Cloud Run service reachable only through load
     balancers, answering with a run-unique token."""
-    from aws_fixtures import http_marker
+    from aws_fixtures import http_marker, private_edge_certificate
+    from qualification_runtime import private_file
 
     run, region = gcp["run"], gcp["region"]
     base = f"sova-test-{{}}-{run}-{suffix()}"
-    names = {k: base.format(k) for k in ("armor", "map", "proxy", "rule")}
+    names = {k: base.format(k) for k in ("armor", "map", "proxy", "rule", "ip", "cert")}
     tokens = {side: f"sova-{run}-{side}-{secrets.token_hex(6)}" for side in ("src", "tgt")}
     me = urllib.request.urlopen("https://checkip.amazonaws.com", timeout=10).read().decode()
     made = []
@@ -467,19 +471,32 @@ def gcp_lb_pair(gcp, gcp_rest):
                    f"--security-policy={names['armor']}")
             backends[side] = backend
         compute("url-maps", "create", names["map"], f"--default-service={backends['src']}")
-        compute("target-http-proxies", "create", names["proxy"], f"--url-map={names['map']}")
+        compute("addresses", "create", names["ip"], "--global", "--ip-version=IPV4")
+        address = gcloud(gcp, "compute", "addresses", "describe", names["ip"], "--global")["address"]
+        leaf, key, ca = private_edge_certificate(address)
+        with TemporaryDirectory(prefix="sova-gcp-edge-") as directory:
+            certificate_file = Path(directory) / "server.pem"
+            key_file = Path(directory) / "server-key.pem"
+            private_file(certificate_file, leaf.decode())
+            private_file(key_file, key.decode())
+            compute("ssl-certificates", "create", names["cert"], "--global",
+                    f"--certificate={certificate_file}", f"--private-key={key_file}")
+        compute("target-https-proxies", "create", names["proxy"], "--global", f"--url-map={names['map']}",
+                f"--ssl-certificates={names['cert']}")
         compute("forwarding-rules", "create", names["rule"], "--global",
                 "--load-balancing-scheme=EXTERNAL_MANAGED",
-                f"--target-http-proxy={names['proxy']}", "--ports=80")
-        address = gcloud(gcp, "compute", "forwarding-rules", "describe", names["rule"],
-                         "--global")["IPAddress"]
-        url = f"http://{address}/"
+                f"--target-https-proxy={names['proxy']}", f"--address={names['ip']}", "--ports=443")
+        rule = gcloud(gcp, "compute", "forwarding-rules", "describe", names["rule"], "--global")
+        assert rule["IPAddress"] == address and rule["IPProtocol"] == "TCP" and rule["portRange"] in ("443", "443-443")
+        assert rule["target"].endswith(f"/global/targetHttpsProxies/{names['proxy']}")
+        url = f"https://{address}/"
+        tls = ssl.create_default_context(cadata=ca.decode())
         deadline = time.monotonic() + 900
-        while http_marker(url, tokens) != "src":  # a new load balancer comes up over minutes
+        while http_marker(url, tokens, tls=tls) != "src":  # the new HTTPS listener propagates
             assert time.monotonic() < deadline, "the load balancer did not start serving"
             time.sleep(10)
         yield {"rest": gcp_rest, "url_map": names["map"], "backends": backends, "url": url,
-               "tokens": tokens}
+               "tokens": tokens, "tls": tls}
     finally:
         for args in reversed(made):
             if args[0] == "run":
@@ -487,7 +504,7 @@ def gcp_lb_pair(gcp, gcp_rest):
                        check=False)
                 continue
             kind, _, name = args[:3]
-            scope = (["--global"] if kind in ("backend-services", "url-maps",
-                                              "target-http-proxies", "forwarding-rules")
+            scope = (["--global"] if kind in ("backend-services", "url-maps", "addresses", "ssl-certificates",
+                                              "target-https-proxies", "forwarding-rules")
                      else [f"--region={region}"] if kind == "network-endpoint-groups" else [])
             gcloud(gcp, "compute", kind, "delete", name, *scope, check=False)
