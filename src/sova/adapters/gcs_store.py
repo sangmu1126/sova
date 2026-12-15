@@ -341,14 +341,14 @@ class GcsS3Client:
             raise ContractError(f"Unsupported listing on GCS: {name}")
         return _Pages(pages)
 
-    def _list(self, bucket, **params):
+    def _list_pages(self, bucket, **params):
         try:
             for page in self.rest.page_documents(f"{self._bucket_url(bucket)}/o",
                                                  params={"maxResults": 1000, **params}):
                 items = page.get("items", [])
                 if type(items) is not list or len(items) > 1000 or any(type(obj) is not dict for obj in items):
                     raise ContractError("Invalid GCS object inventory page")
-                yield items
+                yield items, bool(page.get("nextPageToken"))
         except GcpApiError as error:
             if error.status == 404:
                 raise _error(404, "NoSuchBucket", "ListObjects") from None
@@ -358,14 +358,19 @@ class GcsS3Client:
                 raise _error(412, "PreconditionFailed", "ListObjects") from None
             raise
 
+    def _list(self, bucket, **params):
+        for items, _ in self._list_pages(bucket, **params):
+            yield items
+
     def _objects(self, Bucket, Prefix=None):  # noqa: N803
-        for items in self._list(Bucket, **({"prefix": Prefix} if Prefix else {})):
-            yield {"Contents": [{"Key": o["name"], "Size": int(o.get("size", 0))}
-                                for o in items]}
+        for items, truncated in self._list_pages(Bucket, **({"prefix": Prefix} if Prefix else {})):
+            yield {"Name": Bucket, "IsTruncated": truncated,
+                   "Contents": [{"Key": o["name"], "Size": int(o.get("size", 0))} for o in items]}
 
     def _versions(self, Bucket):  # noqa: N803
-        for items in self._list(Bucket, versions="true"):
-            yield {"Versions": [{"Key": o["name"], "VersionId": o["generation"],
+        for items, truncated in self._list_pages(Bucket, versions="true"):
+            yield {"Name": Bucket, "IsTruncated": truncated,
+                   "Versions": [{"Key": o["name"], "VersionId": o["generation"],
                                  "IsLatest": "timeDeleted" not in o} for o in items],
                    "DeleteMarkers": []}  # GCS keeps no delete markers
 
@@ -397,7 +402,7 @@ class GcsS3Client:
             if len(uploads) > 1000 or any(not item["Key"] or not item["UploadId"] for item in uploads):
                 raise ContractError("Malformed GCS multipart upload record")
             if truncated == "false":
-                yield {"Uploads": uploads}
+                yield {"Bucket": Bucket, "IsTruncated": False, "Uploads": uploads}
                 return
             continuation = (root.findtext("{*}NextKeyMarker"), root.findtext("{*}NextUploadIdMarker"))
             if (not all(continuation) or continuation in seen
@@ -405,7 +410,7 @@ class GcsS3Client:
                 raise ContractError("Invalid or repeated GCS multipart inventory marker")
             seen.add(continuation)
             marker = dict(zip(("key-marker", "upload-id-marker"), continuation, strict=True))
-            yield {"Uploads": uploads}
+            yield {"Bucket": Bucket, "IsTruncated": True, "Uploads": uploads}
         raise ContractError("GCS multipart inventory has too many pages")
 
 

@@ -41,7 +41,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, PaginationError
 
 from sova.adapters.evidence_bounds import bounded
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
@@ -54,6 +54,8 @@ _HEADERS = ("ContentType", "CacheControl", "ContentDisposition", "ContentEncodin
             "ContentLanguage")
 _LOCK = ("ObjectLockMode", "ObjectLockRetainUntilDate", "ObjectLockLegalHoldStatus")
 _CHUNK = 1 << 20
+_MAX_PAGES = 1024
+_MAX_ROWS_PER_PAGE = 1000
 
 
 class _TooMany(ContractError):
@@ -182,19 +184,42 @@ class S3OfflineCopyAdapter:
 
     def _keys(self, side):
         keys = set()
-        pages = self._client(side).get_paginator("list_objects_v2").paginate(
-            Bucket=self._bucket(side))
-        for index, page in enumerate(pages, start=1):
-            if index > 1024 or type(page) is not dict or type(page.get("Contents", [])) is not list:
-                raise _UncertainInventory("Object listing shape or page count differs")
-            for row in page.get("Contents", []):
-                key = row.get("Key") if type(row) is dict else None
-                if type(key) is not str or not key or key in keys:
+        for (rows,) in self._inventory_pages(side, "list_objects_v2", "Contents"):
+            for row in rows:
+                key = self._row_identifier(row, "Key")
+                if key in keys:
                     raise _UncertainInventory("Object listing does not identify each object once")
                 keys.add(key)
                 if len(keys) > self.max_objects:
                     raise _TooMany
         return sorted(keys)
+
+    def _inventory_pages(self, side, operation, *fields):
+        bucket = self._bucket(side)
+        name_field = "Bucket" if operation == "list_multipart_uploads" else "Name"
+        pages = self._client(side).get_paginator(operation).paginate(Bucket=bucket)
+        truncated = True
+        try:
+            for index, page in enumerate(pages, start=1):
+                if (not truncated or index > _MAX_PAGES or type(page) is not dict
+                        or page.get(name_field) != bucket or type(page.get("IsTruncated")) is not bool):
+                    raise _UncertainInventory("Object inventory page identity or completeness differs")
+                rows = [page.get(field, []) for field in fields]
+                if any(type(group) is not list for group in rows) or sum(map(len, rows)) > _MAX_ROWS_PER_PAGE:
+                    raise _UncertainInventory("Object inventory page size or shape differs")
+                truncated = page["IsTruncated"]
+                yield rows
+        except PaginationError as error:
+            raise _UncertainInventory("Object inventory cursor could not advance") from error
+        if truncated:
+            raise _UncertainInventory("Object inventory ended before its final page")
+
+    @staticmethod
+    def _row_identifier(row, field):
+        value = row.get(field) if type(row) is dict else None
+        if type(value) is not str or not 1 <= len(value) <= 2048:
+            raise _UncertainInventory("An object inventory row lacks its identity")
+        return value
 
     def _object(self, side, key):
         client, bucket = self._client(side), self._bucket(side)
@@ -228,21 +253,36 @@ class S3OfflineCopyAdapter:
 
     def _uploads(self, side):
         if not self._exists(side):
-            return []
-        pages = self._client(side).get_paginator("list_multipart_uploads").paginate(
-            Bucket=self._bucket(side))
-        return sorted(u["Key"] for page in pages for u in page.get("Uploads", ()))
+            raise _UncertainInventory("Cannot verify pending uploads on a missing bucket")
+        uploads = set()
+        for (rows,) in self._inventory_pages(side, "list_multipart_uploads", "Uploads"):
+            for row in rows:
+                upload = (self._row_identifier(row, "Key"), self._row_identifier(row, "UploadId"))
+                if upload in uploads:
+                    raise _UncertainInventory("Object inventory repeated an in-progress upload")
+                uploads.add(upload)
+        return len(uploads)
 
-    def _history(self, side):
+    def _history(self, side, active_keys):
         """Noncurrent versions and delete markers a current-state copy loses."""
-        if self._versioning(side) == "Disabled":
-            return {"noncurrent_versions": 0, "delete_markers": 0}
+        versions, latest, active = set(), set(), set()
         noncurrent = markers = 0
-        pages = self._client(side).get_paginator("list_object_versions").paginate(
-            Bucket=self._bucket(side))
-        for page in pages:
-            noncurrent += sum(1 for v in page.get("Versions", ()) if not v["IsLatest"])
-            markers += len(page.get("DeleteMarkers", ()))
+        for objects, deletions in self._inventory_pages(side, "list_object_versions", "Versions", "DeleteMarkers"):
+            for rows, deleted in ((objects, False), (deletions, True)):
+                for row in rows:
+                    key, version = (self._row_identifier(row, field) for field in ("Key", "VersionId"))
+                    current = row.get("IsLatest")
+                    if type(current) is not bool or (key, version) in versions or (current and key in latest):
+                        raise _UncertainInventory("Object inventory version identity or order differs")
+                    versions.add((key, version))
+                    markers += deleted
+                    noncurrent += not deleted and not current
+                    if current:
+                        latest.add(key)
+                        if not deleted:
+                            active.add(key)
+        if active != active_keys:
+            raise _UncertainInventory("Current objects and latest versions differ")
         return {"noncurrent_versions": noncurrent, "delete_markers": markers}
 
     def _sync_tags(self):
@@ -255,7 +295,7 @@ class S3OfflineCopyAdapter:
             raise
         return list(tags)
 
-    def _compare(self):
+    def _compare(self, *, include_history=False):
         self._require_ordinary_copy()
         source, target = self._inventory("source"), self._inventory("target")
         if source is None or target is None:
@@ -268,8 +308,13 @@ class S3OfflineCopyAdapter:
         digest = {side: hashlib.sha256(canonical_json(
             {"objects": inventory}, limit=1 << 30).encode()).hexdigest()
             for side, inventory in (("source", source), ("target", target))}
-        return not differing, {"objects": [len(source), len(target)], "sha256": digest,
-                               "differing": differing}
+        detail = {"objects": [len(source), len(target)], "sha256": digest, "differing": differing}
+        if not include_history:
+            return not differing, detail
+        history = self._history("source", set(source))
+        kept = self.accept_history_loss or not any(history.values())
+        return not differing and kept, {**detail, "source_history": history,
+                                        "history_loss_accepted": self.accept_history_loss}
 
     # -- actions ---------------------------------------------------------------
     def _stage_target(self):
@@ -308,7 +353,7 @@ class S3OfflineCopyAdapter:
     def _check_verify_return_target(self):
         staged, detail = self._check_stage_target()
         uploads = self._uploads("target")
-        return staged and not uploads, {**detail, "pending_upload_count": len(uploads)}
+        return staged and not uploads, {**detail, "pending_upload_count": uploads}
 
     def _start_sync(self):
         self._copy()
@@ -336,7 +381,7 @@ class S3OfflineCopyAdapter:
         denied = self._access("source").denied(self.writers, by="FenceWrites")
         uploads = self._uploads("source")
         return all(denied.values()) and not uploads, {
-            "source_writers_fenced": denied, "pending_upload_count": len(uploads)}
+            "source_writers_fenced": denied, "pending_upload_count": uploads}
 
     def _copy(self):
         self._require_ordinary_copy()
@@ -393,11 +438,7 @@ class S3OfflineCopyAdapter:
         return None  # measurement only; the readback is the comparison
 
     def _check_verify_final_state(self):
-        equal, detail = self._compare()
-        history = self._history("source") if self._exists("source") else {}
-        kept = self.accept_history_loss or not any(history.values())
-        return equal and kept, {**detail, "source_history": history,
-                                "history_loss_accepted": self.accept_history_loss}
+        return self._compare(include_history=True)
 
     def _activate_target(self):
         self._require_ordinary_copy()

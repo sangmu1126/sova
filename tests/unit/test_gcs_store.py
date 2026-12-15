@@ -251,7 +251,8 @@ def test_object_inventory_refuses_repeated_provider_pagination():
 
     store.request = repeated
     pages = GcsS3Client(rest(store)).get_paginator("list_objects_v2").paginate(Bucket="orders-src")
-    assert next(pages) == {"Contents": [{"Key": "order", "Size": 12}]}
+    assert next(pages) == {"Name": "orders-src", "IsTruncated": True,
+                           "Contents": [{"Key": "order", "Size": 12}]}
     with pytest.raises(ContractError, match="repeated provider page token"):
         next(pages)
     assert calls == [None, "cursor"]
@@ -283,6 +284,8 @@ def test_multipart_inventory_requires_an_exact_bucket_and_advanced_cursor():
     page = _xml_upload_page(truncated="true", markers=marker, upload=first)
     calls = []
     accepted = list(_xml_inventory(iter((page, _xml_upload_page(upload=second))), calls))
+    assert [(group["Bucket"], group["IsTruncated"]) for group in accepted] == [
+        ("orders-src", True), ("orders-src", False)]
     assert [item["UploadId"] for group in accepted for item in group["Uploads"]] == ["upload1", "upload2"]
     assert calls == [{"uploads": ""}, {"uploads": "", "key-marker": "orders", "upload-id-marker": "upload1"}]
     calls.clear()

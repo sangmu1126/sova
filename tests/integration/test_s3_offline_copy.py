@@ -99,10 +99,52 @@ def test_repeated_objects_across_pages_do_not_establish_inventory_equality(world
     class RepeatedResults:
         def paginate(self, **params):
             local, = pager("list_objects_v2").paginate(**params)
-            yield local
-            yield {"Contents": local["Contents"][:1]}
+            yield {**local, "IsTruncated": True}
+            yield {**local, "Contents": local["Contents"][:1]}
 
     monkeypatch.setattr(client, "get_paginator", lambda name: RepeatedResults() if name == "list_objects_v2" else pager(name))
+    result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
+    assert result.status == EffectStatus.UNKNOWN
+    assert result.evidence["reason"] == "object inventory incomplete or ambiguous"
+
+
+@pytest.mark.parametrize("fault", ["absent", "truncated", "foreign_bucket"])
+def test_incomplete_upload_list_does_not_establish_source_fence(world, monkeypatch, fault):
+    run(world, "copy_content")
+    adapter = world.adapter()
+    source, bucket = adapter.sides["source"][:2]
+    real = source.get_paginator
+    empty, = real("list_multipart_uploads").paginate(Bucket=bucket)
+    assert empty["IsTruncated"] is False and not empty.get("Uploads")
+
+    class IncompleteResults:
+        def paginate(self, **_):
+            if fault == "truncated":
+                yield {**empty, "IsTruncated": True}
+            if fault == "foreign_bucket":
+                yield {**empty, "Bucket": "different-bucket"}
+
+    monkeypatch.setattr(source, "get_paginator", lambda name: IncompleteResults()
+                        if name == "list_multipart_uploads" else real(name))
+    assert readback(adapter, "fence_source_writes") == EffectStatus.UNKNOWN
+    with pytest.raises(ContractError, match="Object inventory"):
+        apply(adapter, "activate_target")
+    assert not world.can_write("target", "app")
+
+
+def test_object_versions_must_account_for_the_actual_current_objects(world, monkeypatch):
+    run(world, "copy_content")
+    adapter = world.adapter()
+    source = adapter.sides["source"][0]
+    real = source.get_paginator
+
+    class IncompleteVersions:
+        def paginate(self, **params):
+            for page in real("list_object_versions").paginate(**params):
+                yield {**page, "Versions": []}
+
+    monkeypatch.setattr(source, "get_paginator", lambda name: IncompleteVersions()
+                        if name == "list_object_versions" else real(name))
     result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
     assert result.status == EffectStatus.UNKNOWN
     assert result.evidence["reason"] == "object inventory incomplete or ambiguous"
