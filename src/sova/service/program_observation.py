@@ -10,13 +10,13 @@ from psycopg.types.json import Jsonb
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
-from sova.adapters.postgres_effects import read_handoff_admission_window, read_handoff_source_fence
+from sova.adapters.postgres_effects import read_confirmed_handoff_steps, read_handoff_admission_window, read_handoff_source_fence
 from sova.adapters.postgres_governance import PostgresSecurityHolds, lock_security_hold_set
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_operations import PostgresOperationRepository
 from sova.adapters.postgres_registrations import lock_service_contract
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
-from sova.domain.contracts import ContractError, EffectCommand, canonical_json, digest, identifier, utc
+from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 from sova.domain.evidence import Gate, VerificationResult
 from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
@@ -210,9 +210,7 @@ def _envelopes(lifecycle, application, channels, spec, availability, *, connecti
     return result, completions, issues
 
 
-def _require_handoff_evidence_order(conn, document, operation, program, gate, evidence):
-    if gate < Gate.PREFLIGHT:
-        return
+def _require_handoff_evidence_order(conn, document, plan, program, gate, evidence):
     by_kind = {step["kind"]: step["operation_id"] for step in document["operations"]}
     required = {"migration:single-writer": by_kind["fence_source_writes"],
                 "migration:final-data": by_kind["verify_final_state"],
@@ -220,15 +218,13 @@ def _require_handoff_evidence_order(conn, document, operation, program, gate, ev
     if gate == Gate.POSTFLIGHT:
         required.update((item.obligation.obligation_id, by_kind["commit_route"])
                         for item in program.requirements if item.obligation.due_gate == Gate.POSTFLIGHT)
-    receipts = dict(conn.execute("""SELECT command_document->>'step_id', observation_document->>'observed_at'
-                   FROM sova_control.effects WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
-                     AND status='confirmed_applied' AND command_document->>'step_id'=ANY(%s::text[])""",
-                  (document["tenant_id"], document["service_id"], operation, sorted(set(required.values())))).fetchall())
-    for record in evidence:
-        if record.obligation_id not in required:
-            continue
-        time = receipts.get(required[record.obligation_id])
-        if time is None or not utc(datetime.fromisoformat(time)) <= record.observed_at:
+    relevant = [(record, required[record.obligation_id]) for record in evidence if record.obligation_id in required]
+    if not relevant:
+        return
+    confirmations = read_confirmed_handoff_steps(conn, plan, {step_id for _, step_id in relevant})
+    for record, step_id in relevant:
+        confirmation = confirmations.get(step_id)
+        if confirmation is None or record.observed_at < confirmation[2]:
             raise ContractError("Program evidence predates its required handoff step")
 
 
@@ -295,11 +291,12 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                              if item.evidence.observed_at >= program.issued_at)
             if released_at is not None and any(record.observed_at <= released_at for record in evidence):
                 raise ContractError("Program evidence must be collected after the latest security hold release")
-            _require_handoff_evidence_order(conn, document, operation, program, gate, evidence)
+            if gate >= Gate.PREFLIGHT:
+                plan = lifecycle._get_plan(conn, application, operation)
+                _require_handoff_evidence_order(conn, document, plan, program, gate, evidence)
             if not program.assess(evidence, gate, now=now)["gate_accepted"]:
                 raise ContractError("Required program observations have not passed")
             if gate == Gate.POSTFLIGHT:
-                plan = lifecycle._get_plan(conn, application, operation)
                 if not _completion_matches_window(conn, plan,
                         (completions.get(record.evidence_id, {}) for record in evidence)):
                     raise ContractError("Independent client receipts must match the durable write window")
@@ -339,21 +336,14 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
             return "cutover_unverified", None, None
         if operation.state.security_hold or PostgresSecurityHolds(lifecycle.connect, tenant_id=tenant)._active(conn, application):
             return "active_security_hold", None, None
-        effects = conn.execute("""SELECT fingerprint, command_document, observation_document
-                  FROM sova_control.effects WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
-                    AND status='confirmed_applied' AND command_document->>'step_id'=%s LIMIT 2""",
-                               (tenant, application, plan_id, run["cutover_operation_id"])).fetchall()
-        if len(effects) != 1:
+        plan = lifecycle._get_plan(conn, application, plan_id)
+        if plan.fingerprint != plan_digest:
             return "cutover_unverified", None, None
-        fingerprint, command_doc, observation = effects[0]
-        command = EffectCommand.from_document(command_doc)
-        if ((command.operation_id, command.plan_digest, command.fingerprint, command.action,
-             command.scope.tenant_id, command.scope.application_id)
-                != (plan_id, plan_digest, fingerprint, "commit_route", tenant, application)
-                or observation["status"] != "confirmed_applied"
-                or observation["command_digest"] != fingerprint or observation["scope"] != command_doc["scope"]):
+        route_step = run["cutover_operation_id"]
+        confirmation = read_confirmed_handoff_steps(conn, plan, {route_step}).get(route_step)
+        if confirmation is None:
             return "cutover_unverified", None, None
-        cutover_at = utc(datetime.fromisoformat(observation["observed_at"]))
+        fingerprint, observation, cutover_at = confirmation
         if not program.issued_at <= cutover_at <= observed_at:
             return "cutover_unverified", None, None
         if (current.state != HandoffState.HANDOFF_COMPLETE or current.owner_environment != current.target_environment
@@ -368,9 +358,6 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
         if any(utc(datetime.fromisoformat(row["proof"]["observed_at"])) < cutover_at
                for area in report["areas"] for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT):
             return "postcheck_unverified", None, None
-        plan = lifecycle._get_plan(conn, application, plan_id)
-        if plan.fingerprint != plan_digest:
-            return "postcheck_unverified", None, None
         if not _completion_matches_window(conn, plan, (
             row.get("proof", {}).get("client_completion", {})
             for area in report["areas"] if area["id"] == MigrationArea.MIGRATION
@@ -378,7 +365,8 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
         )):
             return "postcheck_unverified", None, None
         return None, {
-            "cutover": sha256(canonical_json({"command_sha256": fingerprint, "observation": observation}, limit=131072).encode()).hexdigest(),
+            "cutover": sha256(canonical_json({"command_sha256": fingerprint, "observation": observation,
+                                             "confirmed_at": cutover_at.isoformat()}, limit=131072).encode()).hexdigest(),
             "postcheck": sha256(canonical_json({"recorded_at": finished[0].isoformat(), "authority": current.document}).encode()).hexdigest(),
         }, {
             "workload_sha256": current.unit_digest,

@@ -207,7 +207,7 @@ def prepare_program(service, registry, request, now):
     return program, signer, reference
 
 
-def publish_program_proofs(h, *, include, client_observation=None):
+def publish_program_proofs(h, *, include, client_observation=None, observed_at=None):
     program, signer, reference = h["program_gate"]
     profile = OperationalReadModels([{"tenant_id": h["tenant"], "application_id": h["app"],
                                       "health": None, "cost": None, "migration_program": {
@@ -215,7 +215,7 @@ def publish_program_proofs(h, *, include, client_observation=None):
                                           "issuers": dict(program.verifier_issuers),
                                           "contract_sha256": program.service_contract_digest,
                                       }}])
-    at = datetime.now(UTC) - timedelta(milliseconds=1)
+    at = observed_at if observed_at is not None else datetime.now(UTC) - timedelta(milliseconds=1)
     for requirement in program.requirements:
         ob = requirement.obligation
         if not include(ob):
@@ -418,6 +418,13 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         private_file(Path(parent) / "independent-program-client-report.json", private_report.decode())
         private_file(Path(parent) / "independent-program-client-observation.json", json.dumps(real_receipt))
+    cutover = by_action["commit_route"]
+    early_postflight = cutover.observation.observed_at
+    assert early_postflight < admission_window[1]
+    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+                           client_observation=(real_receipt, VerificationResult.PASS), observed_at=early_postflight)
+    with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
+        drive()
     shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
     publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(shortened, VerificationResult.PASS))

@@ -13,6 +13,7 @@ from sova.domain.contracts import (
     EffectRecord,
     EffectStatus,
     ResourceScope,
+    utc,
 )
 from sova.domain.execution import ExecutionMode
 from sova.ports.effects import EffectConflict
@@ -71,6 +72,31 @@ def read_handoff_admission_window(conn, plan, *, operation_id=None):
     """Read both write-window bounds from the control database's durable events."""
     times = _handoff_admission_times(conn, plan, {"pause_admission", "commit_route"}, operation_id=operation_id)
     return times["pause_admission"], times["commit_route"]
+
+
+def read_confirmed_handoff_steps(conn, plan, step_ids):
+    """Read only exact plan steps supported by their latest durable confirmation."""
+    rows = conn.execute(
+        """SELECT e.command_document,e.fingerprint,e.observation_document,a.recorded_at
+        FROM sova_control.effects e JOIN sova_control.effect_events a
+          USING (tenant_id,application_id,idempotency_key,revision)
+        WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
+          AND e.command_document->>'step_id'=ANY(%s::text[])
+          AND e.status='confirmed_applied' AND a.status=e.status
+          AND a.observation_document=e.observation_document LIMIT %s""",
+        (plan.tenant_id, plan.application_id, plan.plan_id, sorted(step_ids), len(step_ids) + 1),
+    ).fetchall()
+    confirmed = {}
+    for document, fingerprint, observation, recorded_at in rows:
+        command = EffectCommand.from_document(document)
+        expected = plan.command(command.step_id, operation_id=plan.plan_id, epoch=command.fencing_epoch)
+        if (command.step_id in confirmed or command.fingerprint != fingerprint or expected.fingerprint != fingerprint
+                or observation["status"] != EffectStatus.APPLIED or observation["command_digest"] != fingerprint
+                or observation["scope"] != document["scope"]):
+            raise ContractError("Durable handoff confirmation does not match the approved plan")
+        observed_at = utc(datetime.fromisoformat(observation["observed_at"]))
+        confirmed[command.step_id] = fingerprint, observation, max(observed_at, utc(recorded_at))
+    return confirmed
 
 
 class PostgresEffectJournal:
