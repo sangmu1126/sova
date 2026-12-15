@@ -171,7 +171,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     placement = os.environ.get("SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT") == "1"
     cdc = os.environ.get("SOVA_TEST_WORKSPACE_ONLINE_CDC") == "1"
     if cdc:
-        assert separate_databases and outcome == "failback" and not any((cloud_target, managed_path, linux))
+        assert separate_databases and outcome in ("complete", "failback") and not any((cloud_target, managed_path, linux))
         assert cloud is None or (cloud["provider"] == "aws" and "replication_dsn" in cloud)
     if placement:
         assert outcome == "complete" and cloud is None and cloud_target is None
@@ -339,6 +339,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         worker.wait(lambda: any(e["event"] == "drive_returned" and
                             e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()),
                             timeout=45 if cloud or managed_path else 20)
+                        report["forward_profile_stabilization_completed"] = True
                     else:
                         worker.wait(lambda: any(e["event"] == "fixture_stop_before_stabilization"
                             for e in worker.events()), timeout=45 if cloud else 20)

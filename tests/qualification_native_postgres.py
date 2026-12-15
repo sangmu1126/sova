@@ -288,7 +288,7 @@ def main(argv=None):
     parser.add_argument("--journey-independent-placement", action="store_true",
                         help="Read and publish independent placement observations in the owned browser journey")
     parser.add_argument("--journey-online-cdc", action="store_true",
-                        help="Observe a TLS logical catch-up before fencing in the owned browser failback journey")
+                        help="Observe TLS logical catch-up before the owned browser cutover")
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
@@ -386,7 +386,7 @@ def main(argv=None):
             or not args.journey_private_managed_peers.is_absolute()
             or not args.journey_private_managed_peers.is_file()):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
-    if args.journey_online_cdc and ((args.suite, args.journey_case) != ("journey", "failback")
+    if args.journey_online_cdc and (args.suite != "journey" or args.journey_case not in ("complete", "failback")
             or not args.journey_haproxy or (clouds and (set(clouds) != {"source"} or providers != {"aws"}))
             or linux_db or args.journey_private_managed_peers):
         parser.error("Online CDC requires a native local target and local or dedicated AWS source with HAProxy")
@@ -1117,11 +1117,15 @@ def main(argv=None):
                     ))
                     browser_verified &= report["private_managed_browser_verified"]
                 if args.journey_online_cdc:
+                    continued_to_stabilization = args.journey_case == "complete"
                     report["browser_verified_online_cdc"] = journey.get("online_sync") == {
                         "writes_confirmed_while_syncing": 3, "read_back_before_fence": 3,
                         "logical_stream_tls": True, "replication_objects_removed": True,
-                    } and journey["measurement"]["counts"]["confirmed_requests"] == 7
+                    } and (journey["measurement"]["counts"]["confirmed_requests"] == (6 if continued_to_stabilization else 7)
+                           and journey.get("forward_profile_stabilization_completed") is continued_to_stabilization)
                     browser_verified &= report["browser_verified_online_cdc"]
+                    report["online_cdc_forward_stabilization_verified"] = bool(
+                        report["browser_verified_online_cdc"] and continued_to_stabilization)
                     if clouds:
                         report["aws_scoped_cdc_reader_verified"] = journey.get("aws_scoped_cdc_reader_verified") is True
                         browser_verified &= report["aws_scoped_cdc_reader_verified"]
