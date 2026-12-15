@@ -63,8 +63,9 @@ def test_ai_dispatch_upgrade_preserves_receipts_replay_and_budgets(monkeypatch):
             (tenant_id,application_id,request_id,validated_at)
             VALUES(%s,%s,'legacy-validated',clock_timestamp()) RETURNING validated_at""", (primary, APP)).fetchone()[0]
 
-    with psycopg.connect(dsn) as admin:
+    with psycopg.connect(dsn) as admin, admin.transaction():
         assert schema.apply(admin) == list(migrations[len(previous):])
+        schema.grant_runtime(admin, role)
         assert schema.apply(admin) == []
         checksums = dict(admin.execute("SELECT name,sha256 FROM sova_control.schema_migrations"))
         assert checksums == {name: sha256(schema.text_of(name).encode()).hexdigest() for name in migrations}

@@ -99,7 +99,7 @@ def migrate(env=os.environ):
 
     dsn, role = _secret("SOVA_MIGRATION_DATABASE_URL_FILE", env), _required(
         "SOVA_RUNTIME_ROLE", env)
-    with psycopg.connect(dsn, connect_timeout=10) as conn:
+    with psycopg.connect(dsn, connect_timeout=10) as conn, conn.transaction():
         applied = schema.apply(conn)
         schema.grant_runtime(conn, role)
         observer_role = env.get("SOVA_RECOVERY_OBSERVER_ROLE")

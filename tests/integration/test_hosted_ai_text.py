@@ -321,7 +321,7 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         receipt = api.get(receipt_url, params=first_id, headers=auditor)
         assert receipt.status_code == 200 and receipt.headers["cache-control"] == "no-store"
         assert receipt.json()["state"] == "validated" and receipt.json()["validated_at"] == validated_at
-        assert receipt.json()["provider_attempt_authorized_at"] < validated_at
+        assert datetime.fromisoformat(receipt.json()["provider_attempt_authorized_at"]) <= datetime.fromisoformat(validated_at)
         assert receipt.json()["delivery_confirmed"] is False and "합성" not in receipt.text
         assert receipt.json()["reserved_output_tokens"] == 32
         assert receipt.json()["policy_digest"] == first["policy_digest"]

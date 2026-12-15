@@ -183,5 +183,5 @@ class PostgresAIDispatch:
                 "reserved_at": reserved.isoformat(), "validated_at": validated.isoformat() if validated else None,
                 "policy_digest": digest(policy), "deployment_revision": digest(deployment),
                 "reserved_output_tokens": output_tokens, "reserved_input_bytes": input_bytes,
-                "provider_attempt_authorized_at": attempted.isoformat() if attempted else None,
+                "provider_attempt_authorized_at": utc(attempted).isoformat() if attempted else None,
                 "state": "validated" if validated else "reserved", "delivery_confirmed": False}
