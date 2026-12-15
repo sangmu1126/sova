@@ -11,26 +11,20 @@ from pathlib import Path
 import re
 import signal
 import subprocess
-from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
-import psycopg
 from psycopg.conninfo import make_conninfo
 
 from gcp_rke2_canary import daemon, reserve, source_host_key, vm_ssh
 from gcp_trial_source import CLIENT_USER, LABEL, PROJECT, REGION, ZONE, Source, cloud, save, stop
-from handoff_drive import run_handoff
-from managed_postgres import managed_business
-from postgres_business import TABLES
-from qualification_native_postgres import start
+from managed_db_qualification import qualify_local_destination
 from qualify_aws_gcp import GCE_IMAGE
 from sova.adapters.gcp_cloud_sql_inventory import CloudSqlBinding, inventory_cloud_sql
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ResourceScope
-from sova.domain.handoff_authority import HandoffState
 
 
 _ENDPOINT = "https://sqladmin.googleapis.com/v1/projects/"
@@ -198,30 +192,6 @@ def server_trust(trial, row):
     return dns, ca_file
 
 
-def handoff_to_local(remote, local, control, result):
-    """Use the real platform migration adapter with individual source/target reads."""
-    world = managed_business(local, remote, uuid4().hex)
-    try:
-        def availability(data):
-            data["spec"]["availability"]["max_write_admission_pause_ms"] = 60_000
-
-        run = run_handoff(control, datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
-        if run["record"].state != HandoffState.HANDOFF_COMPLETE:
-            raise RuntimeError(f"Managed PostgreSQL handoff stopped in {run['record'].state}: {run['record'].reason}")
-        probes = run["probes"]
-        result["all_table_fingerprints_match"] = all(probes.content_equal(table)[0] for table, _ in TABLES)
-        result["source_writes_denied"] = probes.write_denied("source")[0]
-        result["single_writer"] = probes.single_writer()[0]
-        result["source_and_target_tls_verified"] = all(probes.transport_encrypted(side)[0] for side in ("source", "target"))
-        with world["connect_as"](world["names"]["tgt"], world["app"]) as conn:
-            result["destination_accepts_new_orders"] = conn.execute(
-                "INSERT INTO orders VALUES (99,'private-trial-customer','new-order',990) RETURNING id").fetchone()[0] == 99
-        result["handoff_passed"] = all(result[key] for key in ("all_table_fingerprints_match", "source_writes_denied",
-            "single_writer", "source_and_target_tls_verified", "destination_accepts_new_orders"))
-    finally:
-        world["release"]()
-
-
 def client_configuration():
     token = subprocess.run(["gcloud", "auth", "print-access-token", "--quiet"], check=True, capture_output=True,
                            text=True, timeout=30).stdout.strip()
@@ -306,31 +276,11 @@ def main():
             remote = make_conninfo(host=dns, hostaddr="127.0.0.1", port=database_port, dbname="postgres",
                                    user="postgres", password=password, sslmode="verify-full", sslrootcert=str(ca),
                                    connect_timeout=7, gssencmode="disable")
-            with TemporaryDirectory(prefix="sova-clsql-native-") as temp, ExitStack() as stack:
+            with ExitStack() as stack:
                 stack.enter_context(daemon(iap, output / "iap.log", (iap_port,)))
                 stack.enter_context(daemon([*ssh, "-N", "-L", f"127.0.0.1:{database_port}:{address}:5432", destination],
                                            output / "psc-ssh.log", (database_port,)))
-                def check_tls():
-                    with psycopg.connect(remote) as conn:
-                        if conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() != (True,):
-                            raise RuntimeError("Cloud SQL did not confirm the PostgreSQL TLS channel")
-
-                check_tls()
-                for options in ({"sslmode": "disable"}, {"host": "wrong-managed-database.invalid"}):
-                    try:
-                        with psycopg.connect(remote, **options):
-                            raise RuntimeError("Cloud SQL accepted a connection without its registered TLS identity")
-                    except psycopg.OperationalError:
-                        continue
-                check_tls()
-                result["tls_negative_controls_denied"] = True
-                stopped, transport = {}, {}
-                options = {"pg": args.postgres_bin, "output": output, "env": os.environ.copy(),
-                           "stopped": stopped, "transport_denials": transport}
-                control = start(Path(temp), "control", stack, **options)
-                local = start(Path(temp), "target", stack, **options)
-                handoff_to_local(remote, local, control, result)
-            result["native_database_removed"] = not Path(temp).exists() and all(stopped.values())
+                qualify_local_destination(remote, args.postgres_bin, output, result)
         finally:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, signal.SIG_IGN)
