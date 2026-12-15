@@ -55,6 +55,8 @@ trace는 샘플링되고 일부 요청은 계측되지 않을 수 있다. 관측
 
 ### 클라우드별 FOCUS 청구 자료
 
+2026년 12월 16일에 이전 개인 AWS·GCP 시험의 귀속을 다시 조회했다. AWS는 시험 실행 ID를 담은 비용 태그가 비활성이고, GCP는 등록 프로젝트에 현재 신원으로 조회할 수 있는 내보내기 데이터셋이 없었다. 두 공급자의 귀속 금액을 미확인으로 유지했다. 이 조회에는 기존 시험 기록의 계정·프로젝트를 대조해 사용했으며 리소스 생성과 청구 설정 변경은 없었다. [AWS 비용 할당 태그](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html) · [Google Cloud 결제 내보내기](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-setup)
+
 같은 운영 구간을 비교할 때에는 각 환경의 등록에 `charge_window: {"start": "<시작 시각>", "end": "<종료 시각>"}`와 `environment_tag`를 함께 지정한다. 시작은 포함하고 종료는 제외한다. 이 경우 CSV에서 `ChargePeriodStart`와 `ChargePeriodEnd`를 내보내고, 앱·테넌트·환경 태그가 모두 일치한 행을 사용한다. 월별 청구서 기간과 실제 과금 구간은 따로 보여 준다. [FOCUS 과금 구간](https://focus.finops.org/docs/specification/v1-2/features/data-granularity/)
 
 등록 구간에 완전히 들어온 금액만 합산한다. 경계에 걸친 행을 나눌 기준이 없으면 해당 환경의 비용을 미확인으로 둔다. 공급자별 약정·환불·공유 자원 등 장기간 과금은 승인된 배분 자료가 필요하다. 이전 기간이나 다른 환경의 요금을 합치지 않으며, 파일과 구간이 바뀐 집계는 기존 등록으로 읽을 수 없다.
