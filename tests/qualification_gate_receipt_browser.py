@@ -18,7 +18,7 @@ from sova.service.auth import BearerAuthenticator
 from sova.service.web import mount_workspace
 
 
-def check_gate_receipt_in_browser(handoff, receipt):
+def check_gate_receipt_in_browser(handoff, receipt, observations):
     evidence_root = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     directory = evidence_root / "gate-history-browser"
     directory.mkdir(mode=0o700)
@@ -34,12 +34,14 @@ def check_gate_receipt_in_browser(handoff, receipt):
 
             audience = "sova-control-plane"
             authenticate = BearerAuthenticator(issuer=idp["issuer"], audience=audience, fetch_jwks=jwks)
-            api = create_app(handoff["plane"], authenticate)
+            api = create_app(handoff["plane"], authenticate, operational_reads=observations)
             mount_workspace(api, root=context.environment["SOVA_CONSOLE_ROOT"], origin=origin, issuer=idp["issuer"],
                             client_id=CLIENT, tenant_id=handoff["tenant"], audience=audience)
             front.mount("/", api)
+            program, _, reference = handoff["program_gate"]
             config = {"origin": origin, "identityOrigin": idp["origin"], "user": idp["users"]["approver"],
                       "application": handoff["app"], "plan": handoff["plan"].plan_id, "receipt": receipt["receipt_sha256"],
+                      "program": program.fingerprint, "run": reference.run_id,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"], "directory": str(directory),
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"]}
             completed = subprocess.run([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],

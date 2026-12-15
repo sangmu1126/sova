@@ -50,12 +50,24 @@ try {
   await detail.getByText("목적지 활성화 전", { exact: true }).waitFor();
   await detail.getByText(config.receipt, { exact: true }).waitFor();
   await detail.screenshot({ path: join(config.directory, "recorded-gate.png") });
+  phase = "bound-current-evidence";
+  const current = page.waitForResponse((candidate) => new URL(candidate.url()).pathname.endsWith("/migration-readiness"));
+  await page.getByText("현재 계획의 검증 근거", { exact: true }).click();
+  const decision = await current;
+  const observation = await decision.json();
+  if (decision.status() !== 200 || observation.report?.program_digest !== config.program ||
+      observation.report?.run_verification?.run_id !== config.run || observation.report.execution_authorized !== false)
+    throw new Error("Current evidence is not bound to the selected plan");
+  const program = page.getByRole("region", { name: "여섯 영역 검증 의무" });
+  await program.getByLabel("동일 실행 검증").getByText(config.run, { exact: true }).waitFor();
+
   await page.setViewportSize({ width: 390, height: 820 });
   const wraps = await detail.evaluate((region) => region.scrollWidth <= region.clientWidth + 1);
   if (!wraps) throw new Error("The gate history extends beyond its mobile container");
   if (browserErrors) throw new Error("Browser error while rendering gate history");
   console.log(JSON.stringify({ pkce, detail_status: response.status(), phase: receipt.phase,
-    evidence_count: receipt.evidence_count, receipt_visible: true, mobile_receipt_wraps: true, authorizes_execution: false }));
+    evidence_count: receipt.evidence_count, receipt_visible: true, bound_current_plan: true,
+    mobile_receipt_wraps: true, authorizes_execution: false }));
 } catch {
   await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
   process.exitCode = 1;

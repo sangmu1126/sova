@@ -29,6 +29,7 @@ import { PlanProtection } from "./PlanProtection";
 import { PlanPlacement } from "./PlanPlacement";
 import { PlanWorkerEvidence } from "./PlanWorkerEvidence";
 import { PlanIndependence } from "./PlanIndependence";
+import { PlanCurrentReadiness } from "./PlanCurrentReadiness";
 import { PlanTopology } from "./PlanTopology";
 import { NativePlanView } from "../features/native/NativePlanPanel";
 import {
@@ -68,6 +69,9 @@ type Detail = {
   };
   compiled: {
     unit: { members: string[] };
+    inputs?: {
+      program_gate?: { program_sha256?: unknown; run?: unknown };
+    };
     source_profile?: unknown;
     target_profile?: unknown;
   };
@@ -1092,6 +1096,18 @@ export function WorkspaceApp() {
                     <p className="workspace-muted">
                       검증 이력을 확인하지 못했습니다.
                     </p>
+                  )}
+                  {has("auditor") && detail.compiled.inputs?.program_gate && (
+                    <PlanCurrentReadiness
+                      key={JSON.stringify([
+                        identity.tenant_id,
+                        identity.subject,
+                        application,
+                        detail.plan_digest,
+                      ])}
+                      application={application}
+                      reference={detail.compiled.inputs.program_gate}
+                    />
                   )}
                   {!!detail.recorded_gate_checks?.length && (
                     <details className="workspace-gate-history">

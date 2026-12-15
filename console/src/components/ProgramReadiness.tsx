@@ -4,6 +4,7 @@ import { request } from "../api";
 import { readiness } from "../readiness";
 import type {
   Readiness,
+  ReadinessBinding,
   RunVerification,
   ServiceLevelProof,
 } from "../readiness";
@@ -68,10 +69,14 @@ function ServiceLevelReadback({ value }: { value: ServiceLevelProof }) {
 export function ProgramReadiness({
   loadReadiness = loadPreview,
   native = false,
+  binding,
 }: {
   loadReadiness?: (signal: AbortSignal) => Promise<unknown>;
   native?: boolean;
+  binding?: ReadinessBinding;
 } = {}) {
+  const programSha256 = binding?.programSha256;
+  const runId = binding?.runId;
   const [data, setData] = useState<Readiness | null>(null);
   const [received, setReceived] = useState(0);
   const [tick, setTick] = useState(Date.now());
@@ -86,7 +91,11 @@ export function ProgramReadiness({
       controller = new AbortController();
       const timer = setTimeout(() => controller?.abort(), 9000);
       try {
-        const next = readiness(await loadReadiness(controller.signal));
+        const next = readiness(
+          await loadReadiness(controller.signal),
+          Date.now(),
+          programSha256 && runId ? { programSha256, runId } : undefined,
+        );
         if (
           native &&
           next.status === "connected" &&
@@ -117,7 +126,7 @@ export function ProgramReadiness({
       clearInterval(poll);
       clearInterval(clock);
     };
-  }, [loadReadiness, native]);
+  }, [loadReadiness, native, programSha256, runId]);
   const current =
     !!received &&
     tick - received < 12000 &&

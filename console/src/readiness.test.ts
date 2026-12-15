@@ -54,6 +54,41 @@ it("shows unavailable definitions without creating a verified report", () => {
 it("accepts bound unknown obligations but never grants execution", () => {
   expect(readiness(fixture(), now).report?.execution_authorized).toBe(false);
 });
+it("uses current evidence only for the selected plan program and run", () => {
+  const original = fixture();
+  const f = {
+    ...original,
+    evidence_boundary: "registered_program_signed_observations",
+    report: {
+      ...original.report,
+      gate: 8,
+      run_verification: {
+        run_id: "selected-run",
+        status: "incomplete",
+        reason: "evidence_missing",
+        phase_receipts: null,
+      },
+    },
+  };
+  const bound = {
+    programSha256: f.report.program_digest,
+    runId: "selected-run",
+  };
+  expect(readiness(f, now, bound).report?.run_verification?.status).toBe(
+    "incomplete",
+  );
+  expect(() => readiness(f, now, { ...bound, runId: "another-run" })).toThrow();
+  expect(() =>
+    readiness(f, now, { ...bound, programSha256: "b".repeat(64) }),
+  ).toThrow();
+  expect(() =>
+    readiness(
+      { ...f, report: { ...f.report, run_verification: undefined } },
+      now,
+      bound,
+    ),
+  ).toThrow();
+});
 it("expires the display when the underlying short-lived evidence expires", () => {
   expect(() => readiness(fixture(), now + 9000)).toThrow();
 });

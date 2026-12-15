@@ -432,4 +432,4 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         if os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"):
             from qualification_gate_receipt_browser import check_gate_receipt_in_browser
 
-            check_gate_receipt_in_browser(h, summary)
+            check_gate_receipt_in_browser(h, summary, read_model)

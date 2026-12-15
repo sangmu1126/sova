@@ -414,7 +414,13 @@ function validRunVerification(
   return (runLedgerReasons as readonly unknown[]).includes(value.reason);
 }
 
-export function readiness(value: unknown, now = Date.now()): Readiness {
+export type ReadinessBinding = { programSha256: string; runId: string };
+
+export function readiness(
+  value: unknown,
+  now = Date.now(),
+  binding?: ReadinessBinding,
+): Readiness {
   if (
     !object(value) ||
     !["connected", "unavailable"].includes(String(value.status)) ||
@@ -505,5 +511,15 @@ export function readiness(value: unknown, now = Date.now()): Readiness {
         )))
   )
     throw new ApiError("계획 요구사항과 검증 결과의 연결이 다릅니다.");
+  if (
+    binding &&
+    (!native ||
+      r.program_digest !== binding.programSha256 ||
+      !object(r.run_verification) ||
+      r.run_verification.run_id !== binding.runId)
+  )
+    throw new ApiError(
+      "선택한 이전 계획과 연결된 검증 근거를 확인하지 못했습니다.",
+    );
   return value as unknown as Readiness;
 }
