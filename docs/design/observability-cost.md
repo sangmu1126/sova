@@ -97,6 +97,8 @@ projection은 인증된 Collector 전송만 수용한다. raw OTLP는 디스크�
 
 운영 관측 등록의 `workload_health`에 환경 `environment_id`, 업무 자원 `resource_id`, `deployment_digest`, `valid_until`을 추가하면, 앱 감사 권한이 해당 배포의 최근 5분 상태를 조회한다. API에는 별도 읽기 전용 PostgreSQL 역할의 `SOVA_WORKLOAD_TELEMETRY_READ_DSN_FILE`을 제공한다. 연결은 단일 호스트·TLS 호스트명 검증·CA를 요구한다. 콘솔은 최근 이벤트가 없을 때, 등록이 만료됐을 때, 데이터베이스를 읽지 못할 때를 각각 표시한다. 실제 TLS PostgreSQL·Collector·인증된 API 시험 27개와 콘솔 101개 및 빌드가 통과했다.
 
+Collector는 등록 만료 뒤 들어온 span과 로그를 전송 전에 폐기한다. 등록 만료와 같거나 이후의 시각을 담은 이벤트도 폐기한다. 폐기된 span은 Prometheus용 카운터와 지연 히스토그램에 집계되지 않는다. OTLP HTTP 200은 필터를 거친 저장 확인으로 사용하지 않는다. 운영 등록 만료 시에는 수집 권한 회수 절차를 적용한다. [Collector 필터 설정](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.165.0/processor/filterprocessor/README.md)
+
 전용 `sova-service serve-telemetry`는 한 테넌트에 등록된 Collector로부터 `/v1/traces`와 `/v1/logs`의 제한된 protobuf만 받는다. 전용 클라이언트 CA의 mTLS와 Collector 토큰을 모두 요구한다. 등록은 `SOVA_TELEMETRY_PRODUCERS_FILE`, 토큰은 `SOVA_TELEMETRY_COLLECTOR_TOKEN_FILE`, TLS는 `SOVA_TELEMETRY_CERT_FILE`·`SOVA_TELEMETRY_KEY_FILE`·`SOVA_TELEMETRY_CLIENT_CA_FILE`에 등록한다. 별도 수집 역할의 DSN은 `SOVA_WORKLOAD_TELEMETRY_WRITE_DSN_FILE`을 사용한다. 역할 권한은 스키마 적용 후 `grant_workload_telemetry`로 각각 부여한다. 배포에서 수신기 연결은 Collector망으로 제한하고 별도 보존 작업을 운영한다.
 
 `collector_configuration`의 `metrics_backend_endpoint`에는 별도 HTTPS 목적지를 설정할 수 있다. `/secrets/metrics-backend.token`과 `/tls/metrics-ca.pem`, `/tls/metrics-client.pem`, `/tls/metrics-client.key`로 지표 저장소 인증을 분리한다. 운영 이벤트 DB에는 표본 지표를 입력하지 않는다. 실제 Collector가 독립 HTTPS 수신 프로세스에 보낸 이벤트 3개를 PostgreSQL에서 trace와 함께 읽었다. 무인증서·토큰 누락·손상된 protobuf·압축·용량 초과 요청의 거부도 확인했다. 통합 시험 28개가 통과했으며 운영 경보 전달과 외부 지표 저장소의 장기 보존은 남아 있다.
