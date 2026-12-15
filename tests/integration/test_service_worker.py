@@ -456,7 +456,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     after_slo, after_raw = measure("target", program.target_scope)
     qualified_slo = service_level_observation(policy, before_slo, after_slo)
     assert post_change_slo.brackets_cutover(qualified_slo, admission_window[1], pause_at=admission_window[0])
-    too_early = datetime.fromisoformat(before_slo["ended_at"])
+    too_early = early_postflight
     premature_target = after_slo | {"started_at": too_early.isoformat(),
                                     "ended_at": (too_early + timedelta(seconds=policy["window_seconds"])).isoformat()}
     signed_too_early = service_level_observation(policy, before_slo, premature_target)
