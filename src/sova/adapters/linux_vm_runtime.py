@@ -29,6 +29,7 @@ _DAEMON_ID = re.compile(r"[A-Za-z0-9:_-]{1,128}")
 _HEALTH_PATH = re.compile(r"/[A-Za-z0-9/_-]{1,63}")
 _MEMORY = 256 * 1024 * 1024
 _HEALTH_TIMEOUT_NS = 10**10
+_HEALTH_START_PERIOD_NS = 2 * _HEALTH_TIMEOUT_NS
 _TMPFS = "rw,noexec,nosuid,nodev,size=16m"
 
 
@@ -180,7 +181,19 @@ class LinuxVmOciRuntime:
             raise ContractError("Ambiguous VM workload container identity")
         return self._document("container", "inspect", found)
 
-    def _validate_container(self, observed, network_name):
+    def _image_config(self):
+        image_id = self.registration["image_id"]
+        platform_args = ("--platform", f"linux/{self.profile.architecture}") if self.manifest else ()
+        image = self._document("image", "inspect", *platform_args, image_id)
+        if (image.get("Id") != (self.manifest or image_id) or image.get("Os") != "linux"
+                or image.get("Architecture") != self.profile.architecture
+                or image["Config"].get("Volumes")):
+            raise ContractError("Preloaded native image without implicit volumes required")
+        if self.manifest is not None and _manifest_digest(image.get("Descriptor")) != self.manifest:
+            raise ContractError("Preloaded native VM platform manifest is missing or differs")
+        return image["Config"]
+
+    def _validate_container(self, observed, network_name, image_config):
         spec = self.registration
         config, host = observed["Config"], observed["HostConfig"]
         network = observed["NetworkSettings"]["Networks"] or {}
@@ -196,15 +209,21 @@ class LinuxVmOciRuntime:
         else:
             mounts_match = not mounts
         state = observed["State"]
-        if (_has_engine_healthcheck(config)
-                and config["Healthcheck"].get("Timeout", 0) < _HEALTH_TIMEOUT_NS):
-            raise ContractError("VM workload engine health deadline differs")
         if (observed.get("Name") != "/" + self.name or not _ID.fullmatch(observed["Id"])
                 or observed.get("Image") != spec["image_id"]
                 or any((config.get("Labels") or {}).get(key) != val for key, val in self.labels.items())):
             raise ContractError("Existing VM workload image or ownership differs")
         if self.manifest is not None and _manifest_digest(observed.get("ImageManifestDescriptor")) != self.manifest:
             raise ContractError("Running VM platform manifest is missing or differs")
+        if (any((config.get(key) or []) != (image_config.get(key) or [])
+                for key in ("Entrypoint", "Cmd", "Env"))
+                or (config.get("WorkingDir") or "") != (image_config.get("WorkingDir") or "")):
+            raise ContractError("Existing VM workload image process settings differ")
+        expected_health = image_config.get("Healthcheck") or {}
+        if _has_engine_healthcheck(image_config):
+            expected_health = expected_health | {"Timeout": _HEALTH_TIMEOUT_NS, "StartPeriod": _HEALTH_START_PERIOD_NS}
+        if (config.get("Healthcheck") or {}) != expected_health:
+            raise ContractError("Existing VM workload image health settings differ")
         options = host.get("SecurityOpt")
         tmpfs = host.get("Tmpfs") or {}
         temp_options = tmpfs.get("/tmp") if isinstance(tmpfs, dict) else None
@@ -241,16 +260,9 @@ class LinuxVmOciRuntime:
         spec = self.registration
         config_volume = spec["config_volume"]
         current = self._container()
+        image_config = self._image_config()
         if current is None:
             platform_args = ("--platform", f"linux/{self.profile.architecture}") if self.manifest else ()
-            image = self._document("image", "inspect", *platform_args, spec["image_id"])
-            expected_image_id = self.manifest or spec["image_id"]
-            if (image.get("Id") != expected_image_id or image.get("Os") != "linux"
-                    or image.get("Architecture") != self.profile.architecture
-                    or image["Config"].get("Volumes")):
-                raise ContractError("Preloaded native image without implicit volumes required")
-            if self.manifest is not None and _manifest_digest(image.get("Descriptor")) != self.manifest:
-                raise ContractError("Preloaded native VM platform manifest is missing or differs")
             args = [
                 "container", "create", "--name", self.name, "--pull", "never",
                 *platform_args,
@@ -261,7 +273,7 @@ class LinuxVmOciRuntime:
                 "--tmpfs", "/tmp:" + _TMPFS,
                 "--publish", f'127.0.0.1:{spec["host_port"]}:{spec["container_port"]}/tcp',
             ]
-            if _has_engine_healthcheck(image["Config"]):
+            if _has_engine_healthcheck(image_config):
                 # Docker's outer deadline includes spawning the probe. The
                 # image's HTTP timeout remains in effect inside that process.
                 args.extend(("--health-timeout", "10s", "--health-start-period", "20s"))
@@ -275,7 +287,7 @@ class LinuxVmOciRuntime:
             current = self._document("container", "inspect", created_id)
         if self._host_and_network() != network_name:
             raise ContractError("VM network changed during preparation")
-        self._validate_container(current, network_name)
+        self._validate_container(current, network_name, image_config)
         if current["State"]["Status"] == "created":
             self._docker("container", "start", current["Id"])
         elif current["State"]["Status"] != "running":
@@ -287,8 +299,10 @@ class LinuxVmOciRuntime:
         network_name = self._host_and_network()
         observed = self._container()
         current = "absent"
+        image_config = None
         if observed is not None:
-            self._validate_container(observed, network_name)
+            image_config = self._image_config()
+            self._validate_container(observed, network_name, image_config)
             current = observed["State"]["Status"]
         health_status = None
         engine_health = "not_observed"
@@ -307,7 +321,7 @@ class LinuxVmOciRuntime:
                 observed["Id"], "running", observed["State"]["StartedAt"]
             ):
                 raise ContractError("VM workload changed during observation")
-            self._validate_container(after, network_name)
+            self._validate_container(after, network_name, image_config)
             if _has_engine_healthcheck(after["Config"]):
                 engine_health = (after["State"].get("Health") or {}).get("Status", "unknown")
             else:

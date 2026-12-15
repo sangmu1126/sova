@@ -148,8 +148,35 @@ def test_an_existing_container_with_an_unenrolled_runtime_boundary_is_not_starte
     }
     monkeypatch.setattr(runtime, "_host_and_network", lambda: "owned-net")
     monkeypatch.setattr(runtime, "_container", lambda: observed)
+    monkeypatch.setattr(runtime, "_image_config", lambda: {})
     monkeypatch.setattr(runtime, "_docker", lambda *_: pytest.fail("An unqualified container was changed"))
     with pytest.raises(ContractError, match="VM workload isolation"):
+        runtime.prepare()
+
+
+@pytest.mark.parametrize("changed, reason", [
+    ({"Entrypoint": ["different-program"]}, "process"),
+    ({"Cmd": ["different-argument"]}, "process"),
+    ({"Env": ["APPLICATION_MODE=other"]}, "process"),
+    ({"WorkingDir": "/different-working-directory"}, "process"),
+    ({"Healthcheck": {"Test": ["NONE"]}}, "health"),
+])
+def test_matching_image_id_does_not_authorize_runtime_process_overrides(registration, monkeypatch, changed, reason):
+    document, profile, clock = registration
+    runtime = LinuxVmOciRuntime(document, profile, clock=clock)
+    image_config = {"Entrypoint": ["order"], "Cmd": ["serve"], "Env": ["APPLICATION_MODE=test"],
+                    "WorkingDir": "/app", "Healthcheck": {"Test": ["CMD", "health"]}}
+    observed = {
+        "Id": "4" * 64, "Name": "/" + runtime.name, "Image": document["image_id"],
+        "State": {"Status": "created", "Running": False}, "HostConfig": {},
+        "Config": {**image_config, "Labels": runtime.labels, **changed},
+        "NetworkSettings": {"Networks": {}},
+    }
+    monkeypatch.setattr(runtime, "_host_and_network", lambda: "owned-net")
+    monkeypatch.setattr(runtime, "_container", lambda: observed)
+    monkeypatch.setattr(runtime, "_image_config", lambda: image_config)
+    monkeypatch.setattr(runtime, "_docker", lambda *_: pytest.fail("An unqualified container was changed"))
+    with pytest.raises(ContractError, match=f"image {reason} settings differ"):
         runtime.prepare()
 
 
