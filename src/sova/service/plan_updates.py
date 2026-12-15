@@ -68,7 +68,7 @@ def marker(lifecycle, application, plan, *, plan_digest, unit_digest):
             (unit_digest, lifecycle.tenant_id, application, plan, plan_digest)).fetchone()
     if row is None:
         raise ContractError("Selected plan binding changed")
-    return sha256(canonical_json(row[0], limit=131072).encode()).hexdigest()
+    return sha256(canonical_json({"change": row[0]}, limit=131072).encode()).hexdigest()
 
 
 async def notifications(read, previous):
