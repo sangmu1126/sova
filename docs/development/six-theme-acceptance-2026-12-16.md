@@ -139,3 +139,15 @@ Route 53과 Cloud DNS에서 한 개 IPv4를 가진 단순 A 레코드만 전환 
 개인 AWS의 첫 실행은 위임하지 않은 새 존에서 빈 주소를 확인하는 단계에서 멈췄다. `70da252`에서는 시험 존의 응답을 기다린 뒤 실제 전환과 외부 변경의 덮어쓰기 거부 시험 2개를 통과했다. 두 실행 모두 이번 시험 존 0개를 조회로 확인했다. 개인 GCP의 첫 실행은 시험 환경에 Google 인증 라이브러리가 없어 두 건을 건너뛰었다. 초기 요약의 성공 종료 코드는 시험 통과를 뜻하지 않는다. 실행기에서 시험 건수와 제외 상태를 대조하도록 수정했다.
 
 AWS 첫 실행과 재시험의 결과 SHA-256은 각각 `e4de21e1c0160f5cc4a08a00eadba2b2d8c33a9fb787302ec5485da110db77a9`, `81f4ca253c27c95baf751b70b5330790da60bae30b0c5068694c16f2255ff345`다. DNS 조회 비용과 GCP의 존 사용료는 공급자 과금 기준에 따른다. [Route 53 요금](https://aws.amazon.com/route53/pricing/) · [Cloud DNS 요금](https://cloud.google.com/dns/pricing)
+
+`23707cf`의 Route 53 시험과 `84b7e6b`의 Cloud DNS 시험에서 새 존의 권한 응답을 확인한 뒤 각각 두 건을 실제 실행했다. TTL 60초 레코드를 등록 TTL 30초로 오인한 전환은 거부됐고, 원래 TTL로 실행한 전환은 권한 서버에서 새 주소를 응답했다. 두 공급자 모두 외부에서 바꾼 주소를 임의로 덮어쓰지 않았다. 전용 존은 공급자별 조회에서 0개였고 시험의 제외 건수도 0이었다. AWS `dns-live-aws-settled/readback.json`과 GCP `dns-live-gcp-settled/result.json`의 SHA-256은 `61f72d59882760abcf4f662cadb413728ccf65c52c1a227f98bf92a96efed0d0`, `06a911c2ac5f8a102bbab19e8304fe0fc99904ea876fd7d8a0be000623a62d8c`다.
+
+## 한 번의 보존본 복구에서 업무 데이터와 감사 기록 대조
+
+`eeea78e`에서 전용 HTTPS 보존 저장소를 재시작한 뒤 암호화한 백업과 WAL을 사용해 별도 PostgreSQL을 지정 시점으로 복원했다. 업무 행 두 건과 감사 행 두 건을 실제로 읽었다. 다른 범위와 복구 시점 이후의 자료가 비교 결과에 포함되지 않음을 확인했다. 복구 검증자와 감사 검증자가 별도로 서명했고, 같은 계획의 TLS 제어 DB와 보호 API에서 제출·재제출·조회 결과를 대조했다. 감사 역할의 제출은 거부됐으며 두 증거는 실행 권한을 발급하지 않았다.
+
+최초 준비 실행은 계약과 발급자 채널을 함께 등록하지 않아 중단됐고 전용 저장소를 회수했다. 수정 후 실제 실행 결과의 SHA-256은 `8c097276c64b65b9e6b475669b51a3f3e171d91060e360617f2934edec686272`다. `paired-retained-recovery-retry/results/run.json`과 전용 보존 저장소·볼륨의 부재 기록을 보관했다. 제공자 감사 범위는 미확인이다.
+
+## 온라인 복제 순방향 안정화
+
+`b5c5eaa`에서 별도의 로컬 TLS PostgreSQL 세 프로세스와 Chromium·Keycloak·HAProxy를 사용했다. 쓰기 정지 전에 원본에 새로 쓴 주문 3건을 목적지에서 읽었고 전환 후 순방향 안정화 단계까지 완료했다. 업무 주문 6건을 확정했고 데이터 무결성은 `SATISFIED`였다. 펜싱 중 의도한 HTTP 오류 응답 1건이 남았다. 업무 연속성은 `NOT_QUALIFIED`이며 전용 DB와 복제 객체를 회수했다. `local-online-cdc-complete/browser/run.json`의 SHA-256은 `4fbdbd9b6abe342185076ee6951cc4bced27fcd72abb3348a6221ec231c7506e`다.
