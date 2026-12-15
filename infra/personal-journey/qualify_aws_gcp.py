@@ -79,7 +79,7 @@ def cleanup_receipt(directory, direction):
 
 
 def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
-        allow_temporary_eice_role=False, measure=False, periodic=False, online_cdc=False):
+        allow_temporary_eice_role=False, measure=False, periodic=False, online_cdc=False, intake_postgres=None):
     os.umask(0o077)
     directory = Path(os.path.abspath(directory))
     path = directory / "result.json"
@@ -94,6 +94,7 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
             "started_at": datetime.now(UTC).isoformat(), "passed": False, "cleanup": {},
             "checks": {}, "http_checks": {}, "http_refusals": {}, "steps": [],
             "strategy": "snapshot-cdc" if online_cdc else "offline-copy",
+            "durable_intake_requested": intake_postgres is not None,
             "production_cutover": False, "continuous_service_qualified": False,
         }
         save(path, report)
@@ -156,6 +157,11 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                     monitor = DirectCloudMonitor(tenant=TENANT, application=config.application, run_id=config.run_id,
                                                  providers=providers, bundle=config.source_digest)
                 with ExitStack() as stack:
+                    continuity = None
+                    if intake_postgres is not None:
+                        from direct_cloud_intake import owned_cloud_intake
+
+                        continuity = stack.enter_context(owned_cloud_intake(config, intake_postgres, report))
                     aws_side = "source" if providers[0] == "aws" else "target"
                     gcp_side = "target" if aws_side == "source" else "source"
                     stack.enter_context(aws.workload(config, aws_side, instance, endpoint, aws_port))
@@ -175,10 +181,12 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                         stack.enter_context(periodic_trial(config, providers, report))
                     try:
                         perform(config, config.source_digest, report, providers=providers, strict_http=True,
-                                monitor=monitor, checkpoint=lambda: save(path, report))
+                                monitor=monitor, checkpoint=lambda: save(path, report), continuity=continuity)
                     finally:
                         if monitor is not None:
                             save(directory / "monitoring.json", monitor.snapshot(report.get("observed_write_gate_window_ms", {})))
+                if continuity is not None and not all(report["durable_intake_local_control"].values()):
+                    raise RuntimeError("The separate intake database or its access fixture did not retire cleanly")
                 report["passed"] = True
     except Exception as error:
         report["error_type"] = type(error).__name__
@@ -219,17 +227,31 @@ def main():
     parser.add_argument("--measure", action="store_true", help="Capture private OTel client measurements")
     parser.add_argument("--observe-periodic", action="store_true", help="Qualify the recurring observer over the live peers")
     parser.add_argument("--online-cdc", action="store_true", help="Copy registered tables before fencing using TLS replication")
+    parser.add_argument("--intake-postgres-bin", type=Path, help="Pinned local PostgreSQL for live fenced order admission")
+    parser.add_argument("--intake-postgres-sha256")
+    parser.add_argument("--intake-initdb-sha256")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--preflight-only", action="store_true")
     actions.add_argument("--cleanup-only", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", PROJECT):
         parser.error("Set SOVA_GCP_TRIAL_PROJECT to the approved personal project ID")
+    intake_postgres = None
+    if any((args.intake_postgres_bin, args.intake_postgres_sha256, args.intake_initdb_sha256)):
+        if not all((args.intake_postgres_bin, args.intake_postgres_sha256, args.intake_initdb_sha256)) or (
+                not args.online_cdc or args.preflight_only or args.cleanup_only):
+            parser.error("Durable intake requires the full pinned PostgreSQL bundle and a live online CDC trial")
+        from direct_cloud_intake import pinned_postgres
+
+        try:
+            intake_postgres = pinned_postgres(args.intake_postgres_bin, args.intake_postgres_sha256, args.intake_initdb_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     with nullcontext() if args.preflight_only else aws_trial_role_lock():
         report = run(args.artifacts, args.direction, args.aws_profile, args.cleanup_only, args.preflight_only,
-                     args.allow_temporary_eice_role, args.measure, args.observe_periodic, args.online_cdc)
+                     args.allow_temporary_eice_role, args.measure, args.observe_periodic, args.online_cdc, intake_postgres)
     print(json.dumps({key: report.get(key) for key in ("direction", "preflight_passed", "passed", "cleanup_verified")}),
           flush=True)
 

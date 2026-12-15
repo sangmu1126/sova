@@ -60,8 +60,9 @@ class Apps:
 class LocalEntry:
     """One loopback endpoint routing observed HTTPS responses to the current writer."""
 
-    def __init__(self, apps, names, monitor=None):
+    def __init__(self, apps, names, monitor=None, *, tls=None):
         self.apps, self.names, self.monitor = apps, names, monitor
+        self.tls = tls
         self.side = "source"
         self.lock = Lock()
         entry = self
@@ -103,6 +104,9 @@ class LocalEntry:
             do_POST = forward
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        if self.tls is not None:
+            self.server.socket = tls.server.wrap_socket(self.server.socket, server_side=True)
+        self.origin = f"{'http' if tls is None else 'https'}://127.0.0.1:{self.server.server_port}"
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
 
     def __enter__(self):
@@ -115,7 +119,11 @@ class LocalEntry:
         self.thread.join(timeout=5)
 
     def request(self, method, path, *, headers=None, body=None):
-        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        if self.tls is None:
+            client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        else:
+            client = http.client.HTTPSConnection("127.0.0.1", self.server.server_port, timeout=10,
+                                                 context=self.tls.client)
         try:
             client.request(method, path, headers=headers or {}, body=body)
             response = client.getresponse()
@@ -261,7 +269,7 @@ def observe_http(report, action, *args, **kwargs):
 
 
 def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_http=False, monitor=None,
-            checkpoint=lambda: None):
+            checkpoint=lambda: None, continuity=None):
     apps = Apps(config, target_digest)
     origin, destination = providers
     original_key, new_key = f"{origin}-before", f"{destination}-after"
@@ -299,7 +307,7 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
                     grant_workspace_replication_reader(conn, name, config.direct_replication_passwords[side])
         with pool(config.names["src"]) as source:
             source.execute("SELECT setval('order_number_seq', 50)")
-        with LocalEntry(apps, config.names, monitor) as entry:
+        with LocalEntry(apps, config.names, monitor, tls=None if continuity is None else continuity.tls) as entry:
             world = DirectLogicalWorld(business, config) if logical else PostgresWorld(business)
             world._route = entry
             expected_start = config.names["src"]
@@ -339,11 +347,28 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
                                         "elapsed_ms": round((time.monotonic() - at) * 1000, 3)})
                 checkpoint()
 
+            def fenced_admission(direction, side):
+                if continuity is not None:
+                    continuity.accept_while_fenced(entry.origin, direction, side=side,
+                                                   paused_at=pause_started[direction])
+
+            def verify_queued_order(direction, side):
+                if continuity is not None:
+                    receipt = continuity.complete(entry.origin, direction, side=side)
+                    if database_order(config, side, continuity.key(direction)) != receipt["order_id"]:
+                        raise RuntimeError("Durable acceptance receipt differs from the active cloud database row")
+                    report.setdefault("durable_intake", {})[direction] = continuity.measurement(direction) | {
+                        "independent_active_database_read": True,
+                    }
+                    checkpoint()
+
             for action in SEQUENCES["snapshot-cdc" if logical else "offline-copy"]:
                 step(world.adapter, action, "forward")
                 if logical and action == "start_sync":
                     confirm_online_order(world, world.adapter(), entry, config, report, writer="source", direction="forward")
                     checkpoint()
+                elif action == "fence_source_writes":
+                    fenced_admission("forward", "source")
             report["checks"]["forward_data_and_sequences_equal"] = world.content("source") == world.content("target")
             report["checks"]["target_is_only_writer"] = (world.can_write("target", "app") and not world.can_write("target", "other")
                                                        and not world.can_write("source", "app") and not world.can_write("source", "other"))
@@ -366,11 +391,14 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
             if created_id != next_order or created_id <= original_id:
                 raise RuntimeError("Sequence did not preserve the next business ID on the destination")
             report["checks"][f"new_order_written_by_registered_{destination}_writer"] = True
+            verify_queued_order("forward", "target")
             for action in REVERSE:
                 step(world.reverse_adapter, action, "failback")
                 if logical and action == "start_sync":
                     confirm_online_order(world, world.reverse_adapter(), entry, config, report, writer="target", direction="failback")
                     checkpoint()
+                elif action == "fence_source_writes":
+                    fenced_admission("failback", "target")
             report["checks"]["reverse_data_and_sequences_equal"] = world.content("source") == world.content("target")
             report["checks"]["source_is_only_writer_after_failback"] = (world.can_write("source", "app") and not world.can_write("source", "other")
                                                                      and not world.can_write("target", "app") and not world.can_write("target", "other"))
@@ -383,6 +411,12 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
             returned = request(return_check, entry, config, new_key, side="source", lookup=True)
             if returned and returned["order_id"] != created_id:
                 report["http_checks"][return_check] = False
+            verify_queued_order("failback", "source")
+            if continuity is not None:
+                forward_order = continuity.confirmed_order("forward")["order_id"]
+                if database_order(config, "source", continuity.key("forward")) != forward_order:
+                    raise RuntimeError("The durable cutover order was not preserved during failback")
+                report["durable_intake"]["forward"]["confirmed_after_failback"] = True
             if logical:
                 report["checks"]["forward_and_reverse_replication_objects_removed"] = all(
                     adapter.replication_released()[0] for adapter in (world.adapter(), world.reverse_adapter())
