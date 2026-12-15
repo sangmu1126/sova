@@ -5,6 +5,8 @@ const labels = { pass: "통과", fail: "실패", unknown: "미확인" } as const
 const checks: Record<string, string> = {
   "runtime.linux_vm.prepared": "Linux VM 준비",
   "runtime.linux_vm.pre_activation": "쓰기 전환 직전 Linux VM 확인",
+  "runtime.linux_vm.indexed.prepared": "Linux VM 준비",
+  "runtime.linux_vm.indexed.pre_activation": "쓰기 전환 직전 Linux VM 확인",
   "fence.source_writes_denied": "출발지 쓰기 차단",
 };
 const reasons: Record<string, string> = {

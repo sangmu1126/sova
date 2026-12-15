@@ -1,19 +1,23 @@
 """Preserve and authenticate worker measurements for an exact frozen plan."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from hashlib import sha256
 from uuid import uuid4
 
+from psycopg import Error as PostgresError
 from sova_security.adapters.documents import document_hash
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.evidence_bounds import bounded
+from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, observation_text
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.signed_evidence_codec import decode_envelope
 from sova.domain.contracts import ContractError, utc
+from sova.domain.environments import VM_INDEXED_READINESS, VM_READINESS
 from sova.domain.evidence import EvidenceRecord, VerificationResult
 from sova.domain.json_documents import json_document
+from sova.domain.plan_compiler import MAX_PLAN_BYTES
 
 _BINDING = "sova_plan_binding"
 _LIFETIME = timedelta(minutes=30)
@@ -71,14 +75,13 @@ class PlanWorkerEvidence:
                 record.evidence_id, record.observed_at,
             ))
 
-    def _observed(self, conn, plan, fingerprint, obligation, rows, trusts):
+    def _observed(self, conn, plan, fingerprint, obligation, rows, trusts, *, expected_probe=None):
         key = obligation.obligation_id
-        unavailable = {"obligation_id": key, "state": "unknown"}
         if not rows:
-            return unavailable | {"reason": "no_plan_measurement"}
+            return None, "no_plan_measurement"
         seen, evidence_id, issuer, key_id, envelope_hash, document, artifact_key, text = rows[0]
         if len(rows) > 1 and rows[1][0] == seen:
-            return unavailable | {"reason": "ambiguous_measurement"}
+            return None, "ambiguous_measurement"
         try:
             envelope = decode_envelope(document)
             record = envelope.evidence
@@ -87,25 +90,22 @@ class PlanWorkerEvidence:
                     or record.observed_at != seen or record.evidence_id != evidence_id
                     or (envelope.issuer_id, envelope.key_id, envelope.fingerprint) != (issuer, key_id, envelope_hash)
                     or artifact_key != key or type(text) is not str
-                    or sha256(text.encode()).hexdigest() != record.artifact_digest
-                    or json_document(text, 65536).get(_BINDING)
-                    != {"plan_id": plan.plan_id, "plan_digest": fingerprint, "obligation_id": key}):
+                    or sha256(text.encode()).hexdigest() != record.artifact_digest):
                 raise ContractError("Stored worker observation does not match the plan")
+            artifact = json_document(text, 65536)
+            if artifact.get(_BINDING) != {"plan_id": plan.plan_id, "plan_digest": fingerprint, "obligation_id": key}:
+                raise ContractError("Signed observation must identify the exact plan")
+            if (expected_probe is not None and record.result == VerificationResult.PASS
+                    and any(artifact.get(field) != value for field, value in expected_probe.items())):
+                raise ContractError("The runtime observation differs from the compiled platform binding")
             self._verify(conn, envelope, trusts)
         except (ContractError, KeyError, TypeError, ValueError, AttributeError):
-            return unavailable | {"reason": "measurement_not_current_or_verifiable"}
-        return {"obligation_id": key, "state": str(record.result), "observed_at": seen.isoformat(),
-                "valid_until": record.valid_until.isoformat(), "evidence_id": evidence_id,
-                "artifact_digest": record.artifact_digest}
+            return None, "measurement_not_current_or_verifiable"
+        return record, None
 
-    def read(self, plan_id):
-        with self.lifecycle.transaction() as conn:
-            conn.execute("SET LOCAL statement_timeout='2500ms'")
-            plan = self.lifecycle._get_plan(conn, self.application, plan_id)
-            fingerprint = plan.fingerprint
-            obligations = {item.obligation_id: item for item in plan.obligations
-                           if item.verifier_version == self.verifier}
-            rows = conn.execute("""SELECT requested.id, item.observed_at, item.evidence_id,
+    def _rows(self, conn, plan_id, fingerprint, ids):
+        grouped = {key: [] for key in ids}
+        rows = conn.execute("""SELECT requested.id, item.observed_at, item.evidence_id,
                        e.issuer_id, e.key_id, e.digest, e.document, o.obligation_id, o.document
                 FROM unnest(%s::text[]) AS requested(id)
                 CROSS JOIN LATERAL (
@@ -121,20 +121,67 @@ class PlanWorkerEvidence:
                     ON (o.tenant_id,o.application_id,o.artifact_digest)
                      =(e.tenant_id,e.application_id,e.document #>> '{evidence,artifact_digest}')
                 ORDER BY requested.id, item.observed_at DESC, item.evidence_id DESC""", (
-                list(obligations), self.tenant, self.application, plan_id, fingerprint,
+                list(grouped), self.tenant, self.application, plan_id, fingerprint,
                 self.tenant, self.application,
             )).fetchall()
-            grouped = {key: [] for key in obligations}
-            for key, *row in rows:
-                grouped[key].append(row)
+        for key, *row in rows:
+            grouped[key].append(row)
+        return grouped
+
+    def _indexed_requirements(self, conn, plan):
+        compiled = PostgresCompiledPlans(self.lifecycle.connect, tenant_id=self.tenant)
+        revision = compiled._load(conn, plan.origin_plan_digest)
+        document = json_document(revision.canonical, MAX_PLAN_BYTES)
+        if document["service_id"] != self.application:
+            raise ContractError("Compiled runtime requirements belong to another application")
+        fields = ("environment_id", "profile_digest", "image_id", "image_manifest_digest", "app_side")
+        return {entry["id"]: {"probe": VM_READINESS, **{field: entry[field] for field in fields}}
+                for entry in document["obligations"] if entry["kind"] == VM_READINESS
+                and entry["id"].startswith(VM_INDEXED_READINESS)}
+
+    def read(self, plan_id):
+        with self.lifecycle.transaction() as conn:
+            conn.execute("SET LOCAL statement_timeout='2500ms'")
+            plan = self.lifecycle._get_plan(conn, self.application, plan_id)
+            fingerprint = plan.fingerprint
+            obligations = {item.obligation_id: item for item in plan.obligations
+                           if item.verifier_version == self.verifier}
+            grouped = self._rows(conn, plan_id, fingerprint, obligations)
+            indexed = self._indexed_requirements(conn, plan) if any(
+                key.startswith(VM_INDEXED_READINESS) for key in obligations) else {}
             trusts = {}
-            checks = [self._observed(conn, plan, fingerprint, obligation, grouped[key], trusts)
-                      for key, obligation in obligations.items()]
+            observed = {key: self._observed(conn, plan, fingerprint, obligation, grouped[key], trusts,
+                                             expected_probe=indexed[key] if key.startswith(VM_INDEXED_READINESS) else None)
+                        for key, obligation in obligations.items()}
             now = utc(self.clock())
-            for check in checks:
-                if check["state"] != "unknown" and datetime.fromisoformat(check["valid_until"]) <= now:
-                    key = check["obligation_id"]
-                    check.clear()
-                    check.update(obligation_id=key, state="unknown", reason="measurement_not_current_or_verifiable")
+            checks = []
+            for key, (record, reason) in observed.items():
+                if record is None or now >= record.valid_until:
+                    checks.append({"obligation_id": key, "state": "unknown",
+                                   "reason": reason or "measurement_not_current_or_verifiable"})
+                else:
+                    checks.append({"obligation_id": key, "state": str(record.result),
+                                   "observed_at": record.observed_at.isoformat(),
+                                   "valid_until": record.valid_until.isoformat(),
+                                   "evidence_id": record.evidence_id, "artifact_digest": record.artifact_digest})
         return {"plan_id": plan.plan_id, "plan_digest": fingerprint, "evaluated_at": now.isoformat(),
                 "checks": checks, "authorizes_execution": False}
+
+    def current_indexed_runtime(self, plan, obligation):
+        key = obligation.obligation_id
+        if ((plan.tenant_id, plan.application_id) != (self.tenant, self.application)
+                or obligation not in plan.obligations or obligation.verifier_version != self.verifier
+                or not key.startswith(VM_INDEXED_READINESS) or plan.origin_plan_digest is None):
+            return ()
+        try:
+            with self.lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                expected = self._indexed_requirements(conn, plan)[key]
+                if expected["environment_id"] != obligation.scope.environment_id:
+                    return ()
+                fingerprint = plan.fingerprint
+                rows = self._rows(conn, plan.plan_id, fingerprint, (key,))
+                record, _ = self._observed(conn, plan, fingerprint, obligation, rows[key], {}, expected_probe=expected)
+        except (ContractError, PostgresError, TypeError, KeyError, ValueError):
+            return ()
+        return (record,) if record is not None else ()

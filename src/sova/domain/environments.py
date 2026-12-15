@@ -9,6 +9,7 @@ from sova.domain.contracts import ContractError, digest, identifier, utc
 
 LINUX_VM_OCI = "linux-vm-oci"
 VM_READINESS = "linux_vm_runtime_readiness"
+VM_INDEXED_READINESS = "runtime.linux_vm.indexed."
 
 
 class Provider(StrEnum):

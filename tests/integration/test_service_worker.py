@@ -1125,6 +1125,52 @@ def test_workspace_worker_evidence_is_bound_to_plan_and_current_signer(postgres_
         assert check(newer)["state"] == "unknown"
 
 
+def test_indexed_runtime_gate_does_not_reuse_a_signed_probe_from_another_plan(postgres_database, now,
+                                                                         business, tmp_path):
+    from sova.domain.contracts import canonical_json
+    from sova.domain.environments import VM_INDEXED_READINESS, VM_READINESS
+    from sova.domain.plan_compiler import MAX_PLAN_BYTES, PlanRevision
+
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path)
+    tenant, app, original = h["tenant"], h["app"], h["plan"]
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=tenant)
+    compiled = PostgresCompiledPlans(h["connect"], tenant_id=tenant)
+    document = json.loads(compiled.for_plan(original).canonical)
+    obligation = replace(original.obligations[0], obligation_id=VM_INDEXED_READINESS + "pre_activation")
+    expected = {"environment_id": obligation.scope.environment_id, "profile_digest": "d" * 64,
+                "image_id": "sha256:" + "a" * 64, "image_manifest_digest": "sha256:" + "b" * 64,
+                "app_side": "target"}
+    document["obligations"].append({"id": obligation.obligation_id, "kind": VM_READINESS, **expected})
+    revision = PlanRevision(canonical_json(document, limit=MAX_PLAN_BYTES))
+    compiled.save(revision)
+    plan = replace(original, plan_id="with-indexed-runtime", origin_plan_digest=revision.digest,
+                   obligations=(*original.obligations, obligation))
+    other = replace(plan, plan_id="different-indexed-runtime-plan")
+    lifecycle.save_plan(plan)
+    lifecycle.save_plan(other)
+    coordinator, _ = h["plane"]._coordinator(tenant, app)
+    audited = h["people"][Role.AUDITOR]
+    handoff_worker = worker(h, "worker-a")
+
+    def prove(owner, reported, passed=True):
+        handoff_worker._prove(lifecycle, app, owner, obligation.obligation_id, passed, reported)
+
+    def visible():
+        report = h["plane"].plan_worker_evidence(audited, app, plan.plan_id)
+        return next(check for check in report["checks"] if check["obligation_id"] == obligation.obligation_id)["state"]
+
+    correct = {"probe": VM_READINESS, **expected}
+    prove(other, correct)
+    assert coordinator.evidence(obligation)  # The shared issuer has a signed result for that channel.
+    assert coordinator._observation(plan, obligation) == () and visible() == "unknown"
+    prove(plan, correct | {"image_manifest_digest": "sha256:" + "c" * 64})
+    assert coordinator._observation(plan, obligation) == () and visible() == "unknown"
+    prove(plan, correct)
+    assert coordinator._observation(plan, obligation)[0].result == VerificationResult.PASS and visible() == "pass"
+    prove(plan, {"reason": "vm_observation_missing_invalid_or_stale"}, passed=False)
+    assert coordinator._observation(plan, obligation)[0].result == VerificationResult.FAIL and visible() == "fail"
+
+
 def test_a_handoff_another_worker_holds_is_left_alone(postgres_database, now, business,
                                                       tmp_path):
     h = admitted(postgres_database, now, business, witness_dir=tmp_path)

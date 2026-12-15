@@ -27,6 +27,7 @@ from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.domain.change_impact import ImpactAssessment
 from sova.domain.contracts import ContractError, EffectRecord, EffectStatus, ResourceScope, canonical_json, identifier, utc
 from sova.domain.evidence import Gate, VerificationObligation, VerificationResult, evaluate_gate
+from sova.domain.environments import VM_INDEXED_READINESS
 from sova.domain.handoff_authority import (
     ROLLBACK_RECOVERY,
     TERMINAL,
@@ -138,16 +139,19 @@ class SignedObligationEvidence:
 
 class HandoffCoordinator:
     def __init__(self, *, store, evidence, changes, clock, protection=None, program_gate=None,
-                 placement_evidence=None):
+                 placement_evidence=None, indexed_runtime_evidence=None):
         if not all(callable(f) for f in (evidence, changes, clock)):
             raise ContractError("Evidence source, change impact source, and clock required")
         self.store, self.evidence, self.changes, self.clock = store, evidence, changes, clock
         self.protection, self.program_gate = protection, program_gate
         self.placement_evidence = placement_evidence
+        self.indexed_runtime_evidence = indexed_runtime_evidence
 
     def _observation(self, plan, obligation):
         if obligation.verifier_version == PLACEMENT_VERIFIER:
             return self.placement_evidence(plan, obligation) if self.placement_evidence else ()
+        if obligation.obligation_id.startswith(VM_INDEXED_READINESS):
+            return self.indexed_runtime_evidence(plan, obligation) if self.indexed_runtime_evidence else ()
         return self.evidence(obligation)
 
     @staticmethod

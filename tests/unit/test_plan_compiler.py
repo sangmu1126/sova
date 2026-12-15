@@ -313,7 +313,7 @@ def test_native_vm_plan_requires_measured_runtime_before_activation(world, index
     for op in plan["operations"]:
         required = frozenset(op["required_evidence"])
         if op["kind"] == "record_activation_intent":
-            without_vm = required - {"runtime.linux_vm.pre_activation"}
+            without_vm = required - {next(item["id"] for item in vm_obligations if item["id"].endswith(".pre_activation"))}
             with pytest.raises(ContractError, match="Required evidence is not satisfied"):
                 complete_operation(
                     record, frozen, operation_id=op["operation_id"],

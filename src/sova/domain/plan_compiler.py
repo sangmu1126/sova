@@ -28,7 +28,7 @@ from sova.domain.capability_catalog import (
     assess_strategy,
 )
 from sova.domain.contracts import ContractError, canonical_json, utc
-from sova.domain.environments import LINUX_VM_OCI, VM_READINESS, Provider
+from sova.domain.environments import LINUX_VM_OCI, VM_INDEXED_READINESS, VM_READINESS, Provider
 from sova.domain.evidence import Gate, RevisionSet
 from sova.domain.identity_contract import evaluate_identity
 from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, MigrationProgram, MigrationProgramReference,
@@ -549,6 +549,7 @@ def _freeze(contract, snapshot, boundary, manifest, qualification, source, targe
     if target.compute_backend == LINUX_VM_OCI:
         versions = dict(target.versions)
         manifest_binding = {"image_manifest_digest": versions["oci-manifest"]} if "oci-manifest" in versions else {}
+        runtime_prefix = VM_INDEXED_READINESS if manifest_binding else "runtime.linux_vm."
         # Measure before progress can reach source quiescence and again at the
         # platform-owned intent step, before the worker can enable target writes.
         for name, step in (
@@ -556,7 +557,7 @@ def _freeze(contract, snapshot, boundary, manifest, qualification, source, targe
             ("pre_activation", "record_activation_intent"),
         ):
             obligations.append({
-                "id": "runtime.linux_vm." + name,
+                "id": runtime_prefix + name,
                 "kind": VM_READINESS,
                 "required_at": step,
                 "environment_id": target.profile_id,

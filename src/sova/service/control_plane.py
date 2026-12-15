@@ -257,6 +257,7 @@ class ControlPlane:
                 current_envelope=signed.current_envelope,
                 resolve_trust=registry.resolve, issuer=self.settings.protection_evidence_issuer,
                 clock=self.clock, hold_snapshot=holds)
+        from sova.service.plan_worker_evidence import PlanWorkerEvidence
         from sova.service.program_observation import require_handoff_program_gate
 
         def program_gate(document, gate, *, connection=None):
@@ -265,11 +266,14 @@ class ControlPlane:
                 PostgresRegistrations(connect, tenant_id=tenant), document, gate,
                 worker_issuer=self.settings.evidence_issuer, connection=connection,
             )
-        placement = self._placement(PostgresLifecycleRepository(connect, tenant_id=tenant, clock=self.clock),
-                                    application_id)
+        lifecycle = PostgresLifecycleRepository(connect, tenant_id=tenant, clock=self.clock)
+        placement = self._placement(lifecycle, application_id)
+        workers = PlanWorkerEvidence(lifecycle, application_id, issuer=self.settings.evidence_issuer,
+                                     verifier=self.settings.evidence_verifier, clock=self.clock)
         return HandoffCoordinator(store=store, evidence=evidence, changes=changes, clock=self.clock,
                                   protection=protection, program_gate=program_gate,
-                                  placement_evidence=placement.current), store
+                                  placement_evidence=placement.current,
+                                  indexed_runtime_evidence=workers.current_indexed_runtime), store
 
     # -- registry ------------------------------------------------------------------
     def identity(self, principal):
