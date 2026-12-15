@@ -820,7 +820,9 @@ def main(argv=None):
             "src/sova/qualification/priced_comparison.py", "src/sova/qualification/program_delivery.py",
             "src/sova/qualification/__main__.py",
             "src/sova/adapters/postgres_ai_dispatch.py", "tests/integration/test_hosted_ai_text.py",
-            "src/sova/domain/azure_blob_parity.py", "src/sova/domain/service_contracts.py", "src/sova/domain/migration_program.py",
+            "src/sova/domain/azure_blob_parity.py", "src/sova/domain/azure_vault_parity.py",
+            "src/sova/qualification/azure_vault_parity.py", "src/sova/interfaces/azure_vault_verification.py",
+            "src/sova/domain/service_contracts.py", "src/sova/domain/migration_program.py",
             "src/sova/interfaces/azure_blob_inventory.py",
             "src/sova/qualification/service_level.py",
             "src/sova/service/program_observation.py", "src/sova/service/worker.py",
@@ -1209,6 +1211,8 @@ def main(argv=None):
             profile = json.loads(client_report.read_text())["required_workload_profile"]
             azure_summary = (output / "azure-blob-parity-acceptance.json").read_bytes()
             report["program_azure_blob_parity_sha256"] = sha256(azure_summary).hexdigest()
+            vault_summary = (output / "azure-vault-parity-acceptance.json").read_bytes()
+            report["program_azure_vault_parity_sha256"] = sha256(vault_summary).hexdigest()
             priced_summary = output / "priced-comparison-acceptance.json"
             priced_receipt = b"null"
             if priced_summary.is_file():
@@ -1219,7 +1223,7 @@ def main(argv=None):
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
-            report["passed"] = (counts["tests"] == 10 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 11 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["workload_profile_sha256"] == profile["sha256"]
                                 and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]
@@ -1229,6 +1233,10 @@ def main(argv=None):
                                 and json.loads(azure_summary) == {"input": "controlled_provider_observation",
                                     "wrong_digest_denied": True, "auditor_publication_denied": True,
                                     "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False}
+                                and json.loads(vault_summary) == {"input": "controlled_provider_observation",
+                                    "verified_secret_versions": 1, "authorizes_execution": False,
+                                    "wrong_run_denied": True, "wrong_version_denied": True,
+                                    "later_hold_requires_fresh_evidence": True}
                                 and json.loads(priced_receipt) == {"input": "synthetic_estimates", "live_tls_publication": True,
                                     "exact_receipt_replayed": True, "wrong_file_denied": True, "auditor_publication_denied": True,
                                     "wrong_scopes_denied": True, "post_release_proof_required": True, "authorizes_execution": False}

@@ -27,7 +27,7 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, priced_comparison, retained_restore
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, azure_vault_parity, priced_comparison, retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import HoldRelease, SecurityHold
@@ -538,6 +538,109 @@ def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service,
         private_file(Path(parent) / "azure-blob-parity-acceptance.json", json.dumps({
             "input": "controlled_provider_observation", "wrong_digest_denied": True, "auditor_publication_denied": True,
             "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False,
+        }, sort_keys=True))
+
+
+def test_native_readiness_binds_private_azure_vault_version_to_the_current_run(service, tmp_path, capsys, monkeypatch):
+    from qualification_private_files import private_file
+    from sova.adapters.signed_evidence_codec import decode_envelope
+    from sova.domain.migration_program import require_program_policy_observation
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification import azure_vault_parity as qualification
+    from sova.qualification.__main__ import main as cli
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    source = ResourceScope(tenant, app, "onprem", "orders")
+    target = replace(source, environment_id="azure")
+    policy = {"registration_sha256": "a" * 64, "version_identity_sha256": "b" * 64}
+    document = service["world"]["contract"].document
+    document["spec"]["operations"][azure_vault_parity.POLICY_FIELD] = policy
+    with pytest.raises(ContractError, match="independent migration program gate"):
+        ServiceContract.from_document(document)
+    document["spec"]["security"]["program_gate_required"] = True
+    contract = ServiceContract.from_document(document)
+    plane.register(service["people"][Role.REGISTRAR], "service_contract", app, registry_codec.encode(contract), expected_revision=0)
+    issued = datetime.now(UTC) - timedelta(seconds=1)
+    expires = issued + timedelta(minutes=5)
+    run = {"run_id": "vault-comparison", "cutover_operation_id": "vault-cutover", "postcheck_operation_id": "vault-postcheck"}
+    base = six_area_program(source, target, RevisionSet(*("c" * 64,) * 4), issued_at=issued, valid_until=expires, run=run)
+    key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(key, issuer_id="independent-vault-observer", key_id="vault-key")
+    obligation = VerificationObligation(azure_vault_parity.OBLIGATION, target, Gate.PROTECTION, azure_vault_parity.VERIFIER)
+    issuers = {item.obligation.verifier_version: "other-verifier" for item in base.requirements} | {
+        azure_vault_parity.VERIFIER: signer.issuer_id,
+    }
+    programs = PostgresMigrationProgramRepository(PostgresLifecycleRepository(service["connect"], tenant_id=tenant))
+    base = replace(base, service_contract_digest=contract.fingerprint)
+    with pytest.raises(ContractError, match="pinned destination verification channel"):
+        programs.save_program(base, actor_id="vault-registrar")
+    program = replace(base, requirements=base.requirements + (
+        ProgramRequirement(MigrationArea.DESTINATION, obligation, "Compare registered Key Vault secret version"),),
+        verifier_issuers=tuple(sorted(issuers.items())))
+    programs.save_program(program, actor_id="vault-registrar")
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (azure_vault_parity.VERIFIER,), issued, expires), "vault-requester", "vault-approver",
+        "Review private version evidence", issued, expires))
+
+    def capture(_, registration, *_paths, expected_scope, expected_version):
+        assert registration == policy["registration_sha256"] and expected_scope == (tenant, app, "azure")
+        assert expected_version == policy["version_identity_sha256"]
+        return {"source": "azure_key_vault", "assurance": "registered_secret_version_match",
+                "scope": dict(tenant_id=tenant, application_id=app, environment_id="azure", resource_id="private-vault-fixture"),
+                "observed_at": datetime.now(UTC).isoformat(), "valid_until": expires.isoformat(),
+                "version_identity_sha256": expected_version, "arm_observation_sha256": "d" * 64,
+                "authorizes_execution": False}
+
+    monkeypatch.setattr(qualification, "observe_registered_vault_secret", capture)
+    binding = {"program_sha256": program.fingerprint, "run": run}
+    files = {"program": json.dumps(program.document), "contract": contract.canonical, "run-binding": json.dumps(binding)}
+    enrolled = [part for name, content in files.items() for part in ("--" + name, str(private_file(tmp_path / name, content)))]
+    report, signed_path = tmp_path / "vault-report", tmp_path / "signed-vault"
+    assert cli(["measure-azure-vault-parity", *enrolled, "--registration", "controlled-registration",
+        "--arm-token-file", "controlled-arm", "--vault-token-file", "controlled-secret-reader", "--ca-file", "controlled-ca",
+        "--comparison-key-file", "controlled-comparison-key", "--output", str(report)]) == 0
+    captured = json.loads(capsys.readouterr().out)
+    sign = ["sign-azure-vault-parity", *enrolled, "--issuer", signer.issuer_id, "--key-id", signer.key_id,
+        "--key-file", str(private_file(tmp_path / "key", key.private_bytes_raw().hex())), "--output", str(signed_path), "--vault-report"]
+    altered = json.loads(report.read_text())
+    altered["run"]["run_id"] = "different-run"
+    wrong_report = private_file(tmp_path / "wrong-run", json.dumps(altered))
+    assert cli([*sign, str(wrong_report), "--vault-report-sha256", sha256(wrong_report.read_bytes()).hexdigest()]) == 2
+    assert cli([*sign, str(report), "--vault-report-sha256", "0" * 64]) == 2 and not signed_path.exists()
+    assert cli([*sign, str(report), "--vault-report-sha256", captured["report_sha256"]]) == 0
+    signed = json.loads(signed_path.read_text())
+    facts = signed["artifact"]["observation"]
+    valid = decode_envelope(signed["envelope"])
+    with pytest.raises(ContractError, match="current observation window"):
+        require_program_policy_observation(valid.evidence, program, contract.document["spec"], facts,
+                                           captured_after=azure_vault_parity.observation_time(facts["started_at"]))
+    altered = bind_program_observation(program, contract.fingerprint, obligation.obligation_id,
+        facts | {"version_identity_sha256": "e" * 64}, run=run)
+    wrong = replace(valid.evidence, evidence_id="wrong-version", artifact_digest=sha256(observation_text(altered).encode()).hexdigest())
+    invalid = {"envelope": signer.sign(wrong, issued_at=wrong.observed_at).document, "artifact": altered}
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+        "migration_program": binding | {"contract_sha256": contract.fingerprint, "issuers": issuers}}])
+    oidc = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}"
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as api:
+        publish = url + "/migration-observations"
+        assert api.post(publish, headers=oidc.token(tenant, "auditor"), json=signed).status_code == 403
+        assert api.post(publish, headers=oidc.token(tenant, "attestor"), json=invalid).status_code == 422
+        accepted = api.post(publish, headers=oidc.token(tenant, "attestor"), json=signed)
+        assert accepted.status_code == 201
+        assert api.post(publish, headers=oidc.token(tenant, "attestor"), json=signed).json() == accepted.json()
+        response = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor"))
+        readiness = response.json()["report"]
+        row = next(row for area in readiness["areas"] for row in area["requirements"] if row["id"] == obligation.obligation_id)
+        assert row["result"] == "pass" and row["proof"]["azure_vault_parity"] == {"verified_secret_versions": 1}
+        assert readiness["execution_authorized"] is False
+        assert "private-vault-fixture" not in report.read_text() + signed_path.read_text() + response.text
+    if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        private_file(Path(parent) / "azure-vault-parity-acceptance.json", json.dumps({
+            "input": "controlled_provider_observation", "verified_secret_versions": 1, "authorizes_execution": False,
+            "wrong_run_denied": True, "wrong_version_denied": True, "later_hold_requires_fresh_evidence": True,
         }, sort_keys=True))
 
 

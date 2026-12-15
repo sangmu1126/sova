@@ -31,7 +31,7 @@ from sova.domain.migration_program import (
     require_program_policy_channels, require_program_policy_observation,
 )
 from sova.domain import (
-    ai_dispatch_evidence, audit_continuity, azure_blob_parity, harbor_runtime_evidence, post_change_slo,
+    ai_dispatch_evidence, audit_continuity, azure_blob_parity, azure_vault_parity, harbor_runtime_evidence, post_change_slo,
     priced_comparison, retained_restore, telemetry_window,
 )
 from sova.ports.plans import RecordNotFound, RepositoryConflict
@@ -156,14 +156,14 @@ class PostgresMigrationProgramRepository:
             and due[record.obligation_id].verifier_version == CLIENT_COMPLETION_VERIFIER
             and record.result == VerificationResult.PASS
         }
-        policy_obligations = {azure_blob_parity.OBLIGATION, post_change_slo.OBLIGATION, retained_restore.OBLIGATION,
+        policy_obligations = {azure_blob_parity.OBLIGATION, azure_vault_parity.OBLIGATION, post_change_slo.OBLIGATION, retained_restore.OBLIGATION,
                               telemetry_window.OBLIGATION, ai_dispatch_evidence.OBLIGATION,
                               harbor_runtime_evidence.OBLIGATION, priced_comparison.OBLIGATION, audit_continuity.OBLIGATION}
         app = binding.plan.application_id
         rows = conn.execute("""SELECT x.id, x.obligation_id, x.artifact_digest, h.digest, o.document,
                 CASE WHEN x.obligation_id = ANY(%s::text[])
                        OR (r.canonical::jsonb #> '{spec,operations}') ?|
-                          ARRAY['azure_blob_parity','ai_dispatch_evidence','harbor_runtime_evidence',
+                          ARRAY['azure_blob_parity','azure_vault_parity','ai_dispatch_evidence','harbor_runtime_evidence',
                                 'priced_comparison','audit_continuity'] THEN
                     r.canonical::jsonb #> '{spec}' END
                 FROM jsonb_to_recordset(%s::jsonb) AS x(id text, obligation_id text, artifact_digest text)
@@ -208,6 +208,7 @@ class PostgresMigrationProgramRepository:
                 freshness_policy.append((record, spec, document["observation"]))
             if ((obligation == retained_restore.OBLIGATION and retained_restore.applies(record, spec["operations"]))
                     or (obligation == azure_blob_parity.OBLIGATION and azure_blob_parity.applies(record, spec["operations"]))
+                    or (obligation == azure_vault_parity.OBLIGATION and azure_vault_parity.applies(record, spec["operations"]))
                     or (obligation == telemetry_window.OBLIGATION and telemetry_window.applies(record, availability))
                     or (obligation == priced_comparison.OBLIGATION and priced_comparison.applies(record, spec["operations"]))
                     or (obligation == audit_continuity.OBLIGATION and audit_continuity.applies(record, spec["operations"]))):

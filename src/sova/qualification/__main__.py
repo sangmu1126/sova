@@ -276,6 +276,8 @@ def main(argv=None):
     signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
     blob = sub.add_parser("measure-azure-blob-parity", help="Compare private Blob contents for an enrolled migration run")
     signed_blob = sub.add_parser("sign-azure-blob-parity", help="Sign a pinned private Blob parity report offline")
+    vault = sub.add_parser("measure-azure-vault-parity", help="Compare the private Azure Key Vault version for this run")
+    signed_vault = sub.add_parser("sign-azure-vault-parity", help="Sign a pinned Key Vault comparison offline")
     ai_ids = sub.add_parser("ai-dispatch-request-ids", help="Show the approved probe request IDs for the migration run")
     signed_ai = sub.add_parser("sign-ai-dispatch-receipts", help="Sign pinned auditor receipts for AI provider attempts")
     signed_harbor = sub.add_parser("sign-harbor-runtime-observation", help="Sign a pinned running image report for this migration run")
@@ -289,13 +291,13 @@ def main(argv=None):
     observation_delivery = sub.add_parser("publish-observation", help="Submit a pinned sealed observation to its private program API")
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
-                             fresh_delivery, sealed_delivery, blob, signed_blob, ai_ids, signed_ai, signed_harbor, signed_harbor_kube,
+                             fresh_delivery, sealed_delivery, blob, signed_blob, vault, signed_vault, ai_ids, signed_ai, signed_harbor, signed_harbor_kube,
                              signed_cost, signed_audit, observation_delivery):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_ai, signed_harbor,
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_vault, signed_ai, signed_harbor,
                           signed_harbor_kube, signed_cost, signed_audit):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
@@ -307,6 +309,10 @@ def main(argv=None):
         blob.add_argument("--" + field, type=Path, required=True)
     signed_blob.add_argument("--blob-report", type=Path, required=True)
     signed_blob.add_argument("--blob-report-sha256", required=True)
+    for field in ("registration", "arm-token-file", "vault-token-file", "ca-file", "comparison-key-file", "output"):
+        vault.add_argument("--" + field, type=Path, required=True)
+    signed_vault.add_argument("--vault-report", type=Path, required=True)
+    signed_vault.add_argument("--vault-report-sha256", required=True)
     signed_ai.add_argument("--ai-receipts", type=Path, required=True)
     signed_ai.add_argument("--ai-receipts-sha256", required=True)
     signed_harbor.add_argument("--runtime-report", type=Path, required=True)
@@ -356,6 +362,20 @@ def main(argv=None):
             else:
                 artifact, expiry = read_blob(args, reference, contract, program, now=now)
                 summary = sign_program_artifact(args, program, artifact, channel=azure_blob_parity,
+                    observed_at=artifact["observation"]["observed_at"], expires=expiry, now=now)
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command in ("measure-azure-vault-parity", "sign-azure-vault-parity"):
+            from sova.domain import azure_vault_parity
+            from sova.qualification import azure_vault_parity as vault_report
+
+            now = datetime.now(UTC)
+            reference, contract, program = enrolled_program(args, now=now)
+            if args.command == "measure-azure-vault-parity":
+                summary = vault_report.capture(args, reference, contract, program)
+            else:
+                artifact, expiry = vault_report.read(args, reference, contract, program, now=now)
+                summary = sign_program_artifact(args, program, artifact, channel=azure_vault_parity,
                     observed_at=artifact["observation"]["observed_at"], expires=expiry, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0

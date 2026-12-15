@@ -42,6 +42,11 @@ class AzureVaultReadBinding:
         digest(self.expected_hmac_sha256)
         digest(self.ca_sha256)
 
+    @property
+    def version_identity_sha256(self):
+        identity = {"vault_id": self.vault.resource_id, "secret": self.secret, "version_id": self.version_id}
+        return hashlib.sha256(canonical_json(identity).encode()).hexdigest()
+
 
 async def _secret_version(binding, token, tls, seconds, transport):
     host = binding.vault.private_link_host
@@ -125,12 +130,10 @@ def verify_azure_vault_secret(actor, binding, *, arm_credential, vault_credentia
     if not 0 < len(value) <= _MAX_SECRET_BYTES or not hmac.compare_digest(
             hmac.digest(comparison_key, _DOMAIN + value, "sha256").hex(), binding.expected_hmac_sha256):
         raise ContractError("Registered Key Vault value does not match the private comparison")
-    identity = {"vault_id": vault.resource_id, "secret": binding.secret, "version_id": binding.version_id}
     result = {"version": 1, "source": "azure_key_vault", "assurance": "registered_secret_version_match",
               "scope": {"tenant_id": vault.scope.tenant_id, "application_id": vault.scope.application_id,
                         "environment_id": vault.scope.environment_id, "resource_id": vault.resource_id},
               "observed_at": observed.isoformat(), "valid_until": min(cutoff, observed + timedelta(minutes=10),
-              datetime.fromtimestamp(end, UTC)).isoformat(), "version_identity_sha256": hashlib.sha256(
-                  canonical_json(identity).encode()).hexdigest(),
+              datetime.fromtimestamp(end, UTC)).isoformat(), "version_identity_sha256": binding.version_identity_sha256,
               "arm_observation_sha256": facts["observation_sha256"], "authorizes_execution": False}
     return result | {"observation_sha256": hashlib.sha256(canonical_json(result).encode()).hexdigest()}

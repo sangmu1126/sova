@@ -16,6 +16,7 @@ from sova.domain import (
     ai_dispatch_evidence,
     audit_continuity,
     azure_blob_parity,
+    azure_vault_parity,
     harbor_runtime_evidence,
     post_change_slo,
     priced_comparison,
@@ -547,6 +548,9 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if azure_blob_parity.applies(record, operations):
         azure_blob_parity.check_observation(observation, operations[azure_blob_parity.POLICY_FIELD], program,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
+    if azure_vault_parity.applies(record, operations):
+        azure_vault_parity.check_observation(observation, operations[azure_vault_parity.POLICY_FIELD], program,
+            observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
     if ai_dispatch_evidence.applies(record, operations):
         ai_dispatch_evidence.check_observation(observation, operations[ai_dispatch_evidence.POLICY_FIELD], program,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
@@ -565,7 +569,7 @@ def require_program_publication_summary(record, spec, observation):
     availability, operations = spec["availability"], spec["operations"]
     if (post_change_slo.applies(record, availability) or telemetry_window.applies(record, availability)
             or any(policy.applies(record, operations) for policy in (
-                azure_blob_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison,
+                azure_blob_parity, azure_vault_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison,
                 retained_restore, audit_continuity,
             )) or (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS)):
         return
@@ -578,6 +582,7 @@ def require_program_policy_channels(program, spec):
     requirements = {item.obligation.obligation_id: item for item in program.requirements}
     for policy, area, gate, title in (
         (azure_blob_parity, MigrationArea.DESTINATION, Gate.PROTECTION, "Azure Blob parity"),
+        (azure_vault_parity, MigrationArea.DESTINATION, Gate.PROTECTION, "Azure Key Vault parity"),
         (ai_dispatch_evidence, MigrationArea.AI_RESIDENCY, Gate.BEHAVIOR, "AI dispatch evidence"),
         (audit_continuity, MigrationArea.DESTINATION, Gate.PROTECTION, "Audit continuity"),
     ):
@@ -586,6 +591,7 @@ def require_program_policy_channels(program, spec):
         if not enabled and channel is None:
             continue
         if (not enabled or not program.verifier_issuers or channel is None or channel.area != area
+                or (policy is azure_vault_parity and program.run_digest is None)
                 or channel.obligation != VerificationObligation(policy.OBLIGATION, program.target_scope, gate, policy.VERIFIER)):
             raise ContractError(f"{title} requires its own pinned destination verification channel")
     if harbor_runtime_evidence.POLICY_FIELD in spec["operations"]:

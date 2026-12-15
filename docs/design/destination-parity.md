@@ -232,6 +232,17 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 
 응답의 버전·호스트·활성 여부·만료 시각을 대조하고 25KiB 안에서만 값을 비교한다. 일반 SHA-256이나 HMAC 결과를 내보내지 않는다. `d4ccffa`에서 Azure 합성 응답 90개를 통과했다. 별도 루프백 TLS 시험에서는 맞는 CA와 호스트에서만 HTTP 요청 한 건을 보냈고, 다른 CA와 호스트에는 요청을 보내지 않았다. 두 보고서 SHA-256은 `c0f289a9bb13fc441f27985cedf93e79b279bdd98c601c78ed41cdaaa9ac2321`, `3ce78d97ad311d2264895b1495256835a0dd58990a69bc949490e355be0400d8`이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/vault-private-tls`에 있다. Azure 실제 접근·권한 회수·시크릿 회전은 운영 인수에서 확인한다.
 
+이전 계약의 `operations.azure_vault_parity`에 비공개 등록의 SHA-256과 `version_identity_sha256`을 넣으면 보호 단계에서 이 증거를 요구할 수 있다. 버전 식별 지문은 정규화한 `{vault_id, secret, version_id}`의 SHA-256이다. 독립 검증자는 같은 계획의 목적지와 시크릿 버전으로 `measure-azure-vault-parity`를 실행한다. 값이 일치한 비공개 보고서를 `sign-azure-vault-parity`로 서명하고 `publish-observation`으로 제출한다. 다른 계획·환경·시크릿 버전의 결과는 거부한다. 보안 보류를 해제하면 다시 측정한다. 콘솔의 증거에는 일치한 버전 수만 표시한다.
+
+```sh
+python -m sova.qualification measure-azure-vault-parity \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --registration /private/vault.json \
+  --arm-token-file /private/arm-token.json --vault-token-file /private/vault-token.json \
+  --ca-file /private/vault-ca.pem --comparison-key-file /private/comparison-key \
+  --output /private/vault-observation.json
+```
+
 ### Azure Container Apps 리비전의 선언과 트래픽 관측
 
 `discover-azure-arm`의 Container Apps 등록에 `container_revision`을 추가할 수 있다. 리비전 이름과 생성 시각, 일반 컨테이너 이름별 SHA-256, 초기화 컨테이너 이름별 SHA-256을 고정한다. 하위 리비전의 ARM 식별자와 생성 시각이 다르거나, 이미지 태그만 있고 digest가 없거나, 등록과 다른 컨테이너가 있으면 관측을 거부한다. 자격 파일과 등록은 각 조회 전 다시 확인한다. 리비전을 읽기 전후에 부모의 활성 리비전 모드·준비 상태와 ingress·트래픽 설정을 비교하며 중간에 바뀌면 그 관측을 사용하지 않는다. [Container Apps 리비전 조회](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps-revisions/get-revision?view=rest-resource-manager-containerapps-2025-07-01) · [리비전과 앱 구성의 범위](https://learn.microsoft.com/en-us/azure/container-apps/revisions)

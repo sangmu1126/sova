@@ -145,6 +145,8 @@ def test_authorization_is_rechecked_after_receiving_the_value(registered_vault, 
 
 
 def test_cli_reads_only_the_pinned_registration_and_comparison_material(registered_vault, monkeypatch, capsys, tmp_path):
+    from sova.interfaces.azure_vault_verification import observe_registered_vault_secret
+
     binding, ca = registered_vault
     data = {"version": 1, "arm": {"version": 1, "scope": {
         "tenant_id": "tenant", "application_id": "app", "environment_id": "azure", "resource_id": VAULT_ID,
@@ -170,5 +172,12 @@ def test_cli_reads_only_the_pinned_registration_and_comparison_material(register
     assert main(args + [sha256(canonical_json(data).encode()).hexdigest()]) == 0
     assert json.loads(capsys.readouterr().out) == {"authorizes_execution": False}
     assert main(args + ["b" * 64]) == 2
+    pin = sha256(canonical_json(data).encode()).hexdigest()
+    monkeypatch.setattr("sova.interfaces.azure_vault_verification.verify_azure_vault_secret",
+                        lambda *_args, **_kwargs: pytest.fail("Unregistered Key Vault read"))
+    for mismatch in ({"expected_scope": ("another-tenant", "app", "azure")},
+                     {"expected_scope": ("tenant", "app", "other")}, {"expected_version": "c" * 64}):
+        with pytest.raises(ContractError, match="registration differs"):
+            observe_registered_vault_secret(registry, pin, token + "-arm", token + "-vault", ca, key, **mismatch)
     with pytest.raises(ContractError):
         replace(binding, version_id="latest")

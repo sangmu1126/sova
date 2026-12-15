@@ -25,7 +25,7 @@ from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
 from sova.domain import (
-    ai_dispatch_evidence, audit_continuity, azure_blob_parity, harbor_runtime_evidence, post_change_slo,
+    ai_dispatch_evidence, audit_continuity, azure_blob_parity, azure_vault_parity, harbor_runtime_evidence, post_change_slo,
     priced_comparison, retained_restore, telemetry_window,
 )
 from sova.domain.migration_program import (
@@ -263,6 +263,8 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
                 summaries[record.evidence_id] = {"azure_blob_parity": {
                     field: document["observation"][field] for field in ("objects_verified", "bytes_verified")
                 }}
+            if azure_vault_parity.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"azure_vault_parity": {"verified_secret_versions": 1}}
             if ai_dispatch_evidence.applies(record, contract["operations"]):
                 summaries[record.evidence_id] = {"ai_dispatch_evidence": {
                     "verified_requests": document["observation"]["verified_requests"], "delivery_confirmed": False,
