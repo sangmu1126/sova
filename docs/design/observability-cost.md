@@ -350,3 +350,9 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 운영 등록의 `focus_billing` 행에 선택적으로 `previous_export`를 넣는다. 해당 값은 이전 파일 경로·SHA-256·형식과 수집·유효 시각만 받는다. 공급자·청구 계정·앱·환경·통화·청구 기간·귀속 태그·선택 과금 시간은 현재 행을 그대로 따른다. 두 파일의 각 범위에 있는 항목을 별도로 합산한 뒤, 청구액과 약정 상각을 포함한 비용의 변화량을 따로 계산한다. 이전 자료를 읽지 못하면 최신 합계는 유지하고 변화량만 미확인으로 표시한다. 이는 같은 등록 범위에서 받은 자료의 차이다. 공급자가 확정한 정정 사유나 전체 청구서 합계는 포함하지 않는다. [FOCUS 청구 비용](https://focus.finops.org/docs/specification/v1-5/columns/cost-and-usage/billed-cost/) · [FOCUS 청구 항목 정정](https://focus.finops.org/docs/specification/v1-5/columns/cost-and-usage/charge-class/)
 
 `813f52f`에서 Python 관측 시험 90개와 콘솔 시험 170개를 통과했다. 실제 Chromium·Keycloak·TLS PostgreSQL로 합성 청구 자료를 읽어 청구 기준 `-1.25 USD`, 약정 상각 기준 `+0.25 USD`를 구분해 표시했다. 같은 화면에서 등록한 Harbor 후보의 아키텍처, 실제 이미지 manifest와 상위 인덱스를 나란히 확인했다. 실제 고객 청구 자료는 조회하지 않았다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-bill-browser.NpfvAX/results`의 실행 SHA-256은 `9d8ef83b8ff5252c9ec1586ec73fdcab4211e4cdd99256dfc1c98bd208c5c713`이다.
+
+### 이전 게이트에서 양쪽의 최근 지표 확인
+
+서비스 계약의 `availability.telemetry_window`를 사용하면 같은 이전 실행에 결속된 출발지와 목적지의 지표가 필요하다. 환경별 배포 digest와 상태 확인 경로, 수집기 설정 SHA-256, 최소 성공 표본 수를 등록한다. 두 시점에 같은 등록 수집기에서 가져온 표본만 사용하며 최근 성공 표본 수, 서버 오류, 활성 경보를 확인한다. 증거 만료나 보안 보류 해제 뒤에는 다시 측정한다. 증거 발행은 실행 승인과 별개다. [Prometheus 즉시 조회 API](https://prometheus.io/docs/prometheus/latest/querying/api/) · [Prometheus TLS 설정](https://prometheus.io/docs/prometheus/latest/configuration/https/)
+
+`1741dd3`과 `04c87da`에서 전용 TLS PostgreSQL, 실제 Prometheus와 mTLS로 두 앱 환경의 HTTP 요청을 수집했다. 같은 실행에 묶인 증거를 등록된 독립 키로 서명하고 감사 역할의 API로 환경별 성공 수를 확인했다. 변경된 보고서 해시는 서명 전에 거부됐고, 목적지 요청을 멈춘 뒤에는 최신 판정이 `UNKNOWN`으로 바뀌고 이전 성공 요약이 사라졌다. 콘솔 시험 171개와 타입 검사·빌드가 통과했다. 전용 DB와 수집기를 정리했다. 두 실행 보고서 SHA-256은 `d16856a66d99c186ef01a0912332f8326e88cba1ce25b07e64ec22f3472e5302`, `602400870f445ae8174e4c91e07e3cc090cee5d59e22af32c8364d053cd21cb0`이다. 고객의 실제 요청 비율과 SLO는 해당 고객 환경에서 별도로 측정한다.

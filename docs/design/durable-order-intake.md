@@ -294,3 +294,5 @@ TLS PostgreSQL 세 대, 발행 프로세스 두 개, 125ms 고정 입력 간격,
 A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이 모두 포함됐다. B와 C는 같은 호스트에서 다른 시험도 진행했으므로 자원 경합과 배포 환경별 차이는 분리 측정이 필요하다. 각 실행 뒤 전용 PostgreSQL 파일과 발행기를 제거했다.
 
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/linux-intake-repeat-series.HsHZOq/{A,B,C}`에 있다. 업무 기록 SHA-256은 실행 순서대로 `1a8abfa4f69792fc15b14ec10ba2be74188bd3445a25b60af215dcd12920dbf9`, `b882d8c22f8d656b58d9a9c3440fb2db65df697a5eb581c8e6a52b02c7a2c555`, `aa031a3cf8689fb1a7b681319f9928fd509df86be8d67dce0ca1952a55902c39`다.
+
+`813f52f`에서 Linux 발행기 네 개를 분리하고 125ms 간격으로 3,600건을 다시 보냈다. 주문 3,600건이 모두 접수·확정됐고 목적지의 금액과 영수증도 전부 일치했다. 원본 쓰기를 닫은 동안에도 주문을 접수했으며, 쓰기 정지 상한은 403ms였다. 최초 전송 기한은 3,597건이 충족했고 가장 늦은 전송은 179.09ms였다. 지연된 세 건 모두 기존 연결을 사용했다. 기능 시험 15개를 통과했으며 지속 부하 시간 기준은 미충족이다. 실행 서버와 시험 DB를 정리했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/linux-intake-sustained-four-repeat.YVIMJ5/results`의 실행·업무 SHA-256은 `90ee4e351aa091ece0e6fa12360cd8316dc2e92f370caf3b196d9f79f96abcad`, `02a71ec8d013b17af5c2515ed70c2998e5eed2fb3ca0ef9a713aff7432ba2953`이다.
