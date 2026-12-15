@@ -4,14 +4,16 @@ from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import UTC, datetime
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 from uuid import uuid4
 
 from aws_direct_trial import ACCOUNT
@@ -20,6 +22,7 @@ from gcp_trial_source import PROJECT, save, stop
 from managed_db_qualification import verify_database_tls
 from qualify_cloud_sql_private import PrivateTrial, SqlAdmin, client_configuration, private_cloud_sql_session
 from qualify_rds_private import PrivateRds, private_rds_session
+from sova.adapters.kubernetes.https import private_text
 
 
 def now():
@@ -28,13 +31,83 @@ def now():
 
 def finalize_trial(trial, record, cleanup):
     try:
-        if record["provisioning_started"]:
-            cleanup(record)
-        else:
+        if not record["provisioning_started"]:
             record["cleanup_verified"] = True
+            return
+        attempts = record.setdefault("cleanup_attempts", [])
+        for retry in range(2):
+            failure = False
+            record["cleanup_verified"] = False
+            try:
+                cleanup(record)
+            except Exception:
+                record["cleanup_verified"] = False
+                failure = True
+            attempts.append({"at": now(), "verified": record["cleanup_verified"] is True,
+                             "operation_error": failure})
+            save(trial / "run.json", record)
+            if record["cleanup_verified"] is True:
+                break
+            if retry == 0:
+                sleep(2)
     finally:
         record["completed_at"] = now()
         save(trial / "run.json", record)
+
+
+def cleanup_pair(aws_dir, aws_record, cleanup_aws, gcp_dir, gcp_record, cleanup_gcp):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        aws_task = pool.submit(finalize_trial, aws_dir, aws_record, cleanup_aws)
+        gcp_task = pool.submit(finalize_trial, gcp_dir, gcp_record, cleanup_gcp)
+        aws_task.result()
+        gcp_task.result()
+
+
+def read_cleanup_receipts(output):
+    directories = (output, output / "aws", output / "gcp")
+    for directory in directories:
+        if (directory.resolve(strict=True) != directory or not directory.is_dir()
+                or directory.stat().st_uid != os.geteuid() or directory.stat().st_mode & 0o077):
+            raise ValueError("An owned private managed trial directory is required")
+    run, aws, gcp = (private_text(directory / "run.json", limit=65536) for directory in directories)
+    original, aws_record, gcp_record = map(json.loads, (run, aws, gcp))
+    if (type(original) is not dict or original.get("direction") not in ("aws-to-gcp", "gcp-to-aws")
+            or original.get("operational_qualification") is not False):
+        raise ValueError("A recorded managed trial is required")
+    for record, scope, authority, expected in (
+        (aws_record, "personal-private-rds-postgres", "account", ACCOUNT),
+        (gcp_record, "personal-private-cloud-sql-psc", "project", PROJECT),
+    ):
+        if (type(record) is not dict or record.get("scope") != scope or record.get(authority) != expected
+                or type(record.get("provisioning_started")) is not bool
+                or type(record.get("run_id")) is not str or not re.fullmatch(r"[0-9a-f]{12}", record["run_id"])):
+            raise ValueError("Exact run-owned cloud receipts required")
+    return sha256(run.encode()).hexdigest(), aws_record, gcp_record
+
+
+def reconcile_cleanup(output):
+    source, aws_record, gcp_record = read_cleanup_receipts(output)
+    aws_dir, gcp_dir = output / "aws", output / "gcp"
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_IGN)
+    with ExitStack() as stack:
+        cleanup_aws = cleanup_gcp = None
+        if aws_record["provisioning_started"]:
+            stack.enter_context(aws_trial_role_lock())
+            cleanup_aws = PrivateRds(aws_dir, aws_record["run_id"]).cleanup
+        if gcp_record["provisioning_started"]:
+            sql = SqlAdmin(stack.enter_context(client_configuration()))
+            trial = PrivateTrial(gcp_dir, gcp_record["run_id"])
+
+            def cleanup_gcp(record):
+                trial.cleanup(sql, record)
+
+        cleanup_pair(aws_dir, aws_record, cleanup_aws, gcp_dir, gcp_record, cleanup_gcp)
+    result = {"version": 1, "original_run_sha256": source, "checked_at": now(),
+              "aws_cleanup_verified": aws_record["cleanup_verified"], "gcp_cleanup_verified": gcp_record["cleanup_verified"],
+              "provisioned_resources": False}
+    save(output / "cleanup-reconciliation.json", result)
+    return 0 if result["aws_cleanup_verified"] and result["gcp_cleanup_verified"] else 1
 
 
 def qualification_command(args, output, private_binding):
@@ -77,12 +150,20 @@ def main():
     os.umask(0o077)
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--direction", choices=("aws-to-gcp", "gcp-to-aws"), default="aws-to-gcp")
-    for option in ("artifacts", "postgres-bin", "security-source", "pool-source", "browser-tools", "browser-executable",
-                   "browser-node", "haproxy"):
-        parser.add_argument("--" + option, type=Path, required=True)
-    for option in ("postgres-sha256", "initdb-sha256", "haproxy-sha256"):
-        parser.add_argument("--" + option, required=True)
+    parser.add_argument("--cleanup-only", action="store_true", help="Reconcile an existing owned run without provisioning")
+    parser.add_argument("--artifacts", type=Path, required=True)
+    runtime_paths = ("postgres-bin", "security-source", "pool-source", "browser-tools", "browser-executable",
+                     "browser-node", "haproxy")
+    runtime_pins = ("postgres-sha256", "initdb-sha256", "haproxy-sha256")
+    for option in runtime_paths:
+        parser.add_argument("--" + option, type=Path)
+    for option in runtime_pins:
+        parser.add_argument("--" + option)
     args = parser.parse_args()
+    if args.cleanup_only:
+        return reconcile_cleanup(args.artifacts.absolute())
+    if any(getattr(args, key.replace("-", "_")) is None for key in (*runtime_paths, *runtime_pins)):
+        parser.error("A qualification run requires the registered browser and PostgreSQL toolchain and hashes")
     if os.environ.get("DOCKER_CONTEXT") != "desktop-linux":
         parser.error("The owned Keycloak browser fixture requires local Docker Desktop")
     for executable, expected in ((args.postgres_bin / "postgres", args.postgres_sha256),
@@ -132,12 +213,7 @@ def main():
                     signal.signal(sig, signal.SIG_IGN)
                 report["cleanup_started_at"] = now()
                 save(output / "run.json", report)
-                with ThreadPoolExecutor(max_workers=2) as cleanup_pool:
-                    aws_cleanup = cleanup_pool.submit(finalize_trial, aws_dir, aws_record, aws.cleanup)
-                    gcp_cleanup = cleanup_pool.submit(finalize_trial, gcp_dir, gcp_record,
-                                                      lambda record: gcp.cleanup(sql, record))
-                    aws_cleanup.result()
-                    gcp_cleanup.result()
+                cleanup_pair(aws_dir, aws_record, aws.cleanup, gcp_dir, gcp_record, lambda record: gcp.cleanup(sql, record))
     finally:
         report.update(aws_cleanup_verified=aws_record["cleanup_verified"], gcp_cleanup_verified=gcp_record["cleanup_verified"],
                       cloud_resources_created=aws_record["provisioning_started"] or gcp_record["provisioning_started"],
