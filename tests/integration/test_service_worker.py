@@ -394,7 +394,8 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
     assert h["route"].get() == business["names"]["tgt" if scenario == "approved" else "src"]
 
 
-def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles, capsys):
+def test_opted_in_worker_requires_current_and_causal_program_evidence(
+        postgres_database, now, tmp_path, request, intake_roles, capsys, monkeypatch):
     from contextlib import ExitStack
     from qualification_orders import application as order_app, observe as read_orders, serve
     from qualification_postgres import certificates
@@ -746,13 +747,29 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     assert report()["reason"] == "evidence_missing"
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, VerificationResult.PASS))
+    from sova.service import program_observation
+
     target_profile = h["world"]["target"]
-    h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target_profile.profile_id,
-                        encode(replace(target_profile, architecture="arm64", revision=target_profile.revision + 1)),
-                        expected_revision=1)
-    drifted = report()
+    read_envelopes = program_observation._envelopes
+    reads = 0
+
+    def revise_target_during_read(*args, **kwargs):
+        nonlocal reads
+        envelopes = read_envelopes(*args, **kwargs)
+        reads += 1
+        if reads == 2:
+            h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target_profile.profile_id,
+                encode(replace(target_profile, architecture="arm64", revision=target_profile.revision + 1)),
+                expected_revision=1)
+        return envelopes
+
+    with monkeypatch.context() as patch:
+        patch.setattr(program_observation, "_envelopes", revise_target_during_read)
+        drifted = report()
+    assert reads == 2
     assert drifted["status"] == "incomplete" and drifted["reason"] == "environment_profiles_changed"
     assert drifted["phase_receipts"] is None
+    assert report()["reason"] == "environment_profiles_changed"
     assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
 
 

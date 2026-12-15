@@ -608,6 +608,16 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             envelopes, completions, service_levels, summaries, envelope_issues,
         ):
             return unavailable()
+        verified_run = report.get("run_verification")
+        if verified_run is not None and verified_run["status"] == "verified":
+            current_run, current_subject = _run_verification(
+                programs, lifecycle, registrations, application, program, spec["run"], report, finish,
+                authority_for=authority_for,
+            )
+            if current_run["status"] != "verified":
+                report["run_verification"], subject = current_run, None
+            elif (current_run, current_subject) != (verified_run, subject):
+                return unavailable()
         with lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
             if security_hold_snapshot(conn, lifecycle, application) != hold_snapshot:
