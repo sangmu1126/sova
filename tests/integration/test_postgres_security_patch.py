@@ -12,6 +12,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
+from contract_world import profiles
 from security_patch_support import patch_bundle, patch_rescan, signed_input_authority
 from sova.adapters.harbor_evidence_registry import HarborEvidenceRegistry
 from sova.adapters.postgres_operations import PostgresOperationRepository
@@ -19,6 +20,7 @@ from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_effects import PostgresEffectJournal
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
+from sova.adapters.registration.registry_codec import encode
 from sova.application.effects import EffectExecutor
 from sova.application.harbor_patch_admission import HarborPatchAdmission
 from sova.application.plans import ApprovedPlanExecutor
@@ -26,6 +28,7 @@ from sova.application.sandbox_admission import SandboxArtifactAdmission
 from sova.application.stored_plans import StoredPlanExecutor
 from sova.domain.contracts import EffectObservation, EffectStatus, ContractError, canonical_json
 from sova.domain.evidence import EvidenceRecord
+from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.operations import OperationRequest
 from sova.domain.plans import PlanApproval
 from sova.domain.sandbox import SandboxRequest
@@ -163,7 +166,9 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
         clock=clock,
     )
     if harbor:
-        revisions = RevisionSet(candidate.source_digest, candidate.fingerprint, request.proposal.policy_digest, "9" * 64)
+        environment = replace(profiles()[1], profile_id=scope.environment_id)
+        revisions = RevisionSet(candidate.source_digest, candidate.fingerprint,
+                                request.proposal.policy_digest, environment.fingerprint)
         artifact_digest = deployed.trial_digest if deployed is not None else "8" * 64
         # The host checks the just-read export now. The archived sandbox's
         # finish time remains the distinct artifact creation timestamp.
@@ -181,14 +186,38 @@ def prepare_patch(postgres_bundle, *, harbor=False, deployed=None, scan_source=N
                            if proof.verifier_version == "sandbox-independent-verifier-v1" else proof for proof in proofs)
             evidence = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "harbor-scan-binding.json"
             evidence.write_text(manifest)
-        state["harbor_registration"] = HarborPatchRegistration(request.fingerprint, sandbox, candidate, "9" * 64,
+        state["harbor_registration"] = HarborPatchRegistration(request.fingerprint, sandbox, candidate, environment.fingerprint,
             tuple((test.verifier_version, signer.issuer_id) for test in sandbox_obligations), proposal_scope=request.proposal.scope)
         registrar = Principal("test-candidate-registrar", scope.tenant_id, frozenset({Role.REGISTRAR}))
         operator = Principal("test-candidate-operator", scope.tenant_id, frozenset({Role.OPERATOR}))
         foreign = Principal("test-foreign-registrar", "foreign-tenant", frozenset({Role.REGISTRAR}))
-        authors = {"registrar": registrar, "operator": operator, "foreign": foreign}
-        api = create_app(ControlPlane(lifecycle.connect, settings=None, clock=clock),
-                         lambda header: authors[header.removeprefix("Bearer ")])
+        auditor = Principal("test-candidate-auditor", scope.tenant_id, frozenset({Role.AUDITOR}))
+        authors = {"registrar": registrar, "operator": operator, "foreign": foreign, "auditor": auditor}
+        plane = ControlPlane(lifecycle.connect, settings=None, clock=clock)
+        api = create_app(plane, lambda header: authors[header.removeprefix("Bearer ")])
+        plane.register(registrar, "environment_profile", environment.profile_id, encode(environment), expected_revision=0)
+
+        def move_environment():
+            record = replace(environment, revision=2)
+            plane.register(registrar, "environment_profile", environment.profile_id, encode(record), expected_revision=1)
+
+        def read_candidate(*, actor="auditor", app=scope.application_id):
+            url = (f"/v1/tenants/{scope.tenant_id}/applications/{app}/harbor-evidence/"
+                   f"{state['harbor_registration'].subject_id}")
+            with TestClient(api) as client:
+                return client.get(url, headers={"Authorization": f"Bearer {actor}"})
+
+        def review_hold():
+            with lifecycle.transaction() as conn:
+                now, = conn.execute("SELECT clock_timestamp()").fetchone()
+            hold = SecurityHold("harbor-hold", scope, "alert-source", "Controlled sandbox hold", now)
+            holds.open_hold(hold)
+            assert read_candidate().json()["state"] == "held"
+            holds.release_hold(scope.application_id, HoldRelease(hold.hold_id, hold.scope, revisions,
+                1, "incident-owner", "release-approver", "Incident reviewed", "release-proof", "e" * 64,
+                now, now + timedelta(minutes=5)))
+
+        state.update(move_environment=move_environment, read_candidate=read_candidate, review_hold=review_hold)
 
         def publish_candidate(registration, expected_revision, *, actor="registrar", tenant=scope.tenant_id):
             url = f"/v1/tenants/{tenant}/registrations/harbor_patch/{registration.subject_id}"
@@ -469,7 +498,7 @@ def test_pg_revoked_scan_issuer_blocks_approved_patch_before_provider_call(setup
     assert state["calls"] == 0
 
 
-@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked"])
+@pytest.mark.parametrize("change", [None, "withdrawn", "digest-changed", "revoked", "environment-changed", "hold-released"])
 def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(postgres_bundle, change):
     state, run, _, _, _, _, _ = prepare_patch(postgres_bundle, harbor=True)
     current, publish = state["harbor_registration"], state["publish_candidate"]
@@ -482,11 +511,25 @@ def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(
         assert publish(current, 1).status_code == 409
     if change == "revoked":
         state["revoke_harbor_trust"]()
+    if change == "environment-changed":
+        state["move_environment"]()
+    if change == "hold-released":
+        state["review_hold"]()
     if change:
+        expected = {"withdrawn": "withdrawn", "digest-changed": "blocked"}.get(change, "unavailable")
+        assert state["read_candidate"]().json()["state"] == expected
         with pytest.raises(ContractError, match="Harbor|revoked"):
             run()
         assert state["calls"] == 0
     else:
+        report = state["read_candidate"]()
+        assert report.status_code == 200 and report.headers["cache-control"] == "no-store"
+        assert report.json()["state"] == "evidence_satisfied" and report.json()["execution_authorized"] is False
+        assert report.json()["image_digest"] == current.artifact.image_digest
+        assert all(row["result"] == "pass" for row in report.json()["results"])
+        assert state["read_candidate"](actor="operator").status_code == 403
+        assert state["read_candidate"](actor="foreign").status_code == 403
+        assert state["read_candidate"](app="other").status_code == 404
         assert run().effect.status == EffectStatus.APPLIED
         assert state["calls"] == 1
 

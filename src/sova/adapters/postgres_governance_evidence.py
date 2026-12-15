@@ -1,4 +1,4 @@
-"""Read the hold history that bounds freshness of independent app evidence."""
+"""Read the PostgreSQL hold history that bounds freshness of independent app evidence."""
 
 from sova.adapters.postgres_governance import PostgresSecurityHolds, lock_security_hold_set
 

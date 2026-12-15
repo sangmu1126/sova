@@ -27,7 +27,7 @@ from sova.domain.migration_program import (
     six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
-from sova.service.governance_evidence import security_hold_snapshot
+from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 from sova_security.adapters.documents import document_hash
 from sova_security.adapters.signed_evidence_codec import decode_envelope
 

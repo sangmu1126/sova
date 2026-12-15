@@ -45,12 +45,13 @@ from sova.application.handoff_coordinator import AUTHORITY_RECOVERY_VERIFIER, Ha
 from sova.application.migration_protection import MigrationProtection
 from sova.application.registry_authentication import postgres_registry_authenticator
 from sova.application.signed_evidence import SignedEvidenceAuthority
-from sova.domain.contracts import ContractError, identifier, utc
+from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.migration_program import MigrationProgramReference
 from sova.domain.operations import OperationRequest
 from sova.domain.plan_compiler import compile_revision, compile_failback
 from sova.domain.plan_lowering import lower_plan
 from sova.domain.plans import PlanApproval, PlanPurpose
+from sova.ports.plans import RecordNotFound, RepositoryConflict
 from sova.service.recovery_status import read_status
 from sova.service import workspace
 
@@ -222,7 +223,7 @@ class ControlPlane:
             clock=self.clock)
         protection = None
         if self.settings.protection_evidence_issuer is not None:
-            from sova.service.governance_evidence import security_hold_snapshot
+            from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 
             lifecycle = PostgresLifecycleRepository(connect, tenant_id=tenant, clock=self.clock)
 
@@ -405,7 +406,7 @@ class ControlPlane:
                          **({"evidence_refresh_required": True} if report["evidence_refresh_required"] else {})}
 
     def plan_independence(self, principal, application_id, plan_id):
-        from sova.service.governance_evidence import security_hold_snapshot
+        from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 
         tenant = self._require(principal, Role.AUDITOR)
         lifecycle = self._lifecycle(tenant)
@@ -470,6 +471,63 @@ class ControlPlane:
     def registration(self, principal, kind, subject_id):
         tenant = self._require(principal, *WORKSPACE_ROLES)
         return self._registrations(tenant).current(kind, subject_id)
+
+    def harbor_evidence(self, principal, application, subject):
+        from sova.adapters.harbor_evidence_registry import HarborEvidenceRegistry
+        from sova.adapters.postgres_governance_evidence import security_hold_snapshot
+        from sova.domain.sandbox_artifacts import assess_sandbox_artifact
+        from sova_security.adapters.postgres_modernization import PostgresSecurityArtifacts
+        from sova_security.domain.remediation import RehearsalRequest
+
+        tenant = self._require(principal, Role.AUDITOR, Role.APPROVER)
+        application = identifier(application, "application_id")
+        subject = digest(subject)
+        registrations = self._registrations(tenant)
+        current = registrations.current("harbor_patch", subject)
+        candidate = current.value if current else None
+        if candidate is None or candidate.sandbox.scope.application_id != application:
+            raise NotFound("No Harbor candidate for this application")
+        scope = candidate.sandbox.scope
+        frame = {"application_id": application, "candidate_id": subject, "registration_sha256": current.digest,
+                 "environment_id": scope.environment_id, "resource_id": scope.resource_id,
+                 "image_digest": candidate.artifact.image_digest, "execution_authorized": False}
+        if not candidate.active:
+            return frame | {"state": "withdrawn"}
+        lifecycle = self._lifecycle(tenant)
+        try:
+            with lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                holds = security_hold_snapshot(conn, lifecycle, application)
+            if holds[0]:
+                return frame | {"state": "held"}
+            registry = HarborEvidenceRegistry.from_postgres(self.connect, tenant_id=tenant,
+                                                           application_id=application, clock=self.clock)
+            proof = registry.lookup(candidate.rehearsal_digest, scope)
+            if proof is None:
+                return frame | {"state": "unavailable"}
+            artifacts = PostgresSecurityArtifacts(self.connect, tenant_id=tenant)
+            accepted = artifacts.get(candidate.proposal_scope, candidate.rehearsal_digest)
+            rehearsal = accepted.value
+            if (not isinstance(rehearsal, RehearsalRequest) or scope not in {target.scope for target in rehearsal.targets}
+                    or proof.artifact != candidate.artifact or proof.sandbox != candidate.sandbox):
+                raise ContractError("Current Harbor candidate binding differs")
+            report = assess_sandbox_artifact(proof.sandbox, proof.artifact, proof.evidence,
+                policy_digest=rehearsal.proposal.policy_digest, environment_digest=proof.environment_digest, now=self.clock())
+            with lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                if security_hold_snapshot(conn, lifecycle, application) != holds:
+                    return frame | {"state": "unavailable"}
+            valid_until = min(rehearsal.valid_until, proof.artifact.valid_until,
+                              *(item.valid_until for item in proof.evidence))
+            if (registry.lookup(candidate.rehearsal_digest, scope) != proof
+                    or artifacts.get(candidate.proposal_scope, candidate.rehearsal_digest) != accepted
+                    or registrations.current("harbor_patch", subject) != current or utc(self.clock()) >= valid_until):
+                return frame | {"state": "unavailable"}
+        except (ContractError, RecordNotFound, RepositoryConflict, PostgresError):
+            return frame | {"state": "unavailable"}
+        return frame | {"state": "evidence_satisfied" if report["eligible_for_approval"] else "blocked",
+                        "valid_until": valid_until.isoformat(), "results": [
+                            {"id": row["id"], "result": row["result"]} for row in report["results"]]}
 
     def publish_protection_policy(self, principal, application, document, *, expected_revision):
         tenant = self._require(principal, Role.PROTECTION_PUBLISHER)

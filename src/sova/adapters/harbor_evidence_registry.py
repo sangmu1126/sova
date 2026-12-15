@@ -1,6 +1,8 @@
 """Recover current Harbor evidence from the independent signed evidence store."""
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
+from sova.adapters.postgres_governance_evidence import security_hold_snapshot
+from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_registrations import PostgresRegistrations
 from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
@@ -20,13 +22,14 @@ def registered_harbor_candidate(registrations, rehearsal_digest, scope):
 
 
 class HarborEvidenceRegistry:
-    def __init__(self, *, registration_for, current_envelope, resolve_trust, clock):
-        if not all(callable(port) for port in (registration_for, current_envelope, resolve_trust, clock)):
+    def __init__(self, *, registration_for, current_envelope, resolve_trust, clock, hold_snapshot):
+        if not all(callable(port) for port in (registration_for, current_envelope, resolve_trust, clock, hold_snapshot)):
             raise ContractError("Registered Harbor artifact and signed evidence ports required")
         self.registration_for = registration_for
         self.current_envelope = current_envelope
         self.verifier = Ed25519EvidenceVerifier(resolve_trust)
         self.clock = clock
+        self.hold_snapshot = hold_snapshot
 
     @classmethod
     def from_postgres(cls, connect, *, tenant_id, application_id, clock):
@@ -34,20 +37,36 @@ class HarborEvidenceRegistry:
         registrations = PostgresRegistrations(connect, tenant_id=tenant_id)
         evidence = PostgresSignedEvidence(connect, tenant_id=tenant_id)
         trust = PostgresVerifierRegistry(connect, tenant_id=tenant_id, application_id=application)
+        lifecycle = PostgresLifecycleRepository(connect, tenant_id=tenant_id, clock=clock)
 
         def read(rehearsal_digest, scope):
             if scope.application_id != application:
                 raise ContractError("Harbor verification belongs to another application")
-            return registered_harbor_candidate(registrations, rehearsal_digest, scope)
+            candidate = registered_harbor_candidate(registrations, rehearsal_digest, scope)
+            if candidate is None or not candidate.active:
+                return candidate
+            profile = registrations.current("environment_profile", scope.environment_id)
+            if profile is None or profile.digest != candidate.environment_digest:
+                raise ContractError("Harbor target environment registration is no longer current")
+            return candidate
+
+        def holds():
+            with lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                return security_hold_snapshot(conn, lifecycle, application)
 
         return cls(registration_for=read, current_envelope=evidence.current_envelope,
-                   resolve_trust=trust.resolve, clock=clock)
+                   resolve_trust=trust.resolve, clock=clock, hold_snapshot=holds)
 
     def lookup(self, rehearsal_digest, scope):
         """Wrong, absent or withdrawn registrations cannot select earlier evidence."""
         digest(rehearsal_digest)
         if not isinstance(scope, ResourceScope):
             raise ContractError("Exact Harbor evidence scope required")
+        hold_state = self.hold_snapshot()
+        active, released_at = hold_state
+        if active:
+            return None
         registration = self.registration_for(rehearsal_digest, scope)
         if registration is None:
             return None
@@ -71,7 +90,9 @@ class HarborEvidenceRegistry:
                 scope, test.obligation_id, test.verifier_version, issuer,
             ):
                 raise ContractError("Current Harbor evidence differs from its registered producer channel")
+            if released_at is not None and record.observed_at <= released_at:
+                return None
             evidence.append(self.verifier.verify(envelope, expected_record=record, now=self.clock()))
-        if self.registration_for(rehearsal_digest, scope) != registration:
+        if self.registration_for(rehearsal_digest, scope) != registration or self.hold_snapshot() != hold_state:
             return None
         return HarborPatchProof(registration.sandbox, registration.artifact, tuple(evidence), registration.environment_digest)

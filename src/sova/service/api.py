@@ -126,6 +126,10 @@ def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=Non
     def operational_observations(application: str, who=Depends(principal)):
         return plane.operational_observations(who, application, operational_reads)
 
+    @app.get("/v1/tenants/{tenant}/applications/{application}/harbor-evidence/{candidate}")
+    def harbor_evidence(application: str, candidate: str, who=Depends(principal)):
+        return plane.harbor_evidence(who, application, candidate)
+
     @app.get("/v1/tenants/{tenant}/applications/{application}/migration-readiness")
     def migration_readiness(application: str, who=Depends(principal)):
         return plane.migration_readiness(who, application, operational_reads)
