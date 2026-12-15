@@ -95,13 +95,13 @@ def test_delayed_observations_never_certify_coverage_and_late_events_are_caught(
     assert feed.advanced == []
 
 
-def test_a_restarted_collector_resumes_from_the_feeds_watermark():
+def test_a_restarted_collector_observes_late_events_inside_its_registered_window():
     history, now = History(), [T0]
-    mark = T0 - timedelta(hours=3)
+    mark = T0 - timedelta(minutes=5)
     feed = Feed([FeedWatermark("aws-source", mark)])
-    history.add("PutBucketPolicy", "orders-bucket", T0 - timedelta(hours=2))
+    history.add("PutBucketPolicy", "orders-bucket", T0 - timedelta(minutes=30))
     assert len(collector(history, feed, now).poll()) == 1
-    assert all(start == mark for _, start, _ in history.calls)
+    assert all(start == T0 - timedelta(hours=1) for _, start, _ in history.calls)
 
 
 def test_an_unbounded_or_empty_registration_is_refused():
@@ -118,11 +118,37 @@ def test_an_unbounded_or_empty_registration_is_refused():
 def test_partial_history_is_bounded_without_advancing_or_dropping_events():
     history, feed, now = History(), Feed(), [T0]
     c = collector(history, feed, now)
-    c.seen = {str(i): T0 for i in range(10000)}
+    history.add("CreateBucket", "orders-bucket", T0 - timedelta(minutes=30))
+    first, = c.poll()
+    c.seen = {str(i): first for i in range(10000)} | c.seen
+    feed.recorded.clear()
     history.add("PutBucketPolicy", "orders-bucket", T0 - timedelta(minutes=1), event_id="new")
     with pytest.raises(ContractError, match="bound"):
         c.poll()
     assert feed.advanced == [] and feed.recorded == []
+
+
+def test_cloudtrail_requires_the_final_page_before_recording_the_resource():
+    class InterruptedHistory(History):
+        def paginate(self, **params):
+            for page in super().paginate(**params):
+                yield {**page, "NextToken": "more"}
+
+    history, feed = InterruptedHistory(), Feed()
+    history.add("PutBucketPolicy", "orders-bucket", T0 - timedelta(minutes=1))
+    with pytest.raises(ContractError, match="before its final page"):
+        collector(history, feed, [T0]).poll()
+    assert feed.recorded == [] and feed.advanced == []
+
+
+def test_cloudtrail_does_not_assign_a_filter_result_without_the_exact_resource():
+    class IncorrectHistory(History):
+        def paginate(self, **_):
+            yield {"Events": self.events}
+
+    history, feed = IncorrectHistory(), Feed()
+    history.add("PutBucketPolicy", "orders-bucket-lookalike", T0 - timedelta(minutes=1))
+    assert collector(history, feed, [T0]).poll() == () and feed.advanced == []
 
 
 def test_one_aws_event_invalidates_every_registered_resource_binding():
