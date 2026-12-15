@@ -211,6 +211,10 @@ def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=Non
     def plan_independence(application: str, plan: str, who=Depends(principal)):
         return plane.plan_independence(who, application, plan)
 
+    @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/worker-evidence")
+    def plan_worker_evidence(application: str, plan: str, who=Depends(principal)):
+        return plane.plan_worker_evidence(who, application, plan)
+
     @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/placement-observations")
     def placement_observations(application: str, plan: str, who=Depends(principal)):
         return plane.placement_observations(who, application, plan)

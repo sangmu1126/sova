@@ -388,6 +388,13 @@ class ControlPlane:
         tenant = self._require(principal, *WORKSPACE_ROLES)
         return marker(self._lifecycle(tenant), application_id, plan_id, plan_digest=plan_digest, unit_digest=unit_digest)
 
+    def plan_worker_evidence(self, principal, application_id, plan_id):
+        from sova.service.plan_worker_evidence import PlanWorkerEvidence
+
+        tenant = self._require(principal, *WORKSPACE_ROLES)
+        return PlanWorkerEvidence(self._lifecycle(tenant), application_id, issuer=self.settings.evidence_issuer,
+                                  verifier=self.settings.evidence_verifier, clock=self.clock).read(plan_id)
+
     def plan_topology(self, principal, application_id, plan_id, reader):
         tenant = self._require(principal, *WORKSPACE_ROLES)
 

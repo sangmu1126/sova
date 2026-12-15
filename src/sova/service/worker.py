@@ -25,7 +25,6 @@ for people.
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import timedelta
 import json
 import logging
 import threading
@@ -34,30 +33,23 @@ from uuid import uuid4
 
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_connections import ReusedConnections
-from sova.adapters.evidence_bounds import bounded
 from sova.adapters.postgres_effects import PostgresEffectJournal, read_confirmed_handoff_steps, read_handoff_pause_start
-from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
-from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
-from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
-from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.application.effects import EffectExecutor, UncertainEffect
 from sova.application.execution_recovery import ExecutionRecovery
 from sova.application.handoff_coordinator import (
     _BLOCKED, CUTOVER_PROTECTION_STEPS, PlacementEvidencePending, ProtectionBlocked, activation_budget_failure,
 )
-from sova.application.signed_evidence import SignedEvidenceAuthority
-from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, identifier, utc
-from sova.domain.evidence import EvidenceRecord, VerificationResult
+from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, identifier
 from sova.domain.placement import PLACEMENT_VERIFIER
 from sova.domain.handoff_authority import HandoffState
 from sova.ports.execution import ExecutionBusy, RecoveryRequired
 from sova.ports.operations import LeaseLost
 from sova.service.control_plane import ControlPlane
+from sova.service.plan_worker_evidence import PlanWorkerEvidence
 
 log = logging.getLogger("sova.worker")
-EVIDENCE_LIFETIME = timedelta(minutes=30)
 
 
 @dataclass(frozen=True)
@@ -180,25 +172,10 @@ class HandoffWorker:
 
     # -- evidence ----------------------------------------------------------------------
     def _prove(self, lifecycle, application_id, plan, obligation_id, passed, observation):
-        connect, tenant = lifecycle.connect, lifecycle.tenant_id
-        o = next(x for x in plan.obligations if x.obligation_id == obligation_id)
-        if o.verifier_version != self.settings.evidence_verifier:
-            raise ContractError("Worker cannot publish for an independent verifier")
-        observed = utc(self.clock()) - timedelta(milliseconds=1)
-        # The observation is kept, under the digest the signed record names, so
-        # what was measured can be read and checked against the signature.
-        digest = PostgresEvidenceObservations(connect, tenant_id=tenant).record(
-            application_id, o.obligation_id, bounded(observation, limit=60000))
-        record = EvidenceRecord(
-            f"ev-{uuid4().hex[:16]}", o.obligation_id, o.scope, plan.revisions,
-            self.settings.evidence_verifier, observed, observed + EVIDENCE_LIFETIME,
-            VerificationResult.PASS if passed else VerificationResult.FAIL, "observation",
-            digest)
-        registry = PostgresVerifierRegistry(connect, tenant_id=tenant, application_id=application_id)
-        SignedEvidenceAuthority(PostgresSignedEvidence(connect, tenant_id=tenant),
-                                Ed25519EvidenceVerifier(registry.resolve),
-                                clock=self.clock).ingest(self.signer.sign(record,
-                                                                          issued_at=observed))
+        obligation = next(item for item in plan.obligations if item.obligation_id == obligation_id)
+        PlanWorkerEvidence(lifecycle, application_id, issuer=self.settings.evidence_issuer,
+                           verifier=self.settings.evidence_verifier, clock=self.clock).record(
+            plan, obligation, passed, observation, self.signer)
 
     # -- one handoff ---------------------------------------------------------------------
     def drive(self, tenant, application_id, unit_digest):

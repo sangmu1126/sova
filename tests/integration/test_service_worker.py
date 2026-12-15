@@ -1057,6 +1057,10 @@ def test_what_each_probe_observed_is_kept_under_its_signed_digest(postgres_datab
     fence = next(e for e in listed if e["obligation_id"] == "fence.source_writes_denied")
     seen = h["plane"].observation(auditor, h["app"], fence["artifact_digest"])
     assert seen["observation"]["probe"] == "write_denied"
+    assert seen["observation"]["sova_plan_binding"] == {
+        "plan_id": h["plan"].plan_id, "plan_digest": h["plan"].fingerprint,
+        "obligation_id": fence["obligation_id"],
+    }
     text = json.dumps(seen["observation"], sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False)
     assert hashlib.sha256(text.encode()).hexdigest() == fence["artifact_digest"]
@@ -1074,6 +1078,51 @@ def test_what_each_probe_observed_is_kept_under_its_signed_digest(postgres_datab
         conn.rollback()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("UPDATE sova_control.evidence_observations SET document='{}'")
+
+
+def test_workspace_worker_evidence_is_bound_to_plan_and_current_signer(postgres_database, now,
+                                                                business, tmp_path):
+    from oidc_fixture import AUDIENCE, ISSUER, Issuer
+    from sova.service.auth import BearerAuthenticator
+
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path)
+    tenant, app, plan = h["tenant"], h["app"], h["plan"]
+    handoff_worker = worker(h, "worker-a")
+    handoff_worker.drive(tenant, app, h["unit"])
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=tenant)
+    newer = replace(plan, plan_id="another-confirmed-plan")
+    lifecycle.save_plan(newer)
+    issuer = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    path = f"/v1/tenants/{tenant}/applications/{app}/plans"
+    headers = issuer.token(tenant, "auditor")
+    obligation = next(item.obligation_id for item in plan.obligations if item.obligation_id == "fence.source_writes_denied")
+    with TestClient(create_app(h["plane"], auth)) as client:
+        def check(selected):
+            response = client.get(f"{path}/{selected.plan_id}/worker-evidence", headers=headers)
+            assert response.status_code == 200, response.json()
+            report = response.json()
+            assert report["plan_digest"] == selected.fingerprint and report["authorizes_execution"] is False
+            return next(item for item in report["checks"] if item["obligation_id"] == obligation)
+
+        assert check(plan)["state"] == "pass"
+        assert check(newer) == {"obligation_id": obligation, "state": "unknown", "reason": "no_plan_measurement"}
+        assert client.get(f"{path}/{plan.plan_id}/worker-evidence",
+                          headers=issuer.token("another-tenant", "auditor")).status_code == 403
+        assert client.get(f"{path}/{plan.plan_id}/worker-evidence",
+                          headers=issuer.token(tenant, "attestor")).status_code == 403
+
+        handoff_worker._prove(lifecycle, app, newer, obligation, False, {"probe": "within-approved-fixture"})
+        assert check(newer)["state"] == "fail"
+        assert check(plan)["state"] == "pass"
+        registry = PostgresVerifierRegistry(h["connect"], tenant_id=tenant, application_id=app)
+        signer = h["signer"]
+        latest = registry.latest(signer.issuer_id, signer.key_id)
+        at = datetime.now(UTC) - timedelta(milliseconds=1)
+        registry.publish(replace(latest, revision=latest.revision + 1, trust=replace(latest.trust, revoked=True),
+                                 approved_at=at, approval_until=at + timedelta(minutes=1)))
+        assert check(plan)["reason"] == "measurement_not_current_or_verifiable"
+        assert check(newer)["state"] == "unknown"
 
 
 def test_a_handoff_another_worker_holds_is_left_alone(postgres_database, now, business,
