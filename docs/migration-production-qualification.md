@@ -132,6 +132,13 @@
 
 기존 MQ-01·02 작업은 `tests/postgres_business.py`, `tests/handoff_drive.py`, `tests/perf/test_handoff_pause.py`, `tests/perf/test_cloud_handoff_pause.py`, 서비스 API·워커의 증거·보류를 재사용하도록 계획했다.
 
+### 2026-12-15 상담 서비스 WebSocket 인수
+
+`6027d41`에서 Chromium, 동일한 TLS HAProxy 주소, 독립 PostgreSQL 두 대와 실제 상담 앱을 연결했다. 출발지부터 목적지, 원본 복귀까지 브라우저 로그인 한 번으로 각 환경의 메시지를 받았다. 재접속 커서는 0, 1, 2를 사용했다. 원본 복귀 뒤 브라우저의 신규 메시지 전송은 HTTP 200이었고, 메시지 4건을 서버 조회와 화면에서 대조했다. 재접속은 첫 방향 2.069초, 복귀 방향 2.059초였고 중복 프레임은 없었다.
+
+DB가 잠시 연결을 받을 수 없으면 WebSocket은 `1013`으로 종료하고 마지막 수신 위치로 다시 연결한다. 운영자가 시험 사용자의 권한을 회수하면 실제 연결은 `1008`로 종료됐고 조회도 HTTP 403이었다. 화면에서 메시지와 로컬 인증 상태를 지웠으며 추가 재접속은 없었다. 브라우저 시험 한 건과 프런트엔드 회귀 11건이 통과했다. [WebSocket 종료 코드](https://www.iana.org/assignments/websocket/websocket.xhtml#close-code-number)
+
+시험 운영자가 양쪽의 DB 역할과 복제를 제어했다. 운영 API·워커를 경유하는 상담 이전과 공개망 SLO는 별도 인수 범위다. 처음에는 로컬 시험 환경에 잠긴 WebSocket 의존성이 없어 메시지 스트림이 열리지 않았다. 패키지 해시를 검증해 시험 환경에 적재한 뒤 깨끗한 소스 커밋에서 반복했다. 두 DB를 종료하고 시험 파일을 회수했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/consultation-wss-revocation.NIJUdP/proof`에 있으며 실행 보고서 SHA-256은 `0fe7143afb246f5ccf6ec700243b3368f3d01e1df44adfa96e70f791a2d12ffc`, 브라우저 보고서는 `bdd5c41ccc0ef92b9a7b603c1e6d90e9c6a3f1b0ae07d2c6bb1cd15d2fd3863d`다.
 
 ## 7. 정지 구간을 줄일 때의 선택 기준
 

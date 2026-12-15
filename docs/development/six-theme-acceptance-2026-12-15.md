@@ -33,4 +33,6 @@ PostgreSQL 복사에는 원본의 단일 스냅샷, 외래 키를 보존하는 �
 
 전용 Kubernetes에서 API의 특정 발신 연결 차단, 별도 허용 정책으로 다시 열리는 경우, API와 작업자의 부분 격리 및 복구를 실제 연결로 확인했다. 같은 클러스터에서 PostgreSQL 접속 통제 시험 8개를 통과했다. [네트워크 격리와 데이터 접속 제어](../design/security-governance.md#실제-kubernetes에서-선택한-연결의-차단과-복구)
 
+별도 상담 앱 시험에서는 같은 TLS 주소로 목적지와 원본에 재접속했다. 복귀 후 브라우저에서 새로 쓴 메시지까지 4건을 대조했다. 이후 서버에서 사용자 권한을 회수하자 브라우저는 상담 내용과 로컬 인증 상태를 지웠다. [상담 서비스 WebSocket 인수](../migration-production-qualification.md#2026-12-15-상담-서비스-websocket-인수)
+
 실행 원문, 종료 상태, 명령 결과의 지문은 각 검증 문서에서 연결한다. 개인 환경의 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`에 있다.
