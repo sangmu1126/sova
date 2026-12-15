@@ -32,7 +32,13 @@ interface TelemetryWindowProof {
   started_at: string;
   ended_at: string;
   minimum_successes: number;
-  environments: { environment_id: string; sampled_successes: number }[];
+  maximum_sample_gap_ms?: number;
+  environments: {
+    environment_id: string;
+    sampled_successes: number;
+    counter_gap_ms?: number;
+    alert_gap_ms?: number;
+  }[];
 }
 
 export interface ReadinessRequirement {
@@ -336,7 +342,13 @@ function retainedRestore(value: unknown, proofExpires: number) {
 
 function telemetryWindow(value: unknown, observed: number) {
   if (!object(value)) return false;
-  const { started_at, ended_at, minimum_successes, environments } = value;
+  const {
+    started_at,
+    ended_at,
+    minimum_successes,
+    maximum_sample_gap_ms,
+    environments,
+  } = value;
   if (
     typeof started_at !== "string" ||
     typeof ended_at !== "string" ||
@@ -349,10 +361,21 @@ function telemetryWindow(value: unknown, observed: number) {
     return false;
   const start = Date.parse(started_at);
   const end = Date.parse(ended_at);
+  const withinGap = (gap: unknown) =>
+    typeof gap === "number" &&
+    Number.isSafeInteger(gap) &&
+    gap >= 1 &&
+    typeof maximum_sample_gap_ms === "number" &&
+    gap <= maximum_sample_gap_ms;
   return (
     end <= observed &&
     end - start >= 2000 &&
     end - start <= 30000 &&
+    (maximum_sample_gap_ms === undefined ||
+      (typeof maximum_sample_gap_ms === "number" &&
+        Number.isSafeInteger(maximum_sample_gap_ms) &&
+        maximum_sample_gap_ms >= 100 &&
+        maximum_sample_gap_ms <= end - start)) &&
     environments.every(
       (row) =>
         object(row) &&
@@ -367,7 +390,10 @@ function telemetryWindow(value: unknown, observed: number) {
         typeof row.sampled_successes === "number" &&
         Number.isSafeInteger(row.sampled_successes) &&
         row.sampled_successes >= minimum_successes &&
-        row.sampled_successes <= 16 * 10 ** 12,
+        row.sampled_successes <= 16 * 10 ** 12 &&
+        (maximum_sample_gap_ms === undefined
+          ? row.counter_gap_ms === undefined && row.alert_gap_ms === undefined
+          : withinGap(row.counter_gap_ms) && withinGap(row.alert_gap_ms)),
     ) &&
     environments[0].environment_id !== environments[1].environment_id
   );

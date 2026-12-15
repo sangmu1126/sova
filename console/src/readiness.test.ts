@@ -713,6 +713,19 @@ it("requires two distinct environments in a passing telemetry window", () => {
     readiness(f, now).report?.areas[5].requirements[0].proof?.telemetry_window
       ?.environments,
   ).toEqual(window.environments);
+  const withGaps = {
+    ...window,
+    maximum_sample_gap_ms: 1100,
+    environments: window.environments.map((row) => ({
+      ...row,
+      counter_gap_ms: 1000,
+      alert_gap_ms: 1050,
+    })),
+  };
+  result.proof = { ...proof, telemetry_window: withGaps };
+  expect(
+    readiness(f, now).report?.areas[5].requirements[0].proof?.telemetry_window,
+  ).toEqual(withGaps);
   for (const invalid of [
     undefined,
     {
@@ -721,6 +734,10 @@ it("requires two distinct environments in a passing telemetry window", () => {
     },
     { ...window, minimum_successes: 5 },
     { ...window, ended_at: new Date(now + 1000).toISOString() },
+    { ...window, maximum_sample_gap_ms: 1100 },
+    { ...withGaps, maximum_sample_gap_ms: undefined },
+    { ...withGaps, maximum_sample_gap_ms: 1025 },
+    { ...withGaps, maximum_sample_gap_ms: 3001 },
   ]) {
     result.proof = { ...proof, telemetry_window: invalid };
     expect(() => readiness(f, now)).toThrow();

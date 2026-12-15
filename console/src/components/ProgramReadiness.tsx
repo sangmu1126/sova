@@ -244,10 +244,23 @@ export function ProgramReadiness({
                             최근 HTTP 성공 표본{" "}
                             {req.proof.telemetry_window.environments
                               .map(
-                                ({ environment_id, sampled_successes }) =>
-                                  `${environment_id} ${sampled_successes.toLocaleString("ko-KR")}건`,
+                                ({
+                                  environment_id,
+                                  sampled_successes,
+                                  counter_gap_ms,
+                                  alert_gap_ms,
+                                }) => {
+                                  const count = `${environment_id} ${sampled_successes.toLocaleString("ko-KR")}건`;
+                                  return counter_gap_ms !== undefined &&
+                                    alert_gap_ms !== undefined
+                                    ? `${count} (최대 수집 간격 ${Math.max(counter_gap_ms, alert_gap_ms).toLocaleString("ko-KR")}ms)`
+                                    : count;
+                                },
                               )
                               .join(" · ")}
+                            {req.proof.telemetry_window
+                              .maximum_sample_gap_ms !== undefined &&
+                              ` · 허용 ${req.proof.telemetry_window.maximum_sample_gap_ms.toLocaleString("ko-KR")}ms`}
                           </small>
                         )}
                         {current && req.proof?.azure_blob_parity && (
