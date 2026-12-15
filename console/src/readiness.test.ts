@@ -216,6 +216,53 @@ it("admits a dated estimate summary only on the priced comparison requirement", 
   Object.assign(req, { id: "cost_observability:other", proof });
   expect(() => readiness(f, now)).toThrow();
 });
+it("keeps destination audit continuity distinct from provider log coverage", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const bound = {
+    id: "destination:audit-continuity",
+    verifier: "destination-audit-continuity-v1",
+  };
+  const continuity = {
+    matched_records: 2,
+    new_records: 1,
+    provider_coverage: "UNKNOWN",
+  };
+  const proof = {
+    artifact_digest: "b".repeat(64),
+    verifier: bound.verifier,
+    observed_at: new Date(now - 1000).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    audit_continuity: continuity,
+  };
+  const req = f.report.areas[2].requirements[0];
+  f.report.areas[2].fully_verified = true;
+  Object.assign(f.catalog[2].requirements[0], bound);
+  Object.assign(req, bound, {
+    result: "pass",
+    evidence_id: "audit-snapshot",
+    proof,
+  });
+  expect(
+    readiness(f, now).report?.areas[2].requirements[0].proof?.audit_continuity,
+  ).toEqual(continuity);
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      audit_continuity: { ...continuity, provider_coverage: "PASS" },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      audit_continuity: { ...continuity, matched_records: 0 },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
+});
 it("rejects a changed gate or execution authority claim", () => {
   const f = fixture();
   f.report.areas[0].requirements[0].due_gate = 8;

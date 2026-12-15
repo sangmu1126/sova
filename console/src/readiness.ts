@@ -80,6 +80,11 @@ export interface ReadinessRequirement {
       period_hours: string;
       horizon_hours: string;
     };
+    audit_continuity?: {
+      matched_records: number;
+      new_records: number;
+      provider_coverage: "UNKNOWN";
+    };
   };
 }
 export interface ReadinessArea {
@@ -414,6 +419,21 @@ function pricedComparison(value: unknown) {
   );
 }
 
+function auditContinuity(value: unknown) {
+  return (
+    object(value) &&
+    Object.keys(value).length === 3 &&
+    value.provider_coverage === "UNKNOWN" &&
+    typeof value.matched_records === "number" &&
+    Number.isSafeInteger(value.matched_records) &&
+    value.matched_records >= 1 &&
+    typeof value.new_records === "number" &&
+    Number.isSafeInteger(value.new_records) &&
+    value.new_records >= 0 &&
+    value.matched_records + value.new_records <= 4096
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -474,6 +494,11 @@ function currentProof(
         p.verifier === "priced-comparison-v1" &&
         req.result === "pass" &&
         pricedComparison(p.priced_comparison))) &&
+    (req.id === "destination:audit-continuity" &&
+    p.verifier === "destination-audit-continuity-v1" &&
+    req.result === "pass"
+      ? auditContinuity(p.audit_continuity)
+      : p.audit_continuity === undefined) &&
     (req.id === "cost_observability:current-window" &&
     p.verifier === "telemetry-window-freshness-v1" &&
     req.result === "pass"

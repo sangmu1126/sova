@@ -301,6 +301,21 @@ export function ProgramReadiness({
                             </code>
                           </small>
                         )}
+                        {current && req.proof?.audit_continuity && (
+                          <small>
+                            기존 감사 기록{" "}
+                            {req.proof.audit_continuity.matched_records.toLocaleString(
+                              "ko-KR",
+                            )}
+                            건 일치 · 후속 기록{" "}
+                            {req.proof.audit_continuity.new_records.toLocaleString(
+                              "ko-KR",
+                            )}
+                            건
+                            <br />
+                            공급자 감사 수집 범위 미확인
+                          </small>
+                        )}
                         {current && req.proof?.retained_restore && (
                           <small>
                             보존 백업 복구{" "}
