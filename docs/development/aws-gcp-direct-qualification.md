@@ -103,3 +103,7 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 ## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.
+
+`3e4b340`의 재시험에서 개인 AWS RDS→GCP Cloud SQL→AWS RDS를 완료했다. 로컬 Chromium, Keycloak, HAProxy 및 두 주문 앱이 두 실제 관리형 PostgreSQL에 검증된 사설 TLS로 연결됐다. 이전과 복귀를 별도 승인했고 이전 뒤 받은 신규 주문을 복귀 뒤 RDS에서 확인했다. 일반 HTTP 주문 4건을 독립 조회로 대조했고, 각 쓰기 차단 때 받은 HTTP 202 주문은 전환 후 동일한 영수증으로 한 번씩 확정됐다. 두 방향에서 상대 DB의 업무 자격이 거부됐다.
+
+경로 확인까지의 쓰기 정지 상한은 이전 34.743초, 복귀 30.920초였다. 이 표본은 전용 시험의 확인 구간을 포함하며 고객 운영 SLO를 발급하지 않았다. 실행 뒤 전용 RDS·Cloud SQL, 접근 중계·네트워크, 시험 키가 사라진 것을 조회했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace-rerun.0ARztL/trial`에 있다. 실행·브라우저·업무 보고서 SHA-256은 각각 `09ca8b13ae16141d6105adb12cec071720403fd5977810a9006c5fc1603fd96c`, `393002dff3f5374750dd1b2e9164e91d834070143b62845d04294837b0c0f48f`, `8949755160f7af04c9020fb4ab1aa51d471d5316eb6ade82e6e915f7915819f4`다. 첫 실패 뒤에도 전용 자원을 모두 회수했으며 해당 실행의 SHA-256은 `2f05128e8513609b78c6d504b7eb35326f9114a7621276a62821fbfb37bf2298`이다.
