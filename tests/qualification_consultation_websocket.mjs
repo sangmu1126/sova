@@ -80,15 +80,15 @@ try {
 
   async function verifyAttachment(observation, label) {
     if (!attachments) return;
-    const { path, sha256 } = attachments[label];
-    const digest = await page.evaluate(async (url) => {
-      const response = await fetch(url, { cache: "no-store" });
-      if (!response.ok) throw new Error("Attachment returned HTTP " + response.status);
-      const bytes = await response.arrayBuffer();
-      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
-        (byte) => byte.toString(16).padStart(2, "0")).join("");
-    }, path);
-    assert.equal(digest, sha256);
+    const { filename, sha256 } = attachments[label];
+    await page.getByRole("button", { name: "저장된 첨부 새로고침", exact: true }).click();
+    const downloaded = page.waitForEvent("download", { timeout: 8000 });
+    await page.locator("#saved-attachments").getByRole("button", {
+      name: filename + " 다운로드", exact: true,
+    }).click();
+    const file = await downloaded;
+    assert.equal(file.suggestedFilename(), filename);
+    assert.equal(createHash("sha256").update(await readFile(await file.path())).digest("hex"), sha256);
     verifiedAttachments[observation] = true;
   }
 
@@ -146,6 +146,7 @@ try {
   assert.equal(await page.locator("#messages li").count(), 0);
   assert.equal(await page.evaluate(() => sessionStorage.getItem("consultation-proof")), null);
   if (attachments) {
+    assert.equal(await page.locator("#saved-attachments li").count(), 0);
     const status = await page.evaluate(async (path) =>
       (await fetch(path, { cache: "no-store" })).status, attachments.original.path);
     assert.ok(status === 401 || status === 403);

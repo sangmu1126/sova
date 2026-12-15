@@ -189,9 +189,11 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             if encrypted_target:
                 attachments = {
                     label: {"path": f"/api/rooms/{room}/attachments/{key}",
+                            "filename": filename,
                             "sha256": sha256(content).hexdigest()}
-                    for label, key, content in (
-                        ("original", attachment, file_data), ("target", new_attachment, new_file),
+                    for label, key, filename, content in (
+                        ("original", attachment, "synthetic.txt", file_data),
+                        ("target", new_attachment, "target.txt", new_file),
                     )
                 }
             browser = stack.enter_context(consultation_browser(
