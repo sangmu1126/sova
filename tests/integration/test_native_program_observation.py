@@ -532,6 +532,13 @@ def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service,
         row = next(row for area in result["areas"] for row in area["requirements"] if row["id"] == azure_blob_parity.OBLIGATION)
         assert row["result"] == "pass" and result["execution_authorized"] is False
         assert row["proof"]["azure_blob_parity"] == {"objects_verified": 1, "bytes_verified": 34}
+    if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        from qualification_private_files import private_file
+
+        private_file(Path(parent) / "azure-blob-parity-acceptance.json", json.dumps({
+            "input": "controlled_provider_observation", "wrong_digest_denied": True, "auditor_publication_denied": True,
+            "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False,
+        }, sort_keys=True))
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

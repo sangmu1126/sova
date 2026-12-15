@@ -811,6 +811,9 @@ def main(argv=None):
     if args.suite == "program":
         sources.extend(repo / path for path in (
             "src/sova/qualification/client_completion.py", "src/sova/qualification/http_orders.py",
+            "src/sova/qualification/requests.py", "src/sova/qualification/azure_blob_parity.py",
+            "src/sova/domain/azure_blob_parity.py", "src/sova/domain/service_contracts.py", "src/sova/domain/migration_program.py",
+            "src/sova/interfaces/azure_blob_inventory.py",
             "src/sova/qualification/service_level.py",
             "src/sova/service/program_observation.py", "src/sova/service/worker.py",
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
@@ -1191,15 +1194,24 @@ def main(argv=None):
             client_report = output / "independent-program-client-report.json"
             observation = json.loads((output / "independent-program-client-observation.json").read_text())
             report["program_client_report_sha256"] = sha256(client_report.read_bytes()).hexdigest()
+            profile = json.loads(client_report.read_text())["required_workload_profile"]
+            azure_summary = (output / "azure-blob-parity-acceptance.json").read_bytes()
+            report["program_azure_blob_parity_sha256"] = sha256(azure_summary).hexdigest()
             service_level = json.loads((output / "independent-program-slo-observation.json").read_text())
             report["program_service_level"] = {
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
-            report["passed"] = (counts["tests"] == 7 and counts["skipped"] == 0
+            report["passed"] = (counts["tests"] == 8 and counts["skipped"] == 0
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
+                                and observation["workload_profile_sha256"] == profile["sha256"]
+                                and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]
                                 and observation["scheduled"] == observation["first_attempt_accepted"]
-                                == observation["client_confirmed"] == observation["database_reconciled"] == 2
+                                == observation["client_confirmed"] == observation["database_reconciled"]
+                                == profile["scheduled_requests"] == 2
+                                and json.loads(azure_summary) == {"input": "controlled_provider_observation",
+                                    "wrong_digest_denied": True, "auditor_publication_denied": True,
+                                    "verified_objects": 1, "verified_bytes": 34, "authorizes_execution": False}
                                 and all(service_level[label]["report_sha256"] == fingerprint
                                         and service_level[label]["requests"] == service_level[label]["within_latency"] == 10
                                         and service_level[label]["errors"] == 0
