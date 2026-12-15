@@ -9,7 +9,8 @@ import httpx
 
 from sova.domain.contracts import ContractError, digest
 from sova.domain.json_documents import json_document
-from sova.qualification.service_level import MAX_REPORT_REQUESTS, measure_request_window
+from sova.domain.post_change_slo import CONCURRENCY_FIELD
+from sova.qualification.service_level import MAX_REPORT_REQUESTS, measure_parallel_window, measure_request_window
 
 
 def read_probe(raw, policy, *, requests):
@@ -41,8 +42,8 @@ def read_probe(raw, policy, *, requests):
     if (type(requests) is not int or not policy["minimum_requests"] <= requests <= MAX_REPORT_REQUESTS
             or type(probe["timeout_ms"]) is not int
             or not 1 <= probe["timeout_ms"] <= 30_000
-            or probe["timeout_ms"] * requests >= policy["window_seconds"] * 1000):
-        raise ContractError("HTTPS probe timeout must fit in one scheduled request slot")
+            or probe["timeout_ms"] * requests >= policy["window_seconds"] * 1000 * policy.get(CONCURRENCY_FIELD, 1)):
+        raise ContractError("HTTPS probe timeout must fit the scheduled request rate and registered concurrency")
     return probe
 
 
@@ -73,15 +74,19 @@ def measure_https_window(reference, scope, policy, *, probe, side, requests, tls
         headers["authorization"] = "Bearer " + token
     elif token is not None:
         raise ContractError("The registered probe does not accept authentication")
+    concurrency = policy.get(CONCURRENCY_FIELD, 1)
     with asyncio.Runner() as runner:
-        client = httpx.AsyncClient(verify=tls, trust_env=False, follow_redirects=False)
+        client = httpx.AsyncClient(verify=tls, trust_env=False, follow_redirects=False,
+                                  limits=httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency))
         try:
             def probe_once():
-                return runner.run(_get_and_verify(
+                return _get_and_verify(
                     client, probe["url"], headers=headers, expected_environment=scope.environment_id,
                     expected_digest=probe["response_sha256"][side], timeout=probe["timeout_ms"] / 1000,
-                ))
+                )
 
-            return measure_request_window(reference, scope, policy, requests=requests, probe=probe_once)
+            if concurrency > 1:
+                return runner.run(measure_parallel_window(reference, scope, policy, requests=requests, probe=probe_once))
+            return measure_request_window(reference, scope, policy, requests=requests, probe=lambda: runner.run(probe_once()))
         finally:
             runner.run(client.aclose())

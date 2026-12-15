@@ -1,13 +1,15 @@
 """Capture bounded request outcomes for an independent post-change verifier."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from heapq import heappop, heappush
 from time import monotonic_ns, sleep
 
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest, utc
 from sova.domain.json_documents import json_document
 from sova.domain.migration_program import MigrationProgramReference
-from sova.domain.post_change_slo import METHOD, check_policy
+from sova.domain.post_change_slo import CONCURRENCY_FIELD, METHOD, check_policy
 
 
 REPORT_MAX_BYTES = 2_000_000
@@ -25,9 +27,7 @@ def summarize_request_window(raw, report_sha256, reference, scope, policy):
         source = json_document(raw.decode(), REPORT_MAX_BYTES)
     except UnicodeError as error:
         raise ContractError("Private request report encoding invalid") from error
-    expected = {"schema_version": 1, "reference": reference.document, "tenant_id": scope.tenant_id,
-                "application_id": scope.application_id, "environment_id": scope.environment_id, "resource_id": scope.resource_id,
-                "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"]}
+    expected = _report_scope(reference, scope, policy)
     if (type(source) is not dict or set(source) != {*expected, "scheduled_requests", "started_at", "ended_at", "samples"}
             or any(type(source[key]) is not type(value) or source[key] != value for key, value in expected.items())):
         raise ContractError("Private request report differs from the registered probe or scope")
@@ -45,21 +45,64 @@ def summarize_request_window(raw, report_sha256, reference, scope, policy):
     duration = policy["window_seconds"] * 1_000_000_000
     tolerance = min(_MAX_LAUNCH_DELAY_NS, duration // requests)
     accepted = fast = 0
-    previous_end = 0
+    peak = previous_offset = 0
+    in_flight = []
+    concurrency = policy.get(CONCURRENCY_FIELD, 1)
     for index, row in enumerate(rows):
         if type(row) is not dict or set(row) != {"offset_ns", "duration_ns", "success"}:
             raise ContractError("Invalid request measurement record")
         offset, elapsed, success = (row[key] for key in ("offset_ns", "duration_ns", "success"))
         due = (index * duration) // requests
         if (type(offset) is not int or type(elapsed) is not int or type(success) is not bool
-                or not due <= offset <= due + tolerance or not previous_end <= offset < duration
+                or not due <= offset <= due + tolerance or not previous_offset <= offset < duration
                 or not 0 <= elapsed <= duration - offset):
             raise ContractError("Request did not complete inside its scheduled measurement window")
-        previous_end = offset + elapsed
+        while in_flight and in_flight[0] <= offset:
+            heappop(in_flight)
+        heappush(in_flight, offset + elapsed)
+        peak = max(peak, len(in_flight))
+        if peak > concurrency:
+            raise ContractError("Request report exceeded its registered concurrency")
+        previous_offset = offset
         accepted += success
         fast += success and elapsed <= policy["latency_ms"] * 1_000_000
-    return {"environment_id": scope.environment_id, "started_at": start.isoformat(), "ended_at": end.isoformat(),
-            "requests": requests, "errors": requests - accepted, "within_latency": fast, "report_sha256": report_sha256}
+    summary = {"environment_id": scope.environment_id, "started_at": start.isoformat(), "ended_at": end.isoformat(),
+               "requests": requests, "errors": requests - accepted, "within_latency": fast, "report_sha256": report_sha256}
+    if CONCURRENCY_FIELD in policy:
+        summary["peak_in_flight"] = peak
+    return summary
+
+
+def _report_scope(reference, scope, policy):
+    scope_record = {"schema_version": 1, "reference": reference.document, "tenant_id": scope.tenant_id,
+                    "application_id": scope.application_id, "environment_id": scope.environment_id,
+                    "resource_id": scope.resource_id, "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"]}
+    if CONCURRENCY_FIELD in policy:
+        scope_record[CONCURRENCY_FIELD] = policy[CONCURRENCY_FIELD]
+    return scope_record
+
+
+def _validate_measurement(reference, scope, policy, requests, probe):
+    check_policy(policy)
+    if (not isinstance(reference, MigrationProgramReference) or not isinstance(scope, ResourceScope)
+            or type(requests) is not int or not policy["minimum_requests"] <= requests <= MAX_REPORT_REQUESTS or not callable(probe)):
+        raise ContractError("A scoped, bounded verifier request schedule is required")
+
+
+def _clock_remaining(end, ended_at):
+    monotonic_remaining = (end - monotonic_ns()) / 1_000_000_000
+    wall_remaining = (ended_at - datetime.now(UTC)).total_seconds()
+    if (monotonic_remaining < -1 or wall_remaining < -1 or abs(monotonic_remaining - wall_remaining) > 1):
+        raise ContractError("The measurement clock differs from the registered wall-clock window")
+    return max(monotonic_remaining, wall_remaining)
+
+
+def _report(reference, scope, policy, started_at, ended_at, rows):
+    private = canonical_json(_report_scope(reference, scope, policy) | {
+        "scheduled_requests": len(rows), "started_at": started_at.isoformat(),
+        "ended_at": ended_at.isoformat(), "samples": rows,
+    }, limit=REPORT_MAX_BYTES).encode()
+    return summarize_request_window(private, sha256(private).hexdigest(), reference, scope, policy), private
 
 
 def measure_request_window(reference, scope, policy, *, requests, probe):
@@ -69,10 +112,7 @@ def measure_request_window(reference, scope, policy, *, requests, probe):
     It owns TLS, authentication, and request timeouts. Only timing and success
     are retained. The caller keeps the private report and publishes separately.
     """
-    check_policy(policy)
-    if (not isinstance(reference, MigrationProgramReference) or not isinstance(scope, ResourceScope)
-            or type(requests) is not int or not policy["minimum_requests"] <= requests <= MAX_REPORT_REQUESTS or not callable(probe)):
-        raise ContractError("A scoped, bounded verifier request schedule is required")
+    _validate_measurement(reference, scope, policy, requests, probe)
     duration = policy["window_seconds"] * 1_000_000_000
     started_at, started = datetime.now(UTC), monotonic_ns()
     end = started + duration
@@ -92,23 +132,58 @@ def measure_request_window(reference, scope, policy, *, requests, probe):
             raise ContractError("A request did not complete within the measured window")
         rows.append({"offset_ns": sent - started, "duration_ns": completed - sent, "success": success})
     ended_at = started_at + timedelta(seconds=policy["window_seconds"])
-    while True:
-        monotonic_remaining = (end - monotonic_ns()) / 1_000_000_000
-        wall_remaining = (ended_at - datetime.now(UTC)).total_seconds()
-        if (monotonic_remaining < -1 or wall_remaining < -1
-                or abs(monotonic_remaining - wall_remaining) > 1):
-            raise ContractError("The measurement clock differs from the registered wall-clock window")
-        remaining = max(monotonic_remaining, wall_remaining)
-        if remaining <= 0:
-            break
+    while (remaining := _clock_remaining(end, ended_at)) > 0:
         sleep(min(remaining, 1.0))
-    private = canonical_json({"schema_version": 1, "reference": reference.document, "tenant_id": scope.tenant_id,
-        "application_id": scope.application_id, "environment_id": scope.environment_id, "resource_id": scope.resource_id,
-        "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"], "scheduled_requests": requests,
-        "started_at": started_at.isoformat(), "ended_at": ended_at.isoformat(), "samples": rows}, limit=REPORT_MAX_BYTES).encode()
-    return summarize_request_window(private, sha256(private).hexdigest(), reference, scope, policy), private
+    return _report(reference, scope, policy, started_at, ended_at, rows)
+
+
+async def measure_parallel_window(reference, scope, policy, *, requests, probe):
+    """Keep the configured arrival schedule even while another HTTPS read runs."""
+    _validate_measurement(reference, scope, policy, requests, probe)
+    concurrency = policy[CONCURRENCY_FIELD]
+    duration = policy["window_seconds"] * 1_000_000_000
+    started_at, started = datetime.now(UTC), monotonic_ns()
+    end = started + duration
+    ended_at = started_at + timedelta(seconds=policy["window_seconds"])
+    tolerance = min(_MAX_LAUNCH_DELAY_NS, duration // requests)
+    rows = [None] * requests
+    running = set()
+
+    async def sample(index, due):
+        sent = monotonic_ns()
+        if not due <= sent <= due + tolerance or sent >= end:
+            raise ContractError("A request missed the independently registered measurement schedule")
+        success = await probe()
+        finished = monotonic_ns()
+        if type(success) is not bool or not sent <= finished <= end:
+            raise ContractError("A request did not complete within the measured window")
+        rows[index] = {"offset_ns": sent - started, "duration_ns": finished - sent, "success": success}
+
+    try:
+        for index in range(requests):
+            due = started + (index * duration) // requests
+            while (remaining := due - monotonic_ns()) > 0:
+                await asyncio.sleep(remaining / 1_000_000_000)
+            completed = {task for task in running if task.done()}
+            for task in completed:
+                task.result()
+            running.difference_update(completed)
+            if len(running) >= concurrency:
+                raise ContractError("An arrival could not be offered within the registered concurrency")
+            running.add(asyncio.create_task(sample(index, due)))
+        await asyncio.gather(*running)
+    finally:
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+    while (remaining := _clock_remaining(end, ended_at)) > 0:
+        await asyncio.sleep(min(remaining, 1.0))
+    return _report(reference, scope, policy, started_at, ended_at, rows)
 
 
 def service_level_observation(policy, before, after):
-    return {"method": METHOD, "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"],
-            "before": before, "after": after}
+    observation = {"method": METHOD, "probe_sha256": policy["probe_sha256"], "latency_ms": policy["latency_ms"],
+                   "before": before, "after": after}
+    if CONCURRENCY_FIELD in policy:
+        observation[CONCURRENCY_FIELD] = policy[CONCURRENCY_FIELD]
+    return observation

@@ -411,7 +411,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     from sova.qualification.order_gateway import order_gateway
     from sova.qualification.order_intake_worker import OrderIntakeDispatcher
     from sova.qualification.requests import OrderIntent, RequestJournal, receipt_matches
-    from sova.qualification.service_level import measure_request_window, service_level_observation
+    from sova.qualification.service_level import measure_parallel_window, service_level_observation
 
     if os.environ.get("SOVA_TEST_PROGRAM_INDEPENDENT") == "1":
         from test_order_intake import independent_business
@@ -421,7 +421,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
         business = request.getfixturevalue("http_business")
     policy = {"probe_sha256": sha256(b"TLS GET /orders exact previously committed receipt").hexdigest(),
               "window_seconds": 10, "minimum_requests": 8, "latency_ms": 500,
-              "maximum_error_ppm": 0, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 0}
+              "maximum_error_ppm": 0, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 0,
+              "maximum_concurrency": 2}
     workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
     workload_profile = {"sha256": workload, "scheduled_requests": 2, "max_first_upload_delay_ms": 1000}
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
@@ -486,14 +487,18 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert client.submit(first) == 200
 
     def measure(side, scope):
-        def probe():
-            response = secure.get(origin + "/orders", headers={"authorization": "Bearer " + client_token,
-                "x-qualification-tenant": h["tenant"], "x-qualification-run": reference.run_id},
-                params={"customer": first.customer, "idempotency_key": first.idempotency_key})
-            return (response.status_code == 200 and response.headers.get("x-sova-side") == side
-                    and receipt_matches(response.json(), {"customer": first.customer,
-                                            "idempotency_key": first.idempotency_key, "amount": first.amount}))
-        return measure_request_window(reference, scope, policy, requests=10, probe=probe)
+        async def with_verified_tls():
+            async with httpx.AsyncClient(timeout=4, verify=ssl.create_default_context(cafile=str(tls / "ca.pem")),
+                                        trust_env=False, follow_redirects=False) as transport:
+                async def probe():
+                    response = await transport.get(origin + "/orders", headers={"authorization": "Bearer " + client_token,
+                        "x-qualification-tenant": h["tenant"], "x-qualification-run": reference.run_id},
+                        params={"customer": first.customer, "idempotency_key": first.idempotency_key})
+                    return (response.status_code == 200 and response.headers.get("x-sova-side") == side
+                            and receipt_matches(response.json(), {"customer": first.customer,
+                                                    "idempotency_key": first.idempotency_key, "amount": first.amount}))
+                return await measure_parallel_window(reference, scope, policy, requests=10, probe=probe)
+        return asyncio.run(with_verified_tls())
 
     before_slo, before_raw = measure("source", program.source_scope)
     programs = PostgresMigrationProgramRepository(lifecycle)
@@ -700,6 +705,9 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert verified["status"] == "verified" and all(len(value) == 64 for value in verified["phase_receipts"].values())
     assert len(set(verified["phase_receipts"].values())) == 2
     current = h["plane"].migration_readiness(auditor, h["app"], profile)["report"]
+    level, = (row["proof"]["service_level"] for area in current["areas"] for row in area["requirements"]
+              if "service_level" in row.get("proof", {}))
+    assert level["maximum_concurrency"] == 2 and all(1 <= level[side]["peak_in_flight"] <= 2 for side in ("before", "after"))
     completion, = (row["proof"]["client_completion"] for area in current["areas"] for row in area["requirements"]
                    if "client_completion" in row.get("proof", {}))
     assert (completion["workload_profile_sha256"], completion["requests"]) == (workload, 2)
