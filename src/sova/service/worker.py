@@ -312,13 +312,13 @@ class HandoffWorker:
               ownership, lease, coordinator, record, op, obligations, recovered, execution):
         """One step: its effect (or the recovered one), its measured evidence,
         the authority advanced. Returns (record, recovered, execution, stop)."""
-        independent = {item.obligation_id for item in plan.obligations if item.verifier_version == PLACEMENT_VERIFIER}
-        measure_at_step = [obligations[oid] for oid in op["required_evidence"] if oid not in independent
-                           and obligations[oid]["required_at"] == op["operation_id"]]
         verify_execution = getattr(self.catalog, "verify_execution", None)
         if verify_execution is not None:
             bound = op.get("adapter") or next(item["adapter"] for item in doc["operations"] if item.get("adapter"))
             verify_execution(tenant, application_id, bound["adapter_id"], revision)
+        independent = {item.obligation_id for item in plan.obligations if item.verifier_version == PLACEMENT_VERIFIER}
+        measure_at_step = [obligations[oid] for oid in op["required_evidence"] if oid not in independent
+                           and obligations[oid]["required_at"] == op["operation_id"]]
         # After the durable IN_FLIGHT claim, re-read current evidence and
         # holds before the journal's final approval and lease check.
         def allow_dispatch(command):
