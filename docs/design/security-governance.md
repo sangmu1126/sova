@@ -144,3 +144,7 @@ sova compare-lifecycle-audit --baseline /private/baseline.json \
 내보내기는 평문 스냅샷을 파일로 만들지 않는다. 복구 검증자는 전용 비공개 작업 공간에서만 보존본을 복호화하고, 고정해 둔 평문 지문과 같은 범위의 후속 스냅샷을 대조한다. 관측한 기록의 누락이나 변경이 있으면 `changed`이고 기존 기록이 0건이면 `empty`다. 늦게 나타난 신규 기록은 별도로 센다. 결과에는 공급자 감사 완전성 `UNKNOWN`과 실행 권한 없음이 포함된다.
 
 `4c4a5e2`로 실제 TLS PostgreSQL과 고정한 age에서 전용 권한 거부, 암호화·복호화, 누락·변경 대조 시험 2개를 통과했다. 실운영 장기 보존 정책과 클라우드별 감사 로그의 완전성은 별도 검증 대상이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/lifecycle-audit-sealed-hybrid.d9TRJ3/results`의 실행 보고서 SHA-256은 `ee9797eb0edc2039d4ee941a2e60db54a0f915f864dcba26d08e88445c9b304a`다. [age 키 형식](https://github.com/FiloSottile/age/blob/main/doc/age.1.ronn)
+
+`828cb2c`의 통합 시험에서 원본 PostgreSQL의 닫힌 범위에서 원장 두 건을 암호화하고 전용 보존 저장소에 기록했다. 저장소 재시작 후 정확한 버전을 회수하고, 별도 PostgreSQL을 WAL의 지정 시점에 멈춘 채 권한이 제한된 검증자로 다시 읽었다. 초기 백업의 기록 한 건과 WAL의 기록 한 건이 일치했다. 같은 테넌트에서 복구 시점 뒤에 기록한 한 건, 다른 테넌트에서 기록한 한 건, 비범위 원장에 대한 조회를 배제했다. 전용 저장소·볼륨·DB를 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-audit-pitr.Ex91sh/results/run.json`의 SHA-256은 `6c705b0d080c3973112944b51b141e54dc9e12241431bb5f4bda42ad9ed93044`다.
+
+원본 내보내기 함수는 권한 바인딩에 행 잠금을 사용한다. PostgreSQL 복구 대기 상태에서는 시험용으로 별도 제공한 범위 제한 조회를 사용했다. 운영 복구본에서는 격리된 네트워크와 독립 인증으로 같은 조회 범위를 등록한다. 공급자 관리 감사의 수집 완전성은 계속 미확인이다. [PostgreSQL 복구 대기 서버의 읽기와 행 잠금 제약](https://www.postgresql.org/docs/17/hot-standby.html)
