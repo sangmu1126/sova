@@ -140,7 +140,7 @@ async function fillPlan(page, plan) {
 }
 try {
   await phase("planner-login");
-  const a = await login(await context(), c.users.planner);
+  let a = await login(await context(), c.users.planner);
   await phase("registrations");
   await registerInputs(a, c);
   await phase("compile");
@@ -179,7 +179,7 @@ try {
   await publishCheckpoint("compiled.json", compiled);
   await gate("bootstrap.ready");
   await phase("approver-login");
-  const b = await login(await context(), c.users.approver);
+  let b = await login(await context(), c.users.approver);
   await b.getByLabel("앱", { exact: true }).selectOption(c.application);
   await b.getByLabel("계획", { exact: true }).selectOption(compiled.plan_id);
   await b.getByRole("button", { name: "승인·실행", exact: true }).click();
@@ -199,7 +199,7 @@ try {
   await a.getByTestId("workload-map").locator(".react-flow__node").first().waitFor();
   await publishCheckpoint("admitted.json", admitted);
   await gate("execution.ready");
-  let finalPlan = compiled, finalAdmission = admitted;
+  let finalPlan = compiled, finalAdmission = admitted, expiredOriginalSession = false;
   if (c.outcome === "failback") {
     await a.getByText("ROUTE_CONFIRMED", { exact: false }).first().waitFor({ timeout: 15000 });
     await a.getByRole("button", { name: "복귀 검토 요청", exact: true }).click();
@@ -231,6 +231,18 @@ try {
     await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
     await publishCheckpoint("reverse-admitted.json", finalAdmission);
     await gate("execution-final.ready");
+    // The worker owns the running operation. Simulate the same authorized
+    // people returning through normal login without extending either session.
+    expiredOriginalSession = await a.getByText("로그인이 만료되었습니다. 다시 로그인하세요.", { exact: true }).isVisible();
+    await phase("read-return-after-new-login");
+    a = await login(await context(), c.users.planner);
+    await a.getByLabel("앱", { exact: true }).selectOption(c.application);
+    await a.getByLabel("계획", { exact: true }).selectOption(finalPlan.plan_id);
+    await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
+    b = await login(await context(), c.users.approver);
+    await b.getByRole("button", { name: "승인·실행", exact: true }).click();
+    await b.getByLabel("앱", { exact: true }).selectOption(c.application);
+    await b.getByLabel("계획", { exact: true }).selectOption(finalPlan.plan_id);
   }
   const expectedState = c.outcome === "unknown" ? "SOURCE_FENCED" : "HANDOFF_COMPLETE";
   await a.getByText(expectedState, { exact: false }).first().waitFor({ timeout: 15000 });
@@ -308,12 +320,16 @@ try {
   await a.setViewportSize({ width: 390, height: 844 });
   const overflow = await a.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   await a.screenshot({ path: join(c.directory, "mobile.png"), fullPage: true });
-  const expectedLogins = c.linuxMap?.observed ? 3 : 2;
+  const expectedLogins = c.outcome === "failback" ? 4 : c.linuxMap?.observed ? 3 : 2;
+  const admissions = requests.filter(request => request.method === "POST" && request.path.endsWith("/admissions"));
+  if (admissions.length !== (c.outcome === "failback" ? 2 : 1))
+    throw new Error("Refreshing an execution view submitted an extra admission");
   if (overflow || errors.length || pkce !== expectedLogins || tokenExchanges !== expectedLogins)
     throw new Error("Browser identity or display boundary failed: " + JSON.stringify({ overflow, errors, pkce, tokenExchanges }));
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
     linux_map_observed: linuxMapObserved, browser_clock_skew_verified: browserClockSkewVerified,
+    failback_read_after_new_login: c.outcome === "failback", expired_original_session_seen: expiredOriginalSession,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,
