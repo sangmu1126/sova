@@ -156,5 +156,5 @@ def inventory_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_
             "container": binding.container, "prefix": binding.prefix, "observed_at": finished.isoformat(),
             "valid_until": min(valid_until, finished + timedelta(minutes=10)).isoformat(),
             "arm_observation_sha256": facts["observation_sha256"], "versions": rows,
-            "versions_sha256": sha256(canonical_json(rows, limit=MANIFEST_LIMIT).encode()).hexdigest(),
+            "versions_sha256": sha256(canonical_json({"versions": rows}, limit=MANIFEST_LIMIT).encode()).hexdigest(),
             "authorizes_execution": False}
