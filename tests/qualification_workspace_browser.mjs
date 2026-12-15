@@ -171,6 +171,13 @@ try {
   await a.getByRole("button", { name: "승인·실행", exact: true }).click();
   await a.getByText("계획 작성자는 이 계획을 승인할 수 없습니다.", { exact: false }).waitFor();
   if (!await a.getByRole("button", { name: "계획 승인", exact: true }).isDisabled()) throw new Error("Self approval enabled");
+  if (c.independentPlacement) {
+    const placement = a.getByRole("region", { name: "데이터 위치 증거", exact: true });
+    await placement.getByText("확인되지 않은 위치가 있습니다.", { exact: true }).waitFor();
+    if (await placement.getByText("미확인", { exact: true }).count() !== 3)
+      throw new Error("The frozen plan's three unobserved categories must be visible");
+    await placement.screenshot({ path: join(c.directory, "placement-pending.png") });
+  }
   // A hostile client can ignore a disabled button. Reuse this actual user's
   // issued credential only in memory to check the server boundary as well.
   if (!operatorAuthorization) throw new Error("No real user authorization observed");
@@ -202,6 +209,28 @@ try {
   await a.getByRole("heading", { name: "워크로드 지도", exact: true }).waitFor();
   await a.getByTestId("workload-map").locator(".react-flow__node").first().waitFor();
   await publishCheckpoint("admitted.json", admitted);
+  let confirmedPlacement = false;
+  if (c.independentPlacement) {
+    await gate("placement-input.ready");
+    const observations = JSON.parse(await readFile(join(c.directory, "placement-input.json")));
+    const api = `${c.origin}/v1/tenants/${c.tenant}/applications/${c.application}/plans/${compiled.plan_id}/placement-observations`;
+    if (!operatorAuthorization || observations.length !== 3) throw new Error("No scoped signer input or user authorization");
+    for (const publication of observations) {
+      const response = await a.request.post(api, { headers: { Authorization: operatorAuthorization }, data: publication });
+      if (response.status() !== 201 || (await response.json()).authorizes_execution !== false)
+        throw new Error(`Placement observation registration failed (${response.status()})`);
+    }
+    operatorAuthorization = "";
+    await a.getByRole("button", { name: "승인·실행", exact: true }).click();
+    const placement = a.getByRole("region", { name: "데이터 위치 증거", exact: true });
+    await placement.getByText("등록된 서명 증거를 조회했습니다.", { exact: true }).waitFor();
+    const visible = await placement.getByText("위치 확인", { exact: true }).count();
+    if (visible !== 3) throw new Error("All three independent observations were not visible to the authenticated operator");
+    await placement.screenshot({ path: join(c.directory, "placement-verified.png") });
+    await publishCheckpoint("placement-verified.json", { published: 3, visible, authorizes_execution: false });
+    confirmedPlacement = true;
+    await a.getByRole("button", { name: "워크로드·보안", exact: true }).click();
+  }
   await gate("execution.ready");
   let finalPlan = compiled, finalAdmission = admitted, resumedExpiredPlan = false;
   if (c.outcome === "failback") {
@@ -333,6 +362,7 @@ try {
   console.log(JSON.stringify({ executed: true, driver: metadata.version, browser: browser.version(), pkce_logins: pkce,
     token_exchanges: tokenExchanges, page_errors: errors.length, mobile_overflow: overflow,
     linux_map_observed: linuxMapObserved, browser_clock_skew_verified: browserClockSkewVerified,
+    independent_placement_visible: confirmedPlacement,
     failback_read_after_new_login: c.outcome === "failback", resumed_expired_plan: resumedExpiredPlan,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,

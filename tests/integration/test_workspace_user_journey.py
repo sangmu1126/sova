@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
 import pytest
 from contract_world import build_world
@@ -29,11 +30,19 @@ from test_service_control_plane import request_of
 from test_worker_process_journey import applied_copy_once, orders
 
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
+from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+from sova.adapters.postgres_plans import PostgresLifecycleRepository
+from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec as codecs
+from sova.domain.placement import PLACEMENT_VERIFIER, placement_requirements
 from sova.domain.plan_compiler import FAILBACK_STRATEGY
+from sova.domain.signed_evidence import VerifierTrust
+from sova.domain.verifier_registry import VerifierTrustChange
+from sova.interfaces.placement_evidence import sign_placement
 from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.security.domain.governance import SecurityHold
 from sova.qualification.requests import OrderIntent, reconcile
+from sova.service.workspace import plan_detail
 
 pytestmark = pytest.mark.postgres
 
@@ -69,6 +78,22 @@ def confirm_cloud_writer_credential(business, app, opposite):
                         password=opposite["password"]).close()
 
 
+def independent_fixture_publications(h, plan, revision, signer):
+    at = observed_database_time(h.connect)
+    detail = plan_detail(h.connect, PostgresLifecycleRepository(h.connect, tenant_id=h.tenant),
+                         h.app, plan.plan_id)
+    observations = []
+    for rule in placement_requirements(revision).values():
+        scope = {"category": rule["category"], "zone": rule["allowed_zones"][0],
+                 "kind": "declared_local_placement_fixture", "operational_qualification": False}
+        inventory = {"category": rule["category"], "coverage": "complete", "observed_at": at.isoformat(),
+                     "assets": [{"asset_id": "local-fixture", "zone": scope["zone"],
+                                 "observation_sha256": hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()}]}
+        observations.append(sign_placement(detail, inventory, expect_plan_digest=plan.fingerprint,
+                                           signer=signer, now=observed_database_time(h.connect), valid_minutes=5))
+    return observations
+
+
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
 def test_browser_registers_compiles_independently_approves_and_observes_real_effects(
         postgres_database, tmp_path, outcome, intake_roles, telemetry_database, request):
@@ -79,6 +104,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     cloud = read_workspace_cloud_peer(source_path, "source") if source_path else None
     cloud_target = read_workspace_cloud_peer(target_path, "target") if target_path else None
     linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
+    placement = os.environ.get("SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT") == "1"
+    if placement:
+        assert outcome == "complete" and cloud is None and cloud_target is None
     if cloud:
         assert separate_databases and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
     if cloud_target:
@@ -87,6 +115,11 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
                 else request.getfixturevalue("http_business"))
     h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
+    placement_signer = None
+    if placement:
+        placement_signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="workspace-placement",
+                                                key_id="independent-operator")
+        h.environment["SOVA_PLACEMENT_EVIDENCE_ISSUER"] = placement_signer.issuer_id
     h.case_name = "workspace-user-journey-" + outcome
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     visible = artifacts / ("workspace-browser-" + outcome)
@@ -125,7 +158,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     (w["contract"], w["snapshot"], w["qualification"])],
                 "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                 "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
-                "directory": str(visible), "outcome": outcome, "physicalCloudSource": cloud is not None}
+                "directory": str(visible), "outcome": outcome, "physicalCloudSource": cloud is not None,
+                "independentPlacement": placement}
             if observation:
                 config["linuxMap"] = {"node": LINUX_ORDER_LABEL, "observed": outcome == "complete"}
             if outcome == "failback":
@@ -160,6 +194,18 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 browser.stdin.close()
                 browser.stdin = None
                 compiled = checkpoint(visible / "compiled.json", browser)
+                if placement:
+                    lifecycle = PostgresLifecycleRepository(h.connect, tenant_id=h.tenant)
+                    created = lifecycle.get_plan(h.app, compiled["plan_id"])
+                    scopes = {o.scope for o in created.obligations if o.verifier_version == PLACEMENT_VERIFIER}
+                    assert len(scopes) == 1
+                    at = observed_database_time(h.connect)
+                    PostgresVerifierRegistry(h.connect, tenant_id=h.tenant, application_id=h.app).publish(
+                        VerifierTrustChange(h.tenant, h.app, 1, VerifierTrust(
+                            placement_signer.issuer_id, placement_signer.key_id, placement_signer.public_key_hex,
+                            tuple(scopes), (PLACEMENT_VERIFIER,), at - timedelta(seconds=5), at + timedelta(minutes=10)),
+                            "placement-trust-requester", "placement-trust-approver", "Independent workspace proof", at,
+                            at + timedelta(minutes=4)))
                 plan = h.prepare_evidence(compiled)
                 assert plan.created_by == idp["users"]["planner"]["subject"]
                 private_file(visible / "bootstrap.ready", "{}")
@@ -170,6 +216,18 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                 # process consumes the existing ledger rather than a UI shortcut.
                 worker = WorkerProcess(h, label="workspace-worker", pause_after="copy_content",
                     stop_before_stabilization=outcome == "failback")
+                if placement:
+                    worker.wait(lambda: any(e.get("event") == "drive_returned" and e.get("state") == "SOURCE_ACTIVE"
+                                            for e in worker.events()))
+                    assert h.route.get() == business["names"]["src"]
+                    assert not any(e.get("action") == "pause_admission" for e in worker.events())
+                    private_file(visible / "placement-input.json", json.dumps(
+                        independent_fixture_publications(h, plan, revision, placement_signer)))
+                    private_file(visible / "placement-input.ready", "{}")
+                    status = checkpoint(visible / "placement-verified.json", browser)
+                    assert status == {"published": 3, "visible": 3, "authorizes_execution": False}
+                    report["independent_placement"] = {"waited_with_source_active": True, "published": 3,
+                                                       "browser_visible": 3, "fixture_inventory": True}
                 observer_budget = 40 if cloud else 20
                 copy_wait_started = time.monotonic()
                 try:

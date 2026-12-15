@@ -280,6 +280,8 @@ def main(argv=None):
     clients.add_argument("--intake-clients", type=int, choices=(1, 2, 4),
                          help="Split the same arrival schedule without increasing total HTTP connections")
     parser.add_argument("--journey-case", choices=("complete", "unknown", "failback"))
+    parser.add_argument("--journey-independent-placement", action="store_true",
+                        help="Read and publish independent placement observations in the owned browser journey")
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
@@ -307,6 +309,11 @@ def main(argv=None):
     parser.add_argument("--encrypted-consultation", action="store_true",
                         help="Verify browser WSS and encrypted attachments in the same transition")
     args = parser.parse_args(argv)
+    if args.journey_independent_placement and (
+            (args.suite, args.journey_case) != ("journey", "complete") or any((
+                args.journey_aws_artifacts, args.journey_gcp_artifacts,
+                args.journey_target_aws_artifacts, args.journey_target_gcp_artifacts))):
+        parser.error("Independent placement fixture requires the local complete browser journey")
     if args.encrypted_consultation and args.suite != "consultation-wss":
         parser.error("The encrypted consultation browser profile requires the consultation-wss suite")
     if args.local_model_quality and args.suite != "ai-model":
@@ -578,6 +585,8 @@ def main(argv=None):
                      "SOVA_TEST_RECOVERY_BROWSER_NODE": str(args.browser_node)}
         if args.journey_haproxy:
             suite_env["SOVA_TEST_WORKSPACE_HAPROXY"] = str(args.journey_haproxy)
+        if args.journey_independent_placement:
+            suite_env["SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT"] = "1"
     output = args.artifacts.resolve()
     output.mkdir(mode=0o700)
     os.umask(0o077)
@@ -973,6 +982,14 @@ def main(argv=None):
                     })
                 browser_verified = (journey["browser"].get("plan_workload_map_visible") is True
                                     and journey["independent_database_servers"] is True and durable == expected)
+                if args.journey_independent_placement:
+                    report["browser_verified_independent_placement"] = (
+                        journey["browser"].get("independent_placement_visible") is True
+                        and journey.get("independent_placement") == {
+                            "waited_with_source_active": True, "published": 3,
+                            "browser_visible": 3, "fixture_inventory": True,
+                        })
+                    browser_verified &= report["browser_verified_independent_placement"]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}
