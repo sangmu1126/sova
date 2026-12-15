@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -150,6 +150,7 @@ def exchange(root, age, keygen, env, out, restart=None):
         _denied(lambda: admin.delete_object(**version))
         _denied(lambda: admin.put_object_retention(**version, Retention={"Mode": "COMPLIANCE",
                 "RetainUntilDate": datetime.now(UTC) + timedelta(minutes=45)}))
+        restore_started = datetime.now(UTC)
         shutil.rmtree(root / "data")
         for name in _MEMBERS:
             path = root / name
@@ -182,6 +183,10 @@ def exchange(root, age, keygen, env, out, restart=None):
         _extract(bundle, root)
     return {
         "sealed_sha256": receipt.sealed_sha256, "sealed_bytes": receipt.sealed_bytes,
+        "backup_version_sha256": sha256(json.dumps(
+            {"archive": bucket, "key": receipt.key, "version": receipt.version, "sealed": receipt.sealed_sha256},
+            sort_keys=True).encode()).hexdigest(),
+        "retain_until": receipt.retained_until.isoformat(), "restore_started_at": restore_started.isoformat(),
         "store_tls": True, "retention": "COMPLIANCE", "separate_store_identities": owner != publisher != recovery,
         "delete_retained_version_denied": True, "shorten_retention_denied": True,
         "scope_digest_and_expiry_refused": True, "unrelated_key_denied": True,

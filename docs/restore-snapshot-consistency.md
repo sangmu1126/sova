@@ -76,3 +76,18 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 복구 읽기 자격에는 기존 `s3:GetObjectVersion`과 `s3:GetObjectRetention`에 더해 등록한 백업 접두사로 제한한 `s3:ListBucketVersions`를 부여한다. 발행 자격에는 버전 목록 권한을 추가하지 않는다. 두 자격에 삭제·보존 단축 권한을 부여하지 않으며, 운영 버킷에는 백업 범위의 삭제 표식을 만드는 수명 정책도 두지 않는다. [S3 버킷 조건 키](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html)
 
 `9db44c0`의 실제 HTTPS 저장소에서 보존된 파일을 쓴 뒤 발행 응답을 한 번 잃도록 했다. 기존 버전을 확인했고 같은 입력을 다시 호출한 뒤에도 보존 버전은 하나였다. 발행 자격의 목록 조회와 복구 자격의 등록 밖 목록 조회가 거부됐다. 저장소 재시작 뒤 해당 버전만 읽어 0.819초에 지정 지점까지 주문 두 건을 복원하고, 이후 주문과 복원본 쓰기를 거부했다. DB 파일, 전용 저장소와 볼륨을 제거했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-backup-retry.JufLIS`의 실행 보고서 SHA-256은 `e843d097b31f7ba3930295e45090eede6bd1994ef539765514b46425ee005fc1`이다.
+
+### 승인 실행의 백업 복구 증거
+
+계약의 `spec.operations.retained_restore`에는 등록 보관소 지문 `archive_profile_sha256`, 복구 시간 상한 `maximum_recovery_ms`, 필요한 원본 시점과 복원 시점의 차이 상한 `maximum_recovery_point_gap_ms`, 최소 보존 기간 `minimum_retention_seconds`를 등록한다. `restore_test_required`와 `spec.security.program_gate_required`를 함께 켠다. 기존 계약에는 선택 항목이다.
+
+독립 복구 검증기는 프로그램·계약·실행·목적지에 결속한 원문을 보관한다. 원본 중지, 암호화 보존 버전의 검증, 변조 WAL과 다른 키의 거부, 읽기 전용 상태, 복구 지점의 업무 행과 이후 행의 제외를 함께 확인한다. 복구 시간은 보존본을 사용한 복구를 시작한 시점부터 업무 행을 읽고 보호 검사를 끝낸 시점까지다. 실제 사고 대응의 총 복구 시간에는 발견과 승인 등 별도 구간이 포함된다.
+
+```bash
+python -m sova.qualification retained-restore-observation \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --restore-report /private/retained-restore-report.json \
+  --restore-report-sha256 "$RESTORE_REPORT_SHA256"
+```
+
+이 명령은 원문 지문과 등록 범위를 확인해 서명 전 관측을 출력한다. 독립 검증기는 관측에 서명해 기존 [이전 관측 API](development/same-run-qualification-2026-12-07.md#검증기가-근거를-보낼-때)로 제출한다. 게이트는 현재 계약·실행과 같은 보관소 지문, 증거 유효 기간, 복구 시간, 시점 차이와 보존 기한을 다시 검사한다. 활성 보안 보류 이후에는 해제 뒤 새로 수행한 복구를 사용한다. 콘솔에는 승인 실행과 결속한 복구 행 수와 시간 집계가 표시된다.

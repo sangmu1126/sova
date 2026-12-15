@@ -204,9 +204,11 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("SELECT pg_switch_wal()")
             append_order(conn, "after-snapshot", "23.45")
+            recovered_through, = conn.execute("SELECT clock_timestamp()").fetchone()
             location, = conn.execute("SELECT pg_create_restore_point(%s)::text", (fingerprint,)).fetchone()
             segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
             append_order(conn, "after-recovery-point", "34.56")
+            source_required_through_at, = conn.execute("SELECT clock_timestamp()").fetchone()
             assert conn.execute("SELECT count(*) FROM orders").fetchone() == (3,)
             conn.execute("SELECT pg_switch_wal()")
             original_identity, = conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()
@@ -271,6 +273,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
                 raise RuntimeError("Writes became possible before a separate recovery authorization")
         require_refusal(peer, sslcert="", sslkey="")
         require_refusal(peer, sslmode="disable")
+        verified_at = datetime.now(UTC)
         if stop_target() != 0:
             raise RuntimeError("Owned restore PostgreSQL did not stop cleanly")
         return {
@@ -280,9 +283,42 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
             "archived_files": len(catalog), "recovered_rows": len(data_rows), "source_rows": 3,
             "pg_verifybackup_passed": True, "source_offline": True, "paused_read_only": True,
             "bad_wal_refused": True, "plaintext_and_missing_certificate_refused": True,
+            "recovered_through": recovered_through.isoformat(), "source_required_through_at": source_required_through_at.isoformat(),
+            "verified_at": verified_at.isoformat(),
             "restore_to_paused_seconds": ready_seconds, "production_qualification_issued": False,
             **({"retained_backup": retained} if retained else {}),
         }
+
+
+def retained_report_registration(path):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.domain.contracts import digest as contract_digest, identifier
+    from sova.domain.json_documents import json_document
+    from sova.domain.migration_program import check_program_run
+
+    raw = json_document(private_text(path, limit=8192), 8192)
+    if type(raw) is not dict or set(raw) != {"program_sha256", "contract_sha256", "run", "environment_id", "archive_profile_sha256"}:
+        raise ValueError("Exact independent retained restore context required")
+    for key in ("program_sha256", "contract_sha256", "archive_profile_sha256"):
+        contract_digest(raw[key])
+    identifier(raw["environment_id"])
+    check_program_run(raw["run"])
+    return raw
+
+
+def retained_report(result, registration):
+    from sova.domain.retained_restore import METHOD
+
+    archived = result["retained_backup"]
+    fact = {key: result[key] for key in ("recovered_rows", "recovered_through", "source_required_through_at", "verified_at", "source_offline")}
+    fact.update({key: archived[key] for key in ("retain_until", "restore_started_at", "backup_version_sha256")})
+    fact.update(method=METHOD, environment_id=registration["environment_id"],
+                archive_profile_sha256=registration["archive_profile_sha256"],
+                excluded_later_rows=result["source_rows"] - result["recovered_rows"],
+                archive_version_confirmed=archived["retrieved_base_verified"], altered_wal_refused=result["bad_wal_refused"],
+                unrelated_key_refused=archived["unrelated_key_denied"], restored_read_only=result["paused_read_only"])
+    return {"version": 1, "measurement": fact,
+            **{key: registration[key] for key in ("program_sha256", "contract_sha256", "run")}}
 
 
 def main():
@@ -301,6 +337,7 @@ def main():
     parser.add_argument("--age-sha256")
     parser.add_argument("--age-keygen-sha256")
     parser.add_argument("--archive-restart-checkpoint", type=Path)
+    parser.add_argument("--retained-report-context", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
@@ -317,6 +354,9 @@ def main():
     if restart and (not args.age_bin or not restart.is_absolute() or not restart.is_dir()
                     or restart.is_symlink() or restart.stat().st_mode & 0o077):
         parser.error("Use an owned absolute restart checkpoint directory for a retained store trial")
+    if args.retained_report_context and not args.age_bin:
+        parser.error("A retained store trial is required to produce an enrolled restore report")
+    retained_context = retained_report_registration(args.retained_report_context) if args.retained_report_context else None
     if any((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
         if not all((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
             parser.error("Supply the exact age and age-keygen binaries for the retained store trial")
@@ -341,6 +381,11 @@ def main():
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),
                                 "observed_at": datetime.now(UTC).isoformat()}
+    if retained_context:
+        if not report["owned_data_removed"]:
+            raise ValueError("The owned recovery resources must be cleaned up before publishing a report")
+        with (out / "retained-restore-report.json").open("x") as output:
+            json.dump(retained_report(result, retained_context), output, sort_keys=True)
     with (out / "run.json").open("x") as output:
         json.dump(report, output, indent=2)
         output.write("\n")
