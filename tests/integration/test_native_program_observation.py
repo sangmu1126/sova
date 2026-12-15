@@ -697,6 +697,13 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
         assert read()["result"] == "unknown"
         assert api.post(publication, json=signed, headers=attestor).status_code == 422
 
+    if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        private_file(Path(parent) / "priced-comparison-acceptance.json", json.dumps({
+            "input": "synthetic_estimates", "live_tls_publication": True, "exact_receipt_replayed": True,
+            "wrong_file_denied": True, "auditor_publication_denied": True, "wrong_scopes_denied": True,
+            "post_release_proof_required": True, "authorizes_execution": False,
+        }, sort_keys=True))
+
 
 def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys):
     from test_hosted_ai_text import route_document
