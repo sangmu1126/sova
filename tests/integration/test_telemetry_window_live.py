@@ -1,5 +1,6 @@
 """Produce a typed same-run evidence window through real mTLS and Prometheus."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -11,6 +12,7 @@ from threading import Event, Lock, Thread
 from time import monotonic, sleep
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from contract_world import profiles
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -20,16 +22,19 @@ from order_prometheus_scrape import queue_prometheus
 from qualification_orders import serve
 from qualification_postgres import certificates
 from qualification_private_files import private_file
+from test_order_http_handoff import http_business as http_business
 from test_service_control_plane import service as service
+from test_service_worker import admitted, publish_program_proofs, worker
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
+from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.domain import telemetry_window
 from sova.domain.contracts import ResourceScope, canonical_json
-from sova.domain.evidence import RevisionSet
+from sova.domain.evidence import Gate, RevisionSet
 from sova.domain.migration_program import six_area_program
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.signed_evidence import VerifierTrust
@@ -45,17 +50,10 @@ from sova.service.prometheus_samples import ALERT_EVALUATION_METRIC, SAMPLED_HEA
 pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 
 
-def test_real_prometheus_window_requires_traffic_from_both_registered_deployments(service, tmp_path, capsys, monkeypatch):
-    image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
-    if not image:
-        pytest.skip("Explicit pinned local Prometheus image required")
-    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
-    scopes = {name: ResourceScope(tenant, app, name, "orders") for name in ("source", "target")}
-    revisions = {"source": "a" * 64, "target": "b" * 64}
-    counts = {name: 0 for name in scopes}
+@contextmanager
+def scraped_canaries(tmp_path, image, scopes, revisions):
+    counts = dict.fromkeys(revisions, 0)
     changes, stop, pause_target = Lock(), Event(), Event()
-    issue = datetime.now(UTC) - timedelta(seconds=1)
-    deadline = issue + timedelta(minutes=3)
     tls_dir = tmp_path / "telemetry-scrape-tls"
     tls_dir.mkdir(mode=0o700)
     certificates(tls_dir, peer_hostname="host.docker.internal")
@@ -102,7 +100,7 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
         def drive():
             with httpx.Client(verify=probe_tls, trust_env=False, timeout=2) as client:
                 while not stop.is_set():
-                    for name in scopes:
+                    for name in revisions:
                         if name == "target" and pause_target.is_set():
                             continue
                         client.get(f"https://127.0.0.1:{port}/{name}").raise_for_status()
@@ -114,166 +112,248 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             with queue_prometheus(tmp_path, image, tls_dir, port, {}) as (expect, backend, _, __):
                 expect("up", "1")
                 policy_file = private_file(tmp_path / "prometheus.json", canonical_json(backend))
-                policy = {
-                    "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
-                    "window_seconds": 3, "minimum_successes": 1,
-                    "environments": {name: {"deployment_digest": revision, "health_route": "/health"}
-                                     for name, revision in revisions.items()},
-                }
-                document = service["world"]["contract"].document
-                document["spec"]["availability"][telemetry_window.POLICY_FIELD] = policy
-                document["spec"]["security"]["program_gate_required"] = True
-                contract = ServiceContract.from_document(document)
-                registrar = service["people"][Role.REGISTRAR]
-                registration = plane.register(registrar, "service_contract", app, encode(contract), expected_revision=0)
-                revisions_set = RevisionSet(*("c" * 64,) * 4)
-                run = {"run_id": "metric-window", "cutover_operation_id": "shift", "postcheck_operation_id": "watch"}
-                initial = six_area_program(scopes["source"], scopes["target"], revisions_set,
-                                           issued_at=issue, valid_until=deadline, run=run)
-                key = Ed25519PrivateKey.generate()
-                signer = Ed25519EvidenceSigner(key, issuer_id="independent-metrics", key_id="metrics-key")
-                issuers = {item.obligation.verifier_version: "other-verifier" for item in initial.requirements}
-                issuers[telemetry_window.VERIFIER] = signer.issuer_id
-                program = replace(initial, service_contract_digest=registration.digest,
-                                  verifier_issuers=tuple(sorted(issuers.items())))
-                lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
-                PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="metrics-qualification")
-                trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (scopes["target"],),
-                                      (telemetry_window.VERIFIER,), issue, deadline)
-                PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(
-                    VerifierTrustChange(tenant, app, 1, trust, "requester", "approver", "Metrics window qualification",
-                                        issue, deadline))
-
-                files = {"program": private_file(tmp_path / "program.json", canonical_json(program.document, limit=131072)),
-                         "contract": private_file(tmp_path / "contract.json", contract.canonical),
-                         "run-binding": private_file(tmp_path / "run.json",
-                             canonical_json({"program_sha256": program.fingerprint, "run": run}))}
-                arguments = [arg for name, path in files.items() for arg in ("--" + name, str(path))]
-                report_path = tmp_path / "private-frames.json"
-                assert qualification(["measure-telemetry-window", *arguments, "--metrics-backend", str(policy_file),
-                                      "--output", str(report_path)]) == 0
-                result = json.loads(capsys.readouterr().out)
-                assert result["signed"] is False and result["authorizes_execution"] is False
-                assert all(row["successes"] >= 1 for row in result["window"]["rows"])
-                assert report_path.stat().st_mode & 0o777 == 0o600
-                key_path = private_file(tmp_path / "independent-metrics.key", key.private_bytes_raw().hex())
-                signed_path = tmp_path / "signed-window.json"
-                arguments = ["sign-telemetry-window", *arguments, "--telemetry-report", str(report_path),
-                             "--key-file", str(key_path), "--issuer", signer.issuer_id, "--key-id", signer.key_id,
-                             "--output", str(signed_path)]
-                assert qualification(arguments + ["--telemetry-report-sha256", "0" * 64]) == 2
-                assert not signed_path.exists()
-                assert qualification(arguments + ["--telemetry-report-sha256", result["report_sha256"]]) == 0
-                proof = json.loads(signed_path.read_text())
-                assert proof["artifact"]["observation"] == result["window"]
-                oidc = Issuer()
-                auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
-                config = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
-                          "migration_program": {"program_sha256": program.fingerprint,
-                                                "contract_sha256": contract.fingerprint, "issuers": issuers, "run": run}}
-                api = create_app(plane, auth, operational_reads=OperationalReadModels([config]))
-                with TestClient(api) as client:
-                    path = f"/v1/tenants/{tenant}/applications/{app}"
-
-                    def read(submission):
-                        published = client.post(path + "/migration-observations", json=submission,
-                                                headers=oidc.token(tenant, "attestor"))
-                        assert published.status_code == 201, published.json()
-                        response = client.get(path + "/migration-readiness", headers=oidc.token(tenant, "auditor"))
-                        assert response.status_code == 200, response.json()
-                        report = response.json()["report"]
-                        assert report["execution_authorized"] is False
-                        checked = next(row for area in report["areas"] for row in area["requirements"]
-                                       if row["id"] == telemetry_window.OBLIGATION)
-                        return checked
-
-                    checked = read(proof)
-                    assert checked["result"] == "pass"
-                    scoped_summary = checked["proof"]["telemetry_window"]
-                    assert scoped_summary == {
-                        "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],
-                        "minimum_successes": 1, "environments": [
-                            {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
-                            for row in result["window"]["rows"]
-                        ],
-                    }
-                    pause_target.set()
-                    sleep(1.5)
-                    negative_report = tmp_path / "private-no-target-traffic.json"
-                    inputs = [arg for name, value in files.items() for arg in ("--" + name, str(value))]
-                    assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
-                                          "--output", str(negative_report)]) == 3
-                    capsys.readouterr()
-                    negative_signed = tmp_path / "signed-no-target-traffic.json"
-                    assert qualification(["sign-telemetry-window", *inputs, "--telemetry-report", str(negative_report),
-                        "--telemetry-report-sha256", sha256(negative_report.read_bytes()).hexdigest(),
-                        "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--key-file", str(key_path),
-                        "--output", str(negative_signed)]) == 0
-                    capsys.readouterr()
-                    unknown = json.loads(negative_signed.read_text())
-                    assert unknown["envelope"]["evidence"]["result"] == "unknown"
-                    checked = read(unknown)
-                    assert checked["result"] == "unknown"
-                    assert "telemetry_window" not in checked.get("proof", {})
-
-                    with changes:
-                        previous_target_count = counts["target"]
-                    assert previous_target_count > 1
-
-                    def reset_during_measurement(seconds):
-                        started = monotonic()
-                        with changes:
-                            counts["target"] = 1
-                        sleep(1.3)
-                        with changes:
-                            counts["target"] = previous_target_count + 20
-                        sleep(max(0, seconds - (monotonic() - started)))
-
-                    reset_report = tmp_path / "private-reset-then-recovered.json"
-                    with monkeypatch.context() as patch:
-                        patch.setattr(telemetry_capture, "sleep", reset_during_measurement)
-                        assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
-                                              "--output", str(reset_report)]) == 3
-                    assert json.loads(capsys.readouterr().out)["window"] is None
-                    frames = json.loads(reset_report.read_text())
-                    final_target = next(row for row in frames["last_frame"]["workloads"]
-                                        if row["environment_id"] == "target")
-                    sampled = final_target["counter_history"][0]["sampled_counts"]
-                    assert sampled[0] == previous_target_count and 1 in sampled[1:-1]
-                    assert sampled[-1] == previous_target_count + 20
-
-                    pause_target.clear()
-                    with serve(api, certificate=tls_dir / "server/server.pem", key=tls_dir / "server/server-key.pem") as api_origin:
-                        token_file = private_file(tmp_path / "publication.token", oidc.token(tenant, "attestor")["authorization"][7:])
-                        publication_profile = private_file(tmp_path / "publication-profile.json", canonical_json({
-                            "origin": api_origin, "network_address": "127.0.0.1", "program_sha256": program.fingerprint,
-                            "ca_file": str(tls_dir / "ca.pem"), "ca_sha256": sha256((tls_dir / "ca.pem").read_bytes()).hexdigest(),
-                            "bearer_token_file": str(token_file),
-                        }))
-                        named_api = ["--publication-profile", str(publication_profile), "--publication-profile-sha256"]
-                        pin = sha256(publication_profile.read_bytes()).hexdigest()
-                        automatic_report = tmp_path / "private-automatic-report.json"
-                        sealed = tmp_path / "signed-automatic-report.json"
-                        publish_now = ["measure-publish-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
-                                       "--report-output", str(automatic_report), "--output", str(sealed), "--issuer", signer.issuer_id,
-                                       "--key-id", signer.key_id, "--key-file", str(key_path), *named_api]
-                        assert qualification(publish_now + ["0" * 64]) == 2
-                        assert not automatic_report.exists() and not sealed.exists()
-                        capsys.readouterr()
-                        assert qualification(publish_now + [pin]) == 0
-                        receipt = json.loads(capsys.readouterr().out)
-                        assert receipt["published"] is True and receipt["authorizes_execution"] is False
-                        assert receipt["result"] == "pass" and receipt["program_sha256"] == program.fingerprint
-                        assert automatic_report.stat().st_mode & 0o777 == sealed.stat().st_mode & 0o777 == 0o600
-                        resend = ["publish-telemetry-window", *inputs, "--signed-file", str(sealed), *named_api, pin]
-                        assert qualification(resend) == 0
-                        assert json.loads(capsys.readouterr().out) == receipt
-                        token_file.write_text(oidc.token(tenant, "auditor")["authorization"][7:])
-                        assert qualification(resend) == 2
-                        assert capsys.readouterr().out == ""
+                yield policy_file, tls_dir, counts, changes, pause_target
         finally:
             stop.set()
             emitter.join(timeout=4)
             server.shutdown()
             listener.join(timeout=4)
     assert not emitter.is_alive() and not listener.is_alive()
+
+
+def test_real_prometheus_window_requires_traffic_from_both_registered_deployments(service, tmp_path, capsys, monkeypatch):
+    image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
+    if not image:
+        pytest.skip("Explicit pinned local Prometheus image required")
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    scopes = {name: ResourceScope(tenant, app, name, "orders") for name in ("source", "target")}
+    revisions = {"source": "a" * 64, "target": "b" * 64}
+    issue = datetime.now(UTC) - timedelta(seconds=1)
+    deadline = issue + timedelta(minutes=3)
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, tls_dir, counts, changes, pause_target):
+        policy = {
+            "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
+            "window_seconds": 3, "minimum_successes": 1,
+            "environments": {name: {"deployment_digest": revision, "health_route": "/health"}
+                             for name, revision in revisions.items()},
+        }
+        document = service["world"]["contract"].document
+        document["spec"]["availability"][telemetry_window.POLICY_FIELD] = policy
+        document["spec"]["security"]["program_gate_required"] = True
+        contract = ServiceContract.from_document(document)
+        registrar = service["people"][Role.REGISTRAR]
+        registration = plane.register(registrar, "service_contract", app, encode(contract), expected_revision=0)
+        revisions_set = RevisionSet(*("c" * 64,) * 4)
+        run = {"run_id": "metric-window", "cutover_operation_id": "shift", "postcheck_operation_id": "watch"}
+        initial = six_area_program(scopes["source"], scopes["target"], revisions_set,
+                                   issued_at=issue, valid_until=deadline, run=run)
+        key = Ed25519PrivateKey.generate()
+        signer = Ed25519EvidenceSigner(key, issuer_id="independent-metrics", key_id="metrics-key")
+        issuers = {item.obligation.verifier_version: "other-verifier" for item in initial.requirements}
+        issuers[telemetry_window.VERIFIER] = signer.issuer_id
+        program = replace(initial, service_contract_digest=registration.digest,
+                          verifier_issuers=tuple(sorted(issuers.items())))
+        lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+        PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="metrics-qualification")
+        trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (scopes["target"],),
+                              (telemetry_window.VERIFIER,), issue, deadline)
+        PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(
+            VerifierTrustChange(tenant, app, 1, trust, "requester", "approver", "Metrics window qualification",
+                                issue, deadline))
+
+        files = {"program": private_file(tmp_path / "program.json", canonical_json(program.document, limit=131072)),
+                 "contract": private_file(tmp_path / "contract.json", contract.canonical),
+                 "run-binding": private_file(tmp_path / "run.json",
+                     canonical_json({"program_sha256": program.fingerprint, "run": run}))}
+        arguments = [arg for name, path in files.items() for arg in ("--" + name, str(path))]
+        report_path = tmp_path / "private-frames.json"
+        assert qualification(["measure-telemetry-window", *arguments, "--metrics-backend", str(policy_file),
+                              "--output", str(report_path)]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["signed"] is False and result["authorizes_execution"] is False
+        assert all(row["successes"] >= 1 for row in result["window"]["rows"])
+        assert report_path.stat().st_mode & 0o777 == 0o600
+        key_path = private_file(tmp_path / "independent-metrics.key", key.private_bytes_raw().hex())
+        signed_path = tmp_path / "signed-window.json"
+        arguments = ["sign-telemetry-window", *arguments, "--telemetry-report", str(report_path),
+                     "--key-file", str(key_path), "--issuer", signer.issuer_id, "--key-id", signer.key_id,
+                     "--output", str(signed_path)]
+        assert qualification(arguments + ["--telemetry-report-sha256", "0" * 64]) == 2
+        assert not signed_path.exists()
+        assert qualification(arguments + ["--telemetry-report-sha256", result["report_sha256"]]) == 0
+        proof = json.loads(signed_path.read_text())
+        assert proof["artifact"]["observation"] == result["window"]
+        oidc = Issuer()
+        auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+        config = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+                  "migration_program": {"program_sha256": program.fingerprint,
+                                        "contract_sha256": contract.fingerprint, "issuers": issuers, "run": run}}
+        api = create_app(plane, auth, operational_reads=OperationalReadModels([config]))
+        with TestClient(api) as client:
+            path = f"/v1/tenants/{tenant}/applications/{app}"
+
+            def read(submission):
+                published = client.post(path + "/migration-observations", json=submission,
+                                        headers=oidc.token(tenant, "attestor"))
+                assert published.status_code == 201, published.json()
+                response = client.get(path + "/migration-readiness", headers=oidc.token(tenant, "auditor"))
+                assert response.status_code == 200, response.json()
+                report = response.json()["report"]
+                assert report["execution_authorized"] is False
+                checked = next(row for area in report["areas"] for row in area["requirements"]
+                               if row["id"] == telemetry_window.OBLIGATION)
+                return checked
+
+            checked = read(proof)
+            assert checked["result"] == "pass"
+            scoped_summary = checked["proof"]["telemetry_window"]
+            assert scoped_summary == {
+                "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],
+                "minimum_successes": 1, "environments": [
+                    {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
+                    for row in result["window"]["rows"]
+                ],
+            }
+            pause_target.set()
+            sleep(1.5)
+            negative_report = tmp_path / "private-no-target-traffic.json"
+            inputs = [arg for name, value in files.items() for arg in ("--" + name, str(value))]
+            assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                  "--output", str(negative_report)]) == 3
+            capsys.readouterr()
+            negative_signed = tmp_path / "signed-no-target-traffic.json"
+            assert qualification(["sign-telemetry-window", *inputs, "--telemetry-report", str(negative_report),
+                "--telemetry-report-sha256", sha256(negative_report.read_bytes()).hexdigest(),
+                "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--key-file", str(key_path),
+                "--output", str(negative_signed)]) == 0
+            capsys.readouterr()
+            unknown = json.loads(negative_signed.read_text())
+            assert unknown["envelope"]["evidence"]["result"] == "unknown"
+            checked = read(unknown)
+            assert checked["result"] == "unknown"
+            assert "telemetry_window" not in checked.get("proof", {})
+
+            with changes:
+                previous_target_count = counts["target"]
+            assert previous_target_count > 1
+
+            def reset_during_measurement(seconds):
+                started = monotonic()
+                with changes:
+                    counts["target"] = 1
+                sleep(1.3)
+                with changes:
+                    counts["target"] = previous_target_count + 20
+                sleep(max(0, seconds - (monotonic() - started)))
+
+            reset_report = tmp_path / "private-reset-then-recovered.json"
+            with monkeypatch.context() as patch:
+                patch.setattr(telemetry_capture, "sleep", reset_during_measurement)
+                assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                      "--output", str(reset_report)]) == 3
+            assert json.loads(capsys.readouterr().out)["window"] is None
+            frames = json.loads(reset_report.read_text())
+            final_target = next(row for row in frames["last_frame"]["workloads"]
+                                if row["environment_id"] == "target")
+            sampled = final_target["counter_history"][0]["sampled_counts"]
+            assert sampled[0] == previous_target_count and 1 in sampled[1:-1]
+            assert sampled[-1] == previous_target_count + 20
+
+            pause_target.clear()
+            with serve(api, certificate=tls_dir / "server/server.pem", key=tls_dir / "server/server-key.pem") as api_origin:
+                token_file = private_file(tmp_path / "publication.token", oidc.token(tenant, "attestor")["authorization"][7:])
+                publication_profile = private_file(tmp_path / "publication-profile.json", canonical_json({
+                    "origin": api_origin, "network_address": "127.0.0.1", "program_sha256": program.fingerprint,
+                    "ca_file": str(tls_dir / "ca.pem"), "ca_sha256": sha256((tls_dir / "ca.pem").read_bytes()).hexdigest(),
+                    "bearer_token_file": str(token_file),
+                }))
+                named_api = ["--publication-profile", str(publication_profile), "--publication-profile-sha256"]
+                pin = sha256(publication_profile.read_bytes()).hexdigest()
+                automatic_report = tmp_path / "private-automatic-report.json"
+                sealed = tmp_path / "signed-automatic-report.json"
+                publish_now = ["measure-publish-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                               "--report-output", str(automatic_report), "--output", str(sealed), "--issuer", signer.issuer_id,
+                               "--key-id", signer.key_id, "--key-file", str(key_path), *named_api]
+                assert qualification(publish_now + ["0" * 64]) == 2
+                assert not automatic_report.exists() and not sealed.exists()
+                capsys.readouterr()
+                assert qualification(publish_now + [pin]) == 0
+                receipt = json.loads(capsys.readouterr().out)
+                assert receipt["published"] is True and receipt["authorizes_execution"] is False
+                assert receipt["result"] == "pass" and receipt["program_sha256"] == program.fingerprint
+                assert automatic_report.stat().st_mode & 0o777 == sealed.stat().st_mode & 0o777 == 0o600
+                resend = ["publish-telemetry-window", *inputs, "--signed-file", str(sealed), *named_api, pin]
+                assert qualification(resend) == 0
+                assert json.loads(capsys.readouterr().out) == receipt
+                token_file.write_text(oidc.token(tenant, "auditor")["authorization"][7:])
+                assert qualification(resend) == 2
+                assert capsys.readouterr().out == ""
+
+
+def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, http_business, now, tmp_path, capsys):
+    image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
+    if not image:
+        pytest.skip("Explicit pinned local Prometheus image required")
+    source, target = profiles()
+    revisions = {"source": "a" * 64, "target": "b" * 64}
+    scopes = {}
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target):
+        policy = {
+            "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
+            "environments": {profile.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}
+                             for side, profile in (("source", source), ("target", target))},
+        }
+        h = admitted(postgres_database, now, http_business, witness_dir=tmp_path, program_gate=True,
+                     telemetry_window_policy=policy)
+        program, _, reference = h["program_gate"]
+        signer, key = h["telemetry_verifier"]
+        contract = h["world"]["contract"]
+        with changes:
+            scopes.update(source=program.source_scope, target=program.target_scope)
+        controlled = worker(h, "telemetry-bound-worker")
+        publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PROTECTION)
+        with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
+            controlled.drive(h["tenant"], h["app"], h["unit"])
+        assert h["route"].get() == http_business["names"]["src"]
+        read_model = publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT
+                                            and ob.obligation_id != telemetry_window.OBLIGATION)
+        program_path = private_file(tmp_path / "program.json", canonical_json(program.document, limit=131072))
+        contract_path = private_file(tmp_path / "contract.json", contract.canonical)
+        binding_path = private_file(tmp_path / "run.json", canonical_json({
+            "program_sha256": program.fingerprint, "run": reference.run,
+        }))
+        key_path = private_file(tmp_path / "metrics.key", key.private_bytes_raw().hex())
+        required = ["--program", str(program_path), "--contract", str(contract_path), "--run-binding", str(binding_path)]
+
+        def observe_and_submit(label, *, result):
+            report = tmp_path / (label + "-private.json")
+            signed = tmp_path / (label + "-signed.json")
+            assert qualification(["measure-telemetry-window", *required, "--metrics-backend", str(policy_file),
+                                  "--output", str(report)]) == (0 if result == "pass" else 3)
+            measured = json.loads(capsys.readouterr().out)
+            assert qualification(["sign-telemetry-window", *required, "--telemetry-report", str(report),
+                                  "--telemetry-report-sha256", measured["report_sha256"], "--key-file", str(key_path),
+                                  "--key-id", signer.key_id, "--issuer", signer.issuer_id, "--output", str(signed)]) == 0
+            assert json.loads(capsys.readouterr().out)["result"] == result
+            body = json.loads(signed.read_text())
+            published = h["plane"].publish_migration_observation(h["people"][Role.ATTESTOR], h["app"], read_model, body)
+            assert published["authorizes_execution"] is False
+            return measured["report_sha256"]
+
+        pause_target.set()
+        sleep(1.4)
+        negative = observe_and_submit("target-idle", result="unknown")
+        with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+            controlled.drive(h["tenant"], h["app"], h["unit"])
+        assert h["route"].get() == http_business["names"]["src"]
+        pause_target.clear()
+        positive = observe_and_submit("both-healthy", result="pass")
+        with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
+            controlled.drive(h["tenant"], h["app"], h["unit"])
+        assert positive != negative and h["route"].get() == http_business["names"]["tgt"]
+        with h["connect"]() as conn:
+            assert conn.execute("""SELECT command_document->>'action', status FROM sova_control.effects
+                WHERE application_id=%s AND command_document->>'action' IN ('activate_target', 'commit_route', 'stabilize')
+                ORDER BY command_document->>'action'""", (h["app"],)).fetchall() == [
+                    ("activate_target", "confirmed_applied"), ("commit_route", "confirmed_applied"),
+                ]

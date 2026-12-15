@@ -46,7 +46,7 @@ from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.application.service_contracts import example_service_contract
-from sova.domain import post_change_slo
+from sova.domain import post_change_slo, telemetry_window
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.change_impact import PlanReevaluationRequired
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
@@ -92,7 +92,7 @@ def protection_for(tenant, app, now):
 
 
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
-             program_gate=False, service_level_policy=None, independent_placement=False):
+             program_gate=False, service_level_policy=None, telemetry_window_policy=None, independent_placement=False):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = "tenant-" + uuid4().hex
@@ -108,6 +108,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["availability"]["max_write_admission_pause_ms"] = pause_budget_ms
     if service_level_policy is not None:
         data["spec"]["availability"]["post_change_slo"] = service_level_policy
+    if telemetry_window_policy is not None:
+        data["spec"]["availability"][telemetry_window.POLICY_FIELD] = telemetry_window_policy
     policy = None
     if protected:
         app = ServiceContract.from_document(data).service_id
@@ -212,6 +214,15 @@ def prepare_program(service, registry, request, now):
                                   (post_change_slo.VERIFIER,), now - timedelta(seconds=2), deadline)
         registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, slo_trust, "security-requester",
                                              "security-approver", "Independent HTTPS measurement verifier", now, deadline))
+    if telemetry_window.POLICY_FIELD in world["contract"].document["spec"]["availability"]:
+        metrics_key = Ed25519PrivateKey.generate()
+        metrics = Ed25519EvidenceSigner(metrics_key, issuer_id="metrics-observer", key_id="metrics-key")
+        issuers[telemetry_window.VERIFIER] = metrics.issuer_id
+        service["telemetry_verifier"] = metrics, metrics_key
+        metrics_trust = VerifierTrust(metrics.issuer_id, metrics.key_id, metrics.public_key_hex, (target,),
+                                      (telemetry_window.VERIFIER,), now - timedelta(seconds=2), deadline)
+        registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, metrics_trust, "security-requester",
+                                             "security-approver", "Independent Prometheus verifier", now, deadline))
     program = replace(program, requirements=requirements, run_digest=program_run_digest(run),
                       verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=world["contract"].fingerprint)
     trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
