@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
+import json
 from stat import S_IMODE
 from unittest.mock import Mock
 
@@ -11,6 +12,48 @@ import pytest
 
 from sova.adapters.s3_recovery_archive import RetainedRecoveryObject, S3RecoveryArchive
 from sova.domain.contracts import ContractError
+
+
+def test_archive_profile_is_stable_for_new_backups_and_changes_with_store_trust(tmp_path, capsys):
+    from sova.interfaces.cli import main
+
+    path = tmp_path / "registration.json"
+    store = {"kind": "s3-compatible", "bucket": "orders-archive", "region": "us-east-1",
+             "origin": "https://127.0.0.1:10443", "ca_sha256": "b" * 64,
+             "reader_key_id_sha256": "c" * 64, "writer_key_id_sha256": "d" * 64}
+    enrollment = {"version": 1, "tenant_id": "merchant", "application_id": "orders", "environment_id": "source",
+                  "object_id": "e" * 32, "sealed_sha256": "1" * 64, "retain_until": "2026-12-17T00:00:00+00:00",
+                  "store": store}
+
+    def lookup(document):
+        raw = json.dumps(document).encode()
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        assert main(["recovery-archive-profile", "--registration", str(path),
+                     "--registration-sha256", sha256(raw).hexdigest()]) == 0
+        output = json.loads(capsys.readouterr().out)
+        assert set(output) == {"archive_profile_sha256", "authorizes_execution"}
+        assert output["authorizes_execution"] is False
+        return output["archive_profile_sha256"]
+
+    registered = lookup(enrollment)
+    assert lookup(enrollment | {"object_id": "f" * 32, "sealed_sha256": "2" * 64,
+                                "retain_until": "2026-12-18T00:00:00+00:00"}) == registered
+    assert lookup(enrollment | {"environment_id": "another-source"}) != registered
+    for field, replacement in (("origin", "https://127.0.0.1:11443"), ("bucket", "another-archive"),
+                               ("ca_sha256", "4" * 64), ("reader_key_id_sha256", "5" * 64),
+                               ("writer_key_id_sha256", "6" * 64)):
+        assert lookup(enrollment | {"store": store | {field: replacement}}) != registered
+    assert main(["recovery-archive-profile", "--registration", str(path), "--registration-sha256", "0" * 64]) == 2
+    assert not capsys.readouterr().out
+
+
+def test_native_retained_report_rejects_different_measured_archive_profile():
+    from qualification_native_pitr import retained_report
+
+    with pytest.raises(ValueError, match="outside the registered program profile"):
+        retained_report({"retained_backup": {"archive_profile_sha256": "a" * 64}},
+                        {"archive_profile_sha256": "b" * 64})
 
 
 @pytest.fixture

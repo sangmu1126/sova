@@ -1,8 +1,10 @@
 """Exchange the owned native PITR fixture through a separate HTTPS object store."""
 
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -139,19 +141,29 @@ def _operator_archive(root, bucket, writer, reader, *, sealed, pin, until):
         command = ["recover-sealed-version", *common, "--output", str(recovered), "--receipt", str(receipt)]
         if cli(command + ["--receipt-sha256", "0" * 64]) != 2 or recovered.exists():
             raise RuntimeError("Wrong receipt digest left a recovered file behind")
-        if cli(command + ["--receipt-sha256", _pin(receipt)]) != 0 or _pin(recovered) != pin:
+        reply = StringIO()
+        with redirect_stdout(reply):
+            outcome = cli(command + ["--receipt-sha256", _pin(receipt)])
+        if outcome != 0 or _pin(recovered) != pin:
             raise RuntimeError("Operator could not read the exact retained encrypted version")
         for path in credentials.values():
             path.unlink()
-        return recovered
+        return recovered, json.loads(reply.getvalue())["archive_profile_sha256"]
 
     return recover
 
 
-def exchange(root, age, keygen, env, out, restart=None, audit=None):
+def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_bucket=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
-    bucket = "sova-pitr-" + uuid4().hex[:20]
+    bucket = registered_bucket or "sova-pitr-" + uuid4().hex[:20]
+    try:
+        admin.head_bucket(Bucket=bucket)
+    except ClientError as error:
+        if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+            raise
+    else:
+        raise RuntimeError("A recovery drill requires a fresh bucket on the owned fixture store")
     admin.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
     resource = f"arn:aws:s3:::{bucket}/{_PREFIX}/*"
     permission = ((publisher, ["s3:PutObject", "s3:PutObjectRetention"]),
@@ -217,9 +229,12 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None):
         bundle.unlink()
         if restart:
             _restart_checkpoint(restart)
-        recover_via_command()
+        _, profile_sha256 = recover_via_command()
         if audit is not None:
-            recover_audit().rename(audit)
+            audit_file, audit_profile_sha256 = recover_audit()
+            if audit_profile_sha256 != profile_sha256:
+                raise RuntimeError("Audit and database backup recoveries used different archive profiles")
+            audit_file.rename(audit)
 
         readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
                                      environment="source-local")
@@ -241,6 +256,7 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None):
         _extract(bundle, root)
     return {
         "sealed_sha256": receipt.sealed_sha256, "sealed_bytes": receipt.sealed_bytes,
+        "archive_profile_sha256": profile_sha256,
         "backup_version_sha256": sha256(json.dumps(
             {"archive": bucket, "key": receipt.key, "version": receipt.version, "sealed": receipt.sealed_sha256},
             sort_keys=True).encode()).hexdigest(),

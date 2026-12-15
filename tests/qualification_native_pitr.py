@@ -265,7 +265,7 @@ def compare_recovered_audit(root, peer, archive, tools, env):
             path.unlink(missing_ok=True)
 
 
-def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None):
+def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
@@ -342,7 +342,8 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         if archive_tools:
             from qualification_retained_pitr import exchange
 
-            retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart, audit=audit[1])
+            retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart, audit=audit[1],
+                                registered_bucket=archive_bucket)
             run("pg_verifybackup", "--exit-on-error", base, log_name="pg_verifybackup-restored")
             retained["retrieved_base_verified"] = True
             if json.loads(catalog_path.read_bytes()) != catalog:
@@ -415,10 +416,11 @@ def retained_report(result, registration):
     from sova.domain.retained_restore import METHOD
 
     archived = result["retained_backup"]
+    if archived["archive_profile_sha256"] != registration["archive_profile_sha256"]:
+        raise ValueError("The recovery archive measured in this trial is outside the registered program profile")
     fact = {key: result[key] for key in ("recovered_rows", "recovered_through", "source_required_through_at", "verified_at", "source_offline")}
-    fact.update({key: archived[key] for key in ("retain_until", "restore_started_at", "backup_version_sha256")})
+    fact.update({key: archived[key] for key in ("retain_until", "restore_started_at", "backup_version_sha256", "archive_profile_sha256")})
     fact.update(method=METHOD, environment_id=registration["environment_id"],
-                archive_profile_sha256=registration["archive_profile_sha256"],
                 excluded_later_rows=result["source_rows"] - result["recovered_rows"],
                 archive_version_confirmed=archived["retrieved_base_verified"], altered_wal_refused=result["bad_wal_refused"],
                 unrelated_key_refused=archived["unrelated_key_denied"], restored_read_only=result["paused_read_only"])
@@ -442,6 +444,7 @@ def main():
     parser.add_argument("--age-sha256")
     parser.add_argument("--age-keygen-sha256")
     parser.add_argument("--archive-restart-checkpoint", type=Path)
+    parser.add_argument("--archive-bucket")
     parser.add_argument("--retained-report-context", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
@@ -459,8 +462,10 @@ def main():
     if restart and (not args.age_bin or not restart.is_absolute() or not restart.is_dir()
                     or restart.is_symlink() or restart.stat().st_mode & 0o077):
         parser.error("Use an owned absolute restart checkpoint directory for a retained store trial")
-    if args.retained_report_context and not args.age_bin:
-        parser.error("A retained store trial is required to produce an enrolled restore report")
+    if args.archive_bucket and (not args.age_bin or not re.fullmatch(r"sova-pitr-[0-9a-f]{20}", args.archive_bucket)):
+        parser.error("The owned trial bucket must match sova-pitr- followed by 20 lowercase hexadecimal digits")
+    if args.retained_report_context and not args.archive_bucket:
+        parser.error("Producing an enrolled restore report requires a registered owned trial bucket")
     retained_context = retained_report_registration(args.retained_report_context) if args.retained_report_context else None
     if any((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
         if not all((args.age_bin, args.age_sha256, args.age_keygen_sha256)):
@@ -472,6 +477,7 @@ def main():
             tool_pins[binary.name] = pinned
         paths.extend(_REPO / name for name in ("tests/qualification_retained_pitr.py",
             "src/sova/adapters/s3_recovery_archive.py", "src/sova/interfaces/recovery_archive.py",
+            "src/sova/interfaces/cli.py", "src/sova/domain/retained_restore.py",
             "src/sova/interfaces/lifecycle_audit.py", "src/sova/service/schema.py",
             "src/sova/adapters/sql/postgres_lifecycle_audit_export_v1.sql"))
     source = record_sources(_REPO, paths)
@@ -483,7 +489,7 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
-        result = run_owned(Path(temp), out, pg, env, archive_tools, restart)
+        result = run_owned(Path(temp), out, pg, env, archive_tools, restart, archive_bucket=args.archive_bucket)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),

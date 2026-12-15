@@ -134,6 +134,9 @@ def main(argv=None):
     compare_audit = commands.add_parser("compare-lifecycle-audit", help="Verify retained audit rows against a pinned later snapshot")
     for option in ("baseline", "baseline-sha256", "candidate", "candidate-sha256"):
         compare_audit.add_argument("--" + option, required=True)
+    archive_profile = commands.add_parser("recovery-archive-profile", help="Derive a profile digest from a pinned archive registration")
+    archive_profile.add_argument("--registration", required=True)
+    archive_profile.add_argument("--registration-sha256", required=True)
     retain_sealed = commands.add_parser("publish-sealed-recovery", help="Publish one encrypted file to a retained version")
     recover_sealed = commands.add_parser("recover-sealed-version", help="Restore one pinned encrypted version from a retained store")
     for archive_cmd in (retain_sealed, recover_sealed):
@@ -191,11 +194,13 @@ def main(argv=None):
                 return 2
             print(json.dumps(result, sort_keys=True))
             return 0 if result["state"] in ("sealed", "verified") else 3
-        if args.command in ("publish-sealed-recovery", "recover-sealed-version"):
-            from sova.interfaces.recovery_archive import run_archive
+        if args.command in ("recovery-archive-profile", "publish-sealed-recovery", "recover-sealed-version"):
+            from sova.interfaces.recovery_archive import describe_archive, run_archive
 
             try:
-                result = run_archive(args, publish=args.command == "publish-sealed-recovery")
+                result = (describe_archive(args.registration, args.registration_sha256)
+                          if args.command == "recovery-archive-profile"
+                          else run_archive(args, publish=args.command == "publish-sealed-recovery"))
             except Exception:
                 print("Sova: registered encrypted object operation could not be verified", file=sys.stderr)
                 return 2

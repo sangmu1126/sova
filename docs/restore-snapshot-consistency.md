@@ -81,6 +81,15 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 
 계약의 `spec.operations.retained_restore`에는 등록 보관소 지문 `archive_profile_sha256`, 복구 시간 상한 `maximum_recovery_ms`, 필요한 원본 시점과 복원 시점의 차이 상한 `maximum_recovery_point_gap_ms`, 최소 보존 기간 `minimum_retention_seconds`를 등록한다. `restore_test_required`와 `spec.security.program_gate_required`를 함께 켠다. 기존 계약에는 선택 항목이다.
 
+보관소 지문은 검토한 백업 등록 파일에서 한 번 계산한다. 지문에는 백업 범위, 버킷, 읽기·쓰기 자격의 식별자, AWS 계정 또는 사설 HTTPS 주소와 CA가 포함된다. 개별 백업의 버전, 암호문이나 기한은 그 백업의 영수증으로 확인한다. 저장소 주소·CA·자격 범위가 변경되면 새 보관소 지문을 승인한다.
+
+```bash
+sova recovery-archive-profile --registration /private/archive.json \
+  --registration-sha256 "$ARCHIVE_REGISTRATION_SHA256"
+```
+
+복구 성공 응답에도 같은 방식으로 계산한 지문이 포함된다. 실제 보존본을 읽어 복구하는 인수 도구는 이 지문과 계획의 지문을 비교한 뒤 보고서를 생성한다.
+
 독립 복구 검증기는 프로그램·계약·실행·목적지에 결속한 원문을 보관한다. 원본 중지, 암호화 보존 버전의 검증, 변조 WAL과 다른 키의 거부, 읽기 전용 상태, 복구 지점의 업무 행과 이후 행의 제외를 함께 확인한다. 복구 시간은 보존본을 사용한 복구를 시작한 시점부터 업무 행을 읽고 보호 검사를 끝낸 시점까지다. 실제 사고 대응의 총 복구 시간에는 발견과 승인 등 별도 구간이 포함된다.
 
 ```bash

@@ -77,6 +77,17 @@ def _registration(path, pin):
     return document, until
 
 
+def _archive_profile_sha256(registration):
+    scope = {name: registration[name] for name in ("tenant_id", "application_id", "environment_id", "store")}
+    profile = {"format": "retained-s3-archive-v1", **scope}
+    return sha256(canonical_json(profile, limit=16384).encode()).hexdigest()
+
+
+def describe_archive(path, pin):
+    registration, _ = _registration(path, pin)
+    return {"archive_profile_sha256": _archive_profile_sha256(registration), "authorizes_execution": False}
+
+
 def _compatible_credential(path, expected):
     private = json_document(private_text(path, limit=8192), 8192)
     if type(private) is not dict or set(private) != {"access_key_id", "secret_access_key"}:
@@ -179,4 +190,5 @@ def run_archive(args, *, publish):
         else:
             archive.restore(object_id, retained, args.output)
     return {"state": "retained" if publish else "recovered", "sealed_sha256": pin,
+            "archive_profile_sha256": _archive_profile_sha256(registration),
             "sealed_bytes": retained.sealed_bytes, "authorizes_execution": False}
