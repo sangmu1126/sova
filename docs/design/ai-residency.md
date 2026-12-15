@@ -219,6 +219,8 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 
 작은 모델의 실행 보고서 SHA-256은 `6c074a489a8d9ea8b13ce5c55d7ae00c46a9f34c3534d30a8e8ea90eb177ec93`, Qwen 실행 보고서는 `847c5e8cbdc88a0aa49133b5ff91837af02cac2175c21198c0b47ef8c50ccf61`다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/{vllm-api/stock-english-redacted,llama-native-quality}/qualification`에 있다.
 
+`9e939f5`에서 외부 연결을 제한한 같은 Qwen 체크포인트와 합성 다국어 문항을 다시 시험했다. 두 체크포인트 파일의 공개 SHA-256을 확인했고, 로컬 TLS 추론에서 다시 47/54를 기록했다. 지정 합성 업무 기준을 충족했고 모델 프로세스와 시험용 인증 파일을 회수했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/final-llama-local-quality.MD2KTM/model/qualification`이다. 실행·분류 결과의 SHA-256은 각각 `9333c00be96e108b42c377947707ab664bebe549dc7e7d941bdce52ddadaa8f8`, `a063ab55eb45933732646a49ff4eb2b119bb39e0bbaea66970c1d1c922911444`다.
+
 ### 사설 주소와 TLS 서버 신원의 검증
 
 `01c2357`을 고정한 전용 TLS PostgreSQL 환경에서 모델 전송 통합 시험 29개를 통과했다. 실제 TLS 서버는 등록한 IP로만 연결했고 요청의 TLS 서버 이름과 HTTP Host는 등록한 모델 호스트를 사용했다. 호스트명 또는 CA가 다르면 요청 본문이 서버에 도달하지 않았다. 프로세스 환경의 프록시 설정을 읽지 않는 것도 확인했다. Azure 운영 엔드포인트는 이번 시험에 포함하지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/ai-transport-latest.j7Itul/results`이며 보고서 SHA-256은 `16fb3271242eeca2ebb333caa07cd95045004fee0b73a2ebcf2fb572df75586a`다. [httpcore 서버 이름 확장](https://github.com/encode/httpcore/blob/master/docs/extensions.md#sni_hostname)

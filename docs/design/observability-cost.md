@@ -259,6 +259,8 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 
 `a653ccc`에서 실제 Collector·Prometheus 저장 시험 두 개와 Alertmanager 전달 시험 두 개를 다시 통과했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/latest-collector.eV7Avo`다. 두 실행의 보고서 SHA-256은 각각 `928fd9b9c7242582afd8a4dba45938213c99c66d0e1b1278c931e1d5fa368f15`와 `9eb84ca664d913bab09f304ef8d12e3582c8324d53e61db1bf442e83d148a647`이다.
 
+`78c865b`에서 실제 Collector·Prometheus 표본 저장 두 시험과 DB 접속·첨부 처리 장애를 이용한 실제 Alertmanager 전달 두 시험을 모두 통과했다. 전용 PostgreSQL과 mTLS 시험 수신기로 확인했고 고객 경보 수신처에 발송하지 않았다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/final-telemetry-alerts.dRKH1P`다. 저장과 전달 실행 SHA-256은 각각 `25ee80b55c587096da447a1583e573c04db5720a414c1230d2a4989377c14610`과 `f751facaf387fbb349744082425c9e46a17115f122af4e5b335b4e0f32f40bbf`다.
+
 ### 개인 GCP 시험에서 관측한 구성의 추정비
 
 `017c6dd`에서는 같은 실행의 정리 보고서와 Compute Engine 읽기 응답을 SHA-256으로 고정한다. VM과 부팅 디스크의 프로젝트·리전·실행 표식·연결을 대조하고, 서울 표준 Linux `e2-small` 한 대, `pd-balanced` 12 GiB, 외부 IPv4 한 개의 구성만 계산한다. 일부 단가가 없거나 단위·리전·시각이 다르면 결과를 내지 않는다. 단위 시험 열 개가 통과했다.
