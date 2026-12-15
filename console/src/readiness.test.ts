@@ -315,3 +315,72 @@ it("accepts a same-run result only with all evidence and both phase receipts", (
   run.phase_receipts.postcheck = "not-a-receipt";
   expect(() => readiness(f, now)).toThrow();
 });
+
+it("shows comparable service level windows only on the matching obligation", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const area = f.report.areas[5];
+  const requirement = f.catalog[5].requirements[0];
+  const expected = {
+    ...requirement,
+    id: "cost_observability:post-change-slo",
+    verifier: "post-change-slo-v1",
+  };
+  f.catalog[5].requirements[0] = expected;
+  const before = {
+    environment_id: "cloud",
+    started_at: new Date(now - 65_000).toISOString(),
+    ended_at: new Date(now - 35_000).toISOString(),
+    requests: 100,
+    errors: 2,
+    within_latency: 95,
+    report_sha256: "a".repeat(64),
+  };
+  const level = {
+    method: "request_slo_windows_v2",
+    probe_sha256: "b".repeat(64),
+    latency_ms: 250,
+    before,
+    after: {
+      ...before,
+      environment_id: "onprem",
+      started_at: new Date(now - 31_000).toISOString(),
+      ended_at: new Date(now - 1000).toISOString(),
+      report_sha256: "c".repeat(64),
+    },
+  };
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: "post-change-slo-v1",
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    service_level: level,
+  };
+  area.fully_verified = true;
+  const actual = {
+    ...expected,
+    result: "pass",
+    evidence_id: "slo-proof",
+    proof,
+  };
+  area.requirements[0] = actual;
+  expect(
+    readiness(f, now).report?.areas[5].requirements[0].proof?.service_level
+      ?.after.requests,
+  ).toBe(100);
+  actual.proof = {
+    ...proof,
+    service_level: { ...level, after: { ...level.after, errors: 6 } },
+  };
+  expect(() => readiness(f, now)).toThrow();
+  actual.proof = {
+    ...proof,
+    service_level: {
+      ...level,
+      after: { ...level.after, report_sha256: before.report_sha256 },
+    },
+  };
+  expect(() => readiness(f, now)).toThrow();
+});

@@ -1,5 +1,23 @@
 import { ApiError } from "./api";
 
+interface SloWindow {
+  environment_id: string;
+  started_at: string;
+  ended_at: string;
+  requests: number;
+  errors: number;
+  within_latency: number;
+  report_sha256: string;
+}
+
+export interface ServiceLevelProof {
+  method: "request_slo_windows_v2";
+  probe_sha256: string;
+  latency_ms: number;
+  before: SloWindow;
+  after: SloWindow;
+}
+
 export interface ReadinessRequirement {
   id: string;
   objective: string;
@@ -25,6 +43,7 @@ export interface ReadinessRequirement {
         observed_at: string;
       };
     };
+    service_level?: ServiceLevelProof;
   };
 }
 export interface ReadinessArea {
@@ -36,6 +55,7 @@ export interface ReadinessArea {
 const runLedgerReasons = [
   "cutover_unverified",
   "postcheck_unverified",
+  "slo_window_unverified",
   "active_security_hold",
   "evidence_predates_hold_release",
   "hold_state_unverified",
@@ -173,6 +193,48 @@ function clientCompletion(proof: unknown) {
   );
 }
 
+function sloWindow(value: unknown): value is SloWindow {
+  return (
+    object(value) &&
+    Object.keys(value).length === 7 &&
+    typeof value.environment_id === "string" &&
+    !!value.environment_id &&
+    typeof value.started_at === "string" &&
+    typeof value.ended_at === "string" &&
+    Date.parse(value.started_at) < Date.parse(value.ended_at) &&
+    [value.requests, value.errors, value.within_latency].every(
+      (count) =>
+        typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+    ) &&
+    Number(value.requests) > 0 &&
+    Number(value.requests) <= 1_000_000_000 &&
+    Number(value.errors) + Number(value.within_latency) <=
+      Number(value.requests) &&
+    typeof value.report_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(value.report_sha256)
+  );
+}
+
+function serviceLevel(value: unknown, observedAt: number) {
+  return (
+    object(value) &&
+    Object.keys(value).length === 5 &&
+    value.method === "request_slo_windows_v2" &&
+    typeof value.probe_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(value.probe_sha256) &&
+    typeof value.latency_ms === "number" &&
+    Number.isSafeInteger(value.latency_ms) &&
+    value.latency_ms >= 1 &&
+    value.latency_ms <= 300_000 &&
+    sloWindow(value.before) &&
+    sloWindow(value.after) &&
+    value.before.environment_id !== value.after.environment_id &&
+    value.before.report_sha256 !== value.after.report_sha256 &&
+    Date.parse(value.before.ended_at) <= Date.parse(value.after.started_at) &&
+    Date.parse(value.after.ended_at) <= observedAt
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -196,7 +258,12 @@ function currentProof(
     Date.parse(p.valid_until) > observed &&
     (p.verifier === clientCompletionVerifier && req.result === "pass"
       ? clientCompletion(p.client_completion)
-      : p.client_completion === undefined)
+      : p.client_completion === undefined) &&
+    (p.service_level === undefined ||
+      (req.id === "cost_observability:post-change-slo" &&
+        p.verifier === "post-change-slo-v1" &&
+        req.result === "pass" &&
+        serviceLevel(p.service_level, Date.parse(p.observed_at))))
   );
 }
 

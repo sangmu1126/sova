@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { CircleHelp, FileCheck2 } from "lucide-react";
 import { request } from "../api";
 import { readiness } from "../readiness";
-import type { Readiness, RunVerification } from "../readiness";
+import type {
+  Readiness,
+  RunVerification,
+  ServiceLevelProof,
+} from "../readiness";
 
 const runReasons: Record<
   Extract<RunVerification, { status: "incomplete" }>["reason"],
@@ -12,6 +16,7 @@ const runReasons: Record<
   client_completion_missing: "독립 클라이언트 완료 영수증 미확인",
   cutover_unverified: "전환 영수증 미확인",
   postcheck_unverified: "전환 후 검증 영수증 미확인",
+  slo_window_unverified: "전환 전후의 서비스 수준 측정 기간 미확인",
   active_security_hold: "활성 보안 보류",
   evidence_predates_hold_release: "보안 보류 해제 이후 다시 검증 필요",
   hold_state_unverified: "보안 보류 원장 미확인",
@@ -39,6 +44,26 @@ const evidenceReasons = new Map([
   ["evidence_predates_hold_release", "보안 보류 해제 이후 근거가 필요합니다"],
   ["independent_exemption_unverified", "적용 제외 승인 확인 필요"],
 ]);
+
+function ServiceLevelReadback({ value }: { value: ServiceLevelProof }) {
+  return (
+    <small>
+      {(["before", "after"] as const).map((side) => {
+        const window = value[side];
+        return (
+          <span key={side}>
+            {side === "before" ? "전환 전" : "전환 후"} · 요청{" "}
+            {window.requests.toLocaleString("ko-KR")}건 · 오류{" "}
+            {window.errors.toLocaleString("ko-KR")}건 ·{" "}
+            {value.latency_ms.toLocaleString("ko-KR")}ms 이내 성공{" "}
+            {window.within_latency.toLocaleString("ko-KR")}건
+            <br />
+          </span>
+        );
+      })}
+    </small>
+  );
+}
 
 export function ProgramReadiness({
   loadReadiness = loadPreview,
@@ -195,6 +220,11 @@ export function ProgramReadiness({
                             근거 SHA-256{" "}
                             <code>{req.proof.artifact_digest}</code>
                           </small>
+                        )}
+                        {current && req.proof?.service_level && (
+                          <ServiceLevelReadback
+                            value={req.proof.service_level}
+                          />
                         )}
                         {current && req.proof?.client_completion && (
                           <small>
