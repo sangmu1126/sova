@@ -20,6 +20,7 @@ def runtime_bundle(now):
         "conditions": [{"type": "Available", "status": "True"}],
     }
     labels = workload["metadata"]["labels"]
+    spec = workload["spec"]["template"]["spec"]
     state["replicasets"] = {
         "kind": "ReplicaSetList",
         "metadata": {},
@@ -42,9 +43,7 @@ def runtime_bundle(now):
             }
         ],
     }
-    state["replicasets"]["items"][0]["spec"] = {
-        "template": {"spec": {"containers": [{"name": "http", "image": reg.image}]}}
-    }
+    state["replicasets"]["items"][0]["spec"] = {"template": {"spec": deepcopy(spec)}}
     state["pods"] = {
         "kind": "PodList",
         "metadata": {},
@@ -64,7 +63,7 @@ def runtime_bundle(now):
                         }
                     ],
                 },
-                "spec": {"containers": [{"name": "http", "image": reg.image}]},
+                "spec": deepcopy(spec),
                 "status": {
                     "phase": "Running",
                     "conditions": [{"type": "Ready", "status": "True"}],
@@ -109,6 +108,29 @@ def test_exact_ready_pods_are_observed_without_mutation_or_health_claim(now):
     assert not hasattr(result, "functional") and not hasattr(
         result, "execution_authorized"
     )
+
+
+@pytest.mark.parametrize("case", ["process", "env", "pod-security", "container-security", "service-account", "host-namespace"])
+def test_same_running_digest_does_not_accept_mutated_pod_configuration(now, case):
+    reg, command, collector, state = runtime_bundle(now)
+    spec = state["pods"]["items"][0]["spec"]
+    container = spec["containers"][0]
+    if case == "process":
+        container["workingDir"] = "/alternate-workdir"
+    elif case == "env":
+        container["env"] = [{"name": "PROFILE", "value": "other-profile"}]
+    elif case == "pod-security":
+        spec["securityContext"] = {"runAsUser": 12345}
+    elif case == "container-security":
+        container["securityContext"] = {"runAsUser": 12345}
+    elif case == "service-account":
+        spec["serviceAccountName"] = "another-service-account"
+    elif case == "host-namespace":
+        spec["hostNetwork"] = True
+    snapshot = collector.collect(command)
+    assert snapshot.observed_image_digests == (reg.artifact.image_digest,)
+    assert not snapshot.rollout_ready and "pod-configuration-drift" in snapshot.reasons
+    assert len(state["calls"]) == 1
 
 
 @pytest.mark.parametrize(

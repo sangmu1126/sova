@@ -65,10 +65,11 @@ class KubernetesRuntimeSnapshot(Document):
             "pod-owner-unconfirmed",
             "pod-not-ready",
             "runtime-image-unverified",
+            "pod-configuration-drift",
         }
         if (
             type(self.reasons) is not tuple
-            or len(self.reasons) > 8
+            or len(self.reasons) > len(known)
             or len(set(self.reasons)) != len(self.reasons)
             or not set(self.reasons) <= known
             or self.rollout_ready != (not self.reasons)
@@ -113,6 +114,31 @@ def _controller(value):
     if len(controllers) != 1:
         return None
     return controllers[0]
+
+
+# These fields can change at Pod admission independently of the Deployment.
+# Node placement and the default API token projection are managed by Kubernetes.
+_POD_BOUNDARIES = {
+    "hostNetwork": False, "hostPID": False, "hostIPC": False, "shareProcessNamespace": False,
+    "hostUsers": True, "hostAliases": [], "securityContext": {}, "automountServiceAccountToken": None,
+}
+_CONTAINER_BOUNDARIES = {
+    "command": [], "args": [], "env": [], "envFrom": [], "securityContext": {}, "workingDir": "",
+    "volumeDevices": [], "ports": [], "lifecycle": None, "readinessProbe": None, "livenessProbe": None,
+    "startupProbe": None,
+}
+
+
+def _runtime_boundaries(spec, container):
+    service_account = spec.get("serviceAccountName", spec.get("serviceAccount", "default"))
+    if spec.get("serviceAccount", service_account) != service_account:
+        raise ContractError("Inconsistent runtime service account identity")
+    pod = {name: spec.get(name, default) for name, default in _POD_BOUNDARIES.items()}
+    process = {name: container.get(name, default) for name, default in _CONTAINER_BOUNDARIES.items()}
+    if pod["automountServiceAccountToken"] is False:
+        pod["volumes"] = spec.get("volumes", [])
+        process["volumeMounts"] = container.get("volumeMounts", [])
+    return canonical_json({"pod": pod, "container": process, "service_account": service_account}, limit=65536)
 
 
 class KubernetesRuntimeCollector:
@@ -202,6 +228,8 @@ class KubernetesRuntimeCollector:
                 raise ContractError("Rollout child is outside registered selector")
 
         matching_rs = set()
+        template = spec["template"]["spec"]
+        expected_boundaries = _runtime_boundaries(template, template["containers"][0])
         for rs in replica_sets:
             identity(rs)
             owner = _controller(rs)
@@ -219,6 +247,7 @@ class KubernetesRuntimeCollector:
                 and owner.get("kind") == "Deployment"
                 and owner.get("uid") == reg.deployment_uid
                 and owner.get("name") == reg.deployment_name
+                and _runtime_boundaries(rs_pod, rs_containers[0]) == expected_boundaries
             ):
                 matching_rs.add(rs["metadata"]["uid"])
         observed_images, pod_ids = [], []
@@ -270,6 +299,8 @@ class KubernetesRuntimeCollector:
             ):
                 reasons.add("runtime-image-unverified")
                 continue
+            if _runtime_boundaries(pod_spec, pcs[0]) != expected_boundaries:
+                reasons.add("pod-configuration-drift")
             if (
                 type(states) is not list
                 or len(states) != 1
