@@ -1,4 +1,8 @@
 from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
 
 import pytest
 
@@ -75,3 +79,61 @@ def test_symlink_and_unknown_backend_are_refused(edge):
     route_file.rename(route_file.parent / "original.map")
     route_file.symlink_to(Path("original.map"))
     assert route.get() is None
+
+
+def test_replacing_the_directory_during_runtime_verification_does_not_publish(edge, monkeypatch):
+    route, route_file, _, _, commands = edge
+    exchange = route._exchange
+    parked = route_file.parent.with_name("detached")
+
+    def replace_directory(command):
+        if command.startswith("show map ") and not parked.exists():
+            route_file.parent.rename(parked)
+            route_file.parent.mkdir(mode=0o700)
+            route_file.write_text("active source_app\n")
+        return exchange(command)
+
+    monkeypatch.setattr(route, "_exchange", replace_directory)
+    with pytest.raises(ContractError, match="directory changed"):
+        route.set("target")
+    assert route_file.read_text() == (parked / route_file.name).read_text() == "active source_app\n"
+    assert len(commands) == 1 and commands[0].startswith("show map ")
+    assert list(parked.glob(".sova-route-*")) == []
+
+
+def test_slow_partial_runtime_reply_cannot_extend_the_exchange_deadline(monkeypatch):
+    monkeypatch.setattr("sova.adapters.haproxy_map_route._RUNTIME_TIMEOUT", .2)
+    with TemporaryDirectory(dir="/tmp", prefix="sova-edge-test-") as temp:
+        root = Path(temp).resolve()
+        path = root / "edge.sock"
+        route = HAProxyMapRoute(map_file=str(root / "active.map"), runtime_map="/run/sova-route/active.map",
+                                socket_path=str(path), sides={"source": "source_app", "target": "target_app"},
+                                observe=lambda: "source")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(path))
+            path.chmod(0o600)
+            server.listen()
+            contacted = Event()
+
+            def slow_peer():
+                peer, _ = server.accept()
+                with peer:
+                    assert peer.recv(256).startswith(b"show map ")
+                    contacted.set()
+                    try:
+                        for part in (b"0x", b"ab", b"c1 ", b"active ", b"source_app\n"):
+                            peer.sendall(part)
+                            time.sleep(.06)
+                    except BrokenPipeError:
+                        pass
+
+            listener = Thread(target=slow_peer, daemon=True)
+            listener.start()
+            started = time.monotonic()
+            try:
+                with pytest.raises(TimeoutError):
+                    route._runtime()
+                assert contacted.is_set()
+                assert time.monotonic() - started < 1
+            finally:
+                listener.join(1)

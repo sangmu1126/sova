@@ -12,7 +12,7 @@ def _file_identity(status):
     return status.st_dev, status.st_ino, status.st_uid
 
 
-def _check_directory(path, expected, mask, error):
+def recheck_owned_directory(path, expected, mask, error):
     try:
         current = os.stat(path, follow_symlinks=False)
     except OSError as exc:
@@ -49,11 +49,11 @@ def new_owned_output(destination, *, label, directory_mode_mask=0o077):
                 yield staged
                 staged.flush()
                 os.fsync(staged.fileno())
-            _check_directory(parent, opened, directory_mode_mask, changed)
+            recheck_owned_directory(parent, opened, directory_mode_mask, changed)
             os.link(temporary, destination.name, src_dir_fd=directory, dst_dir_fd=directory,
                     follow_symlinks=False)
             try:
-                _check_directory(parent, opened, directory_mode_mask, changed)
+                recheck_owned_directory(parent, opened, directory_mode_mask, changed)
             except ContractError:
                 try:
                     published = os.stat(destination.name, dir_fd=directory, follow_symlinks=False)
