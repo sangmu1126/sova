@@ -1,13 +1,14 @@
 """DNS-level traffic switch on Amazon Route 53, measured at the authoritative servers.
 
-A run-scoped public hosted zone (never delegated, deleted within the hour, so
-it costs nothing) holds the name clients use. The PostgreSQL adapter's route
+A run-scoped public hosted zone is never delegated and is removed after each
+test. Public DNS requests can incur a query charge. The PostgreSQL adapter's route
 step switches it from the source to the target address; an independent probe
 asks the zone's own name servers with ``dig``. The addresses are from the
 documentation ranges: this tests the route's control, not reachability.
 """
 
 from datetime import UTC, datetime, timedelta
+import time
 
 from aws_fixtures import authoritative
 import pytest
@@ -18,6 +19,18 @@ from sova.domain.contracts import ContractError, EffectCommand, EffectStatus, Re
 
 pytestmark = pytest.mark.aws_live
 SIDES = {"orders_src": "198.51.100.10", "orders_tgt": "203.0.113.20"}
+
+
+def register_source(route):
+    deadline = time.monotonic() + 45
+    while True:
+        code, addresses = route._answer()
+        if code in {"NOERROR", "NXDOMAIN"} and not addresses:
+            break
+        if time.monotonic() >= deadline:
+            pytest.fail(f"New Route 53 zone did not confirm the empty record ({code}, {len(addresses)} answers)")
+        time.sleep(2)
+    route.set("orders_src")
 
 
 def command(adapter):
@@ -31,7 +44,7 @@ def test_commit_route_switches_the_dns_name_at_the_authoritative_servers(hosted_
     record = "orders." + hosted_zone["name"]
     zone = hosted_zone
     route = Route53Route(zone["r53"], zone_id=zone["id"], name=record, sides=SIDES, ttl=60)
-    route.set("orders_src")
+    register_source(route)
     assert route.get() == "orders_src"
     assert authoritative(zone, record) == {(SIDES["orders_src"],)}
     adapter = PostgresOfflineCopyAdapter(
@@ -55,7 +68,7 @@ def test_a_change_made_in_between_is_refused_and_an_outside_change_reads_unknown
     record = "orders." + hosted_zone["name"]
     zone = hosted_zone
     route = Route53Route(zone["r53"], zone_id=zone["id"], name=record, sides=SIDES, ttl=60)
-    route.set("orders_src")
+    register_source(route)
     stale = route._record()
     # Someone points the name elsewhere outside the plan.
     zone["r53"].change_resource_record_sets(HostedZoneId=zone["id"], ChangeBatch={"Changes": [{
