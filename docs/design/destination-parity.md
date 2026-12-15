@@ -128,6 +128,12 @@ ARM 응답의 키 방식이 `AzureKeyVault`일 때 주 저장소 키의 유효 �
 
 합성 ARM 응답을 사용해 AKS·Key Vault의 등록 범위, 진단 전 권한 회수, 다른 리소스 응답 거부, 워크스페이스 일치, 비공개 속성 제거와 CLI 등록 해시를 확인했다. Azure와 AI 정책 단위 시험 49개가 통과했다. Azure 자원 생성이나 실제 AKS 호출은 없었다.
 
+### Cloud Storage의 객체 메타데이터 쓰기 차단
+
+Sova의 Cloud Storage 이전은 균일한 버킷 수준 접근과 공개 접근 차단이 확인된 버킷을 사용한다. IAM 정책의 변경 식별자와 지문, 유효한 차단 기록과 전파 시간을 대조한다. 객체 생성·삭제에 더해 메타데이터 수정 권한도 확인한다. 이전의 동기화 표시를 쓰는 중에도 기존 차단 기록을 검증하고 보존한다. [Cloud Storage IAM 권한](https://docs.cloud.google.com/storage/docs/access-control/iam-permissions) · [버킷 IAM 정책](https://docs.cloud.google.com/storage/docs/access-control/using-iam-permissions)
+
+`90061e3`에서 개인 GCP 전용 버킷과 전용 서비스 계정으로 검증했다. 등록한 계정이 메타데이터 수정을 먼저 성공했고, 권한 회수와 420초 대기 뒤 같은 자격과 객체로 보낸 수정은 HTTP 403이었다. 차단 뒤 동기화 표시를 썼을 때도 차단 근거와 기존 객체 내용이 유지됐다. 첫 실행의 정상 대조군은 비용 귀속 헤더가 있는 요청에서 403이어서 회수 근거에 포함하지 않았다. 헤더 없이 실행한 정상 대조군과 회수 검증을 마친 뒤 두 실행의 버킷과 계정을 모두 회수했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/gcs-policy-direct-correct-quota.dlj4Dx/report.json`이며 SHA-256은 `66a667df55a95d152f25a2212c85ce2851e732a2ed060c6f8e09507a5f53bea1`이다.
+
 ### Azure Blob의 버전 보존과 복원 설정 조사
 
 Storage Account 등록에 `"inspect_blob_service": true`를 지정하면 계정·리전을 확인한 뒤 같은 계정의 `blobServices/default`를 읽는다. 읽기 역할의 범위는 등록 계정과 이 하위 리소스로 제한한다. 하위 조회 직전과 결과를 반환하기 전에 등록 지문과 토큰 유효기간을 다시 확인한다. [Blob Services 조회 API](https://learn.microsoft.com/en-us/rest/api/storagerp/blob-services/get-service-properties?view=rest-storagerp-2025-08-01)

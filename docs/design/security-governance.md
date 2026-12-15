@@ -93,3 +93,5 @@ AWS CloudTrail과 Google Cloud Admin Activity에서 등록한 자원의 관리 �
 DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 `grant_external_change_observer`로 전용 로그인에 테넌트·앱·환경·자원·수집기·공급자·만료를 등록한다. 수집 전에 모든 등록 권한을 확인한다. 전용 로그인은 바인딩과 원장이 있는 테이블을 직접 조회하거나 수정할 수 없고, 허용된 `resource`·`policy`·`unclassified` 기록만 추가한다. 바인딩은 최대 30일이다. 운영자는 종료 시 해당 바인딩과 로그인 접근을 회수한다. 프로그램·승인·실행 상태·완전성 기준 변경 권한은 이 로그인에 주지 않는다.
 
 `0e46f67`에서 이 명령으로 실제 개인 AWS·GCP 감사 이력 8건을 독립 TLS PostgreSQL에 적재했다. 기존 서비스 조회로 양쪽 기록을 확인했고, 다른 테넌트·앱은 0건이었다. 다른 테넌트로 등록을 바꾼 명령은 실행을 거부했고 같은 설정으로 다시 실행하면 두 공급자 모두 추가 0건이었다. 운영 계획·승인·실행 효과·완전성 기준 행은 생성되지 않았다. 클라우드 자원을 추가하지 않았고 로컬 시험 DB를 지웠다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/cloud-audit-cli-actual.3pXJ84/report.json`, SHA-256은 `1a55e2767d7438838f9a06099eeffeed295839c3bffb1b3a8f42d311a158a934`다.
+
+호스트명 검증을 저장 어댑터에서도 확인하는 `b23f575`로 같은 두 공급자를 재검증했다. 한 실행은 AWS CLI가 미완료를 반환했다. 원인이 확인되지 않아 별도 기록으로 보존했다. 후속 실행은 동일 원장·서비스·테넌트 조건을 통과했다. 작업 중 실패하더라도 앞서 정상 기록된 관측은 남는다. CLI의 오류는 등록·DB 권한·공급자 연결·조회 및 적재 중 어느 단계에서 멈췄는지만 공개한다. 실행 보고서 `cloud-audit-tls-diagnostic.K2kJ8o/report.json`의 SHA-256은 `f29a309165524b4f44f12a1062a7ae47230dcf2c31b47a82878504d5ab8ceef4`다.
