@@ -143,11 +143,12 @@ def _operator_archive(root, bucket, writer, reader, *, sealed, pin, until):
             raise RuntimeError("Operator could not read the exact retained encrypted version")
         for path in credentials.values():
             path.unlink()
+        return recovered
 
     return recover
 
 
-def exchange(root, age, keygen, env, out, restart=None):
+def exchange(root, age, keygen, env, out, restart=None, audit=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
     bucket = "sova-pitr-" + uuid4().hex[:20]
@@ -198,6 +199,12 @@ def exchange(root, age, keygen, env, out, restart=None):
         _denied(lambda: admin.put_object_retention(**version, Retention={"Mode": "COMPLIANCE",
                 "RetainUntilDate": datetime.now(UTC) + timedelta(minutes=45)}))
         recover_via_command = _operator_archive(root, bucket, publisher, recovery, sealed=sealed, pin=expected_sealed, until=until)
+        if audit is not None:
+            audit_store = root / "audit-store"
+            audit_store.mkdir(mode=0o700)
+            recover_audit = _operator_archive(audit_store, bucket, publisher, recovery, sealed=audit,
+                                              pin=_pin(audit), until=until)
+            audit.unlink()
         restore_started = datetime.now(UTC)
         shutil.rmtree(root / "data")
         for name in _MEMBERS:
@@ -211,6 +218,8 @@ def exchange(root, age, keygen, env, out, restart=None):
         if restart:
             _restart_checkpoint(restart)
         recover_via_command()
+        if audit is not None:
+            recover_audit().rename(audit)
 
         readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
                                      environment="source-local")

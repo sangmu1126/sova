@@ -2,7 +2,7 @@
 
 from argparse import ArgumentParser
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha256
 import json
 import os
@@ -98,15 +98,19 @@ def config_value(value):
     return "'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
-def runtime(stack, *, pg, root, data, name, log, env, options, replication=False):
+def runtime(stack, *, pg, root, data, name, log, env, options, replication=False, audit_role=None):
     root.mkdir(mode=0o700)
     certificates(root)
     auth = root / "server/pg_hba.conf"
+    ident = root / "server/pg_ident.conf"
+    if audit_role:
+        ident.write_text(f"sova_fixture_audit mq02-client {audit_role}\n")
     auth.write_text(
         "local all all reject\n"
         "hostnossl all all 127.0.0.1/32 reject\n"
         "hostssl all postgres 127.0.0.1/32 trust clientcert=verify-ca\n"
         + ("hostssl replication snapshot_reader 127.0.0.1/32 scram-sha-256 clientcert=verify-ca\n" if replication else "")
+        + (f"hostssl postgres {audit_role} 127.0.0.1/32 cert map=sova_fixture_audit\n" if audit_role else "")
     )
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -117,7 +121,7 @@ def runtime(stack, *, pg, root, data, name, log, env, options, replication=False
         "ssl_cert_file": root / "server/server.pem", "ssl_key_file": root / "server/server-key.pem",
         "ssl_ca_file": root / "ca.pem", "hba_file": auth, "shared_buffers": "32MB", "max_connections": 12,
         "fsync": "on", "hot_standby": "on", "archive_mode": "off",
-        **options,
+        **({"ident_file": ident} if audit_role else {}), **options,
     }
     config = root / "postgresql.conf"
     config.write_text("".join(f"{key} = {config_value(value)}\n" for key, value in settings.items()))
@@ -172,6 +176,95 @@ def require_refusal(dsn, **transport):
         pass
 
 
+_AUDIT_ROLE = "mq02-client"  # Same subject as the source's disposable TLS client certificate.
+_RESTORE_ROLE = "sova_standby_auditor"
+
+
+def prepare_audit(conn):
+    from sova.service.schema import apply, grant_lifecycle_audit_export
+
+    apply(conn)
+    conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_AUDIT_ROLE)))
+    conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_RESTORE_ROLE)))
+    # Only the disposable standby admits this role. Its fixed-scope view is
+    # available without row locks while replay is paused.
+    conn.execute("CREATE SCHEMA recovery_fixture")
+    conn.execute("""CREATE VIEW recovery_fixture.lifecycle AS
+        SELECT event_id,record_id,action,actor_id,revision,recorded_at FROM sova_control.lifecycle_audit
+        WHERE tenant_id='sova-drill' AND application_id='orders'""")
+    conn.execute("GRANT USAGE ON SCHEMA recovery_fixture TO sova_standby_auditor")
+    conn.execute("GRANT SELECT ON recovery_fixture.lifecycle TO sova_standby_auditor")
+    now, = conn.execute("SELECT clock_timestamp()").fetchone()
+    grant_lifecycle_audit_export(conn, _AUDIT_ROLE, tenant_id="sova-drill", application_id="orders",
+                                 expires_at=now + timedelta(minutes=10))
+    return now
+
+
+def append_audit(conn, record, *, tenant="sova-drill"):
+    conn.execute("""INSERT INTO sova_control.lifecycle_audit
+        (tenant_id,application_id,record_id,action,actor_id,revision)
+        VALUES (%s,'orders',%s,'test_order_committed','fixture-witness',1)""", (tenant, record))
+
+
+def seal_audit(root, dsn, tools, out, start, end, env):
+    from sova.interfaces.lifecycle_audit import seal_snapshot
+
+    age, keygen = tools
+    key, recipient = (root / name for name in ("audit-key", "audit-recipient"))
+    with (out / "audit-age.log").open("x") as log:
+        subprocess.run([str(keygen), "-o", str(key)], env=env, stdout=log, stderr=log, timeout=20, check=True)
+        subprocess.run([str(keygen), "-y", "-o", str(recipient), str(key)], env=env, stdout=log, stderr=log, timeout=20, check=True)
+    scope = {"tenant_id": "sova-drill", "application_id": "orders", "stream_id": "lifecycle-pitr",
+             "window_start": start.isoformat(), "window_end": end.isoformat()}
+    registration, login, sealed = (root / name for name in ("audit-registration", "audit-login", "audit.age"))
+    registration.write_text(json.dumps(scope | {"max_rows": 32, "recipient_file_sha256": digest(recipient)}))
+    login.write_text(make_conninfo(dsn, user=_AUDIT_ROLE))
+    try:
+        result = seal_snapshot(registration, digest(registration), login, recipient, age, digest(age), sealed)
+        assert result["state"] == "sealed" and result["event_count"] == 2
+    finally:
+        login.unlink(missing_ok=True)
+    require_refusal(dsn, user=_RESTORE_ROLE)
+    return scope, sealed, key, result
+
+
+def compare_recovered_audit(root, peer, archive, tools, env):
+    from sova.interfaces.lifecycle_audit import compare_archives
+
+    scope, sealed, key, result = archive
+    baseline, candidate = (root / name for name in ("audit-before.json", "audit-restored.json"))
+    age, _ = tools
+    subprocess.run([str(age), "-d", "-i", str(key), "-o", str(baseline), str(sealed)], env=env,
+                   check=True, timeout=20, capture_output=True)
+    key.unlink()
+    with psycopg.connect(peer, user=_RESTORE_ROLE) as reader:
+        assert reader.execute("SELECT pg_is_in_recovery(),pg_get_wal_replay_pause_state(),current_setting('transaction_read_only')").fetchone() == (
+            True, "paused", "on")
+        rows = reader.execute("""SELECT event_id,record_id,action,actor_id,revision,recorded_at
+            FROM recovery_fixture.lifecycle ORDER BY recorded_at,event_id""").fetchall()
+        assert [row[1] for row in rows] == ["base-audit", "wal-audit"]
+        try:
+            with reader.transaction():
+                reader.execute("SELECT * FROM sova_control.lifecycle_audit")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
+        else:
+            raise RuntimeError("Standby verifier can read the unscoped audit table")
+        seen, = reader.execute("SELECT clock_timestamp()").fetchone()
+    snapshot = {"version": 1, "scope": scope, "observed_at": seen.isoformat(), "events": [
+        {"event_id": eid, "record_id": rid, "action": action, "actor_id": actor, "revision": revision,
+         "recorded_at": recorded.isoformat()} for eid, rid, action, actor, revision, recorded in rows]}
+    candidate.write_text(json.dumps(snapshot))
+    try:
+        checked = compare_archives(baseline, result["snapshot_sha256"], candidate, digest(candidate))
+        assert checked["state"] == "verified" and checked["matched_records"] == 2
+        return checked | {"sealed_sha256": digest(sealed), "outside_scope_and_later_rows_excluded": True,
+                          "scoped_read_only_standby": True}
+    finally:
+        for path in (baseline, candidate):
+            path.unlink(missing_ok=True)
+
+
 def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
@@ -186,13 +279,17 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
     fingerprint, password = "sova-" + uuid4().hex, token_urlsafe(36)
     with ExitStack() as stack:
         source, dsn, stop_source = runtime(stack, pg=pg, root=root / "source", data=data, name="sova-pitr-source",
-            log=out / "source.log", env=env, replication=True, options={
+            log=out / "source.log", env=env, replication=True, audit_role=_AUDIT_ROLE if archive_tools else None, options={
                 "wal_level": "replica", "archive_mode": "on", "max_wal_senders": 4,
                 "archive_command": join([*command, "archive", str(vault), "%p", "%f"]),
             })
         await_read(dsn, source, "SELECT pg_is_in_recovery()", (False,))
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(SCHEMA)
+            if archive_tools:
+                audit_start = prepare_audit(conn)
+                append_audit(conn, "base-audit")
+                append_audit(conn, "other-app-data", tenant="other-fixture-tenant")
             conn.execute(sql.SQL("CREATE ROLE snapshot_reader REPLICATION LOGIN PASSWORD {}").format(sql.Literal(password)))
             append_order(conn, "snapshot", "12.34")
         replication = make_conninfo(dsn, user="snapshot_reader", dbname="replication")
@@ -204,10 +301,16 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("SELECT pg_switch_wal()")
             append_order(conn, "after-snapshot", "23.45")
+            if archive_tools:
+                append_audit(conn, "wal-audit")
+                audit_end, = conn.execute("SELECT clock_timestamp()").fetchone()
+                audit = seal_audit(root, dsn, archive_tools, out, audit_start, audit_end, env)
             recovered_through, = conn.execute("SELECT clock_timestamp()").fetchone()
             location, = conn.execute("SELECT pg_create_restore_point(%s)::text", (fingerprint,)).fetchone()
             segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
             append_order(conn, "after-recovery-point", "34.56")
+            if archive_tools:
+                append_audit(conn, "outside-point-audit")
             source_required_through_at, = conn.execute("SELECT clock_timestamp()").fetchone()
             assert conn.execute("SELECT count(*) FROM orders").fetchone() == (3,)
             conn.execute("SELECT pg_switch_wal()")
@@ -239,7 +342,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         if archive_tools:
             from qualification_retained_pitr import exchange
 
-            retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart)
+            retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart, audit=audit[1])
             run("pg_verifybackup", "--exit-on-error", base, log_name="pg_verifybackup-restored")
             retained["retrieved_base_verified"] = True
             if json.loads(catalog_path.read_bytes()) != catalog:
@@ -251,7 +354,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         (restored / "recovery.signal").touch(mode=0o600, exist_ok=False)
         began = monotonic()
         target, peer, stop_target = runtime(stack, pg=pg, root=root / "target", data=restored, name="sova-pitr-restore",
-            log=out / "target.log", env=env, options={
+            log=out / "target.log", env=env, audit_role=_RESTORE_ROLE if archive_tools else None, options={
                 "primary_conninfo": "", "restore_command": join([*command, "restore", str(vault), str(catalog_path), "%f", "%p"]),
                 "recovery_target_name": fingerprint, "recovery_target_action": "pause",
             })
@@ -274,6 +377,8 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None)
         require_refusal(peer, sslcert="", sslkey="")
         require_refusal(peer, sslmode="disable")
         verified_at = datetime.now(UTC)
+        if archive_tools:
+            retained["audit_recovery"] = compare_recovered_audit(root, peer, audit, archive_tools, env)
         if stop_target() != 0:
             raise RuntimeError("Owned restore PostgreSQL did not stop cleanly")
         return {
@@ -366,7 +471,9 @@ def main():
                 parser.error("The age toolchain does not match its pinned binaries")
             tool_pins[binary.name] = pinned
         paths.extend(_REPO / name for name in ("tests/qualification_retained_pitr.py",
-                                               "src/sova/adapters/s3_recovery_archive.py"))
+            "src/sova/adapters/s3_recovery_archive.py", "src/sova/interfaces/recovery_archive.py",
+            "src/sova/interfaces/lifecycle_audit.py", "src/sova/service/schema.py",
+            "src/sova/adapters/sql/postgres_lifecycle_audit_export_v1.sql"))
     source = record_sources(_REPO, paths)
     if source["source_checkout_mismatches"]:
         raise ValueError("Use an immutable committed checkout for recovery verification")
