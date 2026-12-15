@@ -13,7 +13,7 @@ import re
 from urllib.parse import urlsplit
 
 from sova.domain.contracts import ContractError, ResourceScope, digest, utc
-from sova.domain.telemetry import OPERATIONAL_EVENTS
+from sova.domain.telemetry import OPERATIONAL_EVENTS, utc_nanoseconds
 
 
 COLLECTOR_IMAGE = "otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b"
@@ -57,7 +57,10 @@ class TelemetryProducer:
                 raise ContractError("Bounded route template required")
         if type(self.operational_signals) is not bool:
             raise ContractError("Operational signal opt-in must be boolean")
-        object.__setattr__(self, "valid_until", utc(self.valid_until))
+        valid_until = utc(self.valid_until)
+        if not 0 < utc_nanoseconds(valid_until) < 2**63:
+            raise ContractError("Producer expiration must fit OTLP nanosecond time")
+        object.__setattr__(self, "valid_until", valid_until)
 
     @property
     def labels(self):
@@ -82,12 +85,14 @@ def _scope_statements(producer):
     ]
 
 
-def _add_operational_signals(config, producer, receiver, trace_pipeline, metrics_exporter):
+def _add_operational_signals(config, producer, receiver, trace_pipeline, metrics_exporter, cutoff):
     suffix = producer.producer_id
     reject, clean = "filter/operational-" + suffix, "transform/operational-" + suffix
     connector = "spanmetrics/" + suffix
     events = " or ".join(f'log.event_name == {json.dumps(code)}' for code in OPERATIONAL_EVENTS)
-    config["processors"][reject] = {"error_mode": "propagate", "log_conditions": [f"not ({events})"]}
+    config["processors"][reject] = {"error_mode": "propagate", "log_conditions": [
+        f"UnixNano(Now()) >= {cutoff}", f"log.time_unix_nano >= {cutoff}", f"not ({events})",
+    ]}
     config["processors"][clean] = {"error_mode": "propagate", "log_statements": [{
         "context": "log", "statements": [
             'set(body, "")', 'set(severity_text, "")', "set(severity_number, 0)", "set(flags, 0)",
@@ -239,9 +244,12 @@ def collector_configuration(producers, *, backend_endpoint, now, metrics_backend
             f'span.attributes["http.request.method"] == {json.dumps(method)}'
             for method in ("GET", "POST", "PUT", "DELETE", "HEAD")
         )
+        cutoff = utc_nanoseconds(p.valid_until)
         config["processors"][reject] = {
             "error_mode": "propagate",
             "trace_conditions": [
+                f"UnixNano(Now()) >= {cutoff}",
+                f"span.end_time_unix_nano >= {cutoff}",
                 "span.kind != SPAN_KIND_SERVER",
                 "Len(span.events) > 0",
                 "Len(span.links) > 0",
@@ -269,5 +277,5 @@ def collector_configuration(producers, *, backend_endpoint, now, metrics_backend
         }
         config["service"]["pipelines"]["traces/" + suffix] = trace_pipeline
         if p.operational_signals:
-            _add_operational_signals(config, p, receiver, trace_pipeline, metrics_exporter)
+            _add_operational_signals(config, p, receiver, trace_pipeline, metrics_exporter, cutoff)
     return config

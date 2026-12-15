@@ -341,7 +341,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
     certificates(tmp_path / "tls")
     tokens = tmp_path / "secrets"
     tokens.mkdir(mode=0o700)
-    values = {name: secrets.token_hex(32) for name in ("source", "target", "backend")}
+    values = {name: secrets.token_hex(32) for name in ("source", "target", "retiring", "backend")}
     for name, value in values.items():
         path = tokens / (name + ".token")
         path.write_text(value)
@@ -364,6 +364,9 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
         port=4319,
         token_file="/secrets/target.token",
     )
+    retiring = replace(source, producer_id="retiring", scope=replace(source.scope, environment_id="retiring"),
+                       port=4320, token_file="/secrets/retiring.token", valid_until=now + timedelta(seconds=1))
+    producers = source, target, retiring
     observations = []
     operational = {"logs": [], "metrics": []}
     projected_events = []
@@ -441,7 +444,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     config = collector_configuration(
-        (source, target),
+        producers,
         backend_endpoint=f"https://host.docker.internal:{server.server_port}",
         now=now,
     )
@@ -494,7 +497,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
             path = tokens / "metrics-backend.token"
             path.write_text(secrets.token_hex(32))
             path.chmod(0o600)
-            config = collector_configuration((source, target), backend_endpoint=f"https://host.docker.internal:{server.server_port}",
+            config = collector_configuration(producers, backend_endpoint=f"https://host.docker.internal:{server.server_port}",
                                              metrics_backend_endpoint=metric_endpoint, now=now)
             for pipe, value in config["service"]["pipelines"].items():
                 if pipe.startswith("metrics/"):
@@ -517,10 +520,12 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
             check=False,
         )
         assert validation.returncode == 0, validation.stderr[-8000:]
-        with socket.socket() as source_socket, socket.socket() as target_socket:
-            source_socket.bind(("127.0.0.1", 0))
-            target_socket.bind(("127.0.0.1", 0))
-            source_port, target_port = source_socket.getsockname()[1], target_socket.getsockname()[1]
+        with ExitStack() as listeners:
+            publish = []
+            for producer in producers:
+                listener = listeners.enter_context(socket.socket())
+                listener.bind(("127.0.0.1", 0))
+                publish.extend(("--publish", f"127.0.0.1:{listener.getsockname()[1]}:{producer.port}"))
         docker(
             "run",
             "-d",
@@ -528,10 +533,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
             name,
             "--label",
             "io.sova.fixture=collector-qualification",
-            "--publish",
-            f"127.0.0.1:{source_port}:4318",
-            "--publish",
-            f"127.0.0.1:{target_port}:4319",
+            *publish,
             *common,
             candidate,
             "--config=/config.json",
@@ -541,7 +543,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
         ]
         endpoints = {
             key: f"https://127.0.0.1:{ports[str(port) + '/tcp'][0]['HostPort']}/v1/traces"
-            for key, port in (("source", 4318), ("target", 4319))
+            for key, port in ((producer.producer_id, producer.port) for producer in producers)
         }
         msg = ExportTraceServiceRequest()
         resource = msg.resource_spans.add()
@@ -616,6 +618,9 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
         assert response.status_code in (401, 403)
         with pytest.raises(requests.exceptions.SSLError):
             send("source", values["source"], False)
+        while datetime.now(UTC) < retiring.valid_until:
+            time.sleep(.05)
+        assert send("retiring", values["retiring"]).status_code == 200
         for producer in ("source", "target"):
             assert send(producer, values[producer]).status_code == 200
         deadline = time.monotonic() + 15
@@ -639,6 +644,7 @@ def test_real_collector_tls_auth_scope_and_minimal_projection(tmp_path, operatio
                 record.attributes.add(key="customer").value.string_value = "private-content"
             for producer in ("source", "target"):
                 assert send(producer, values[producer], payload=logs.SerializeToString(), signal="logs").status_code == 200
+            assert send("retiring", values["retiring"], payload=logs.SerializeToString(), signal="logs").status_code == 200
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and not errors:
                 with lock:
