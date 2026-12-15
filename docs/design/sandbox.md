@@ -146,3 +146,9 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 `95c38b8`에서 Debian·Alpine 검사 결과를 처음 연 소유 디렉터리 안의 임시 파일에 기록한 뒤, 검증이 끝나면 새 이름으로 게시한다. 결과 파일은 모드 `0600`을 사용하며 기존 관측은 덮어쓰지 않는다. 검증 중 디렉터리 이름을 바꾸고 같은 위치에 새 디렉터리를 둔 시험에서 기존 코드는 새 디렉터리에 결과를 썼다. 수정 뒤에는 게시를 거부하고 두 디렉터리에 임시 파일이나 결과가 남지 않았다. OCI·검사 단위 시험 36개를 통과했다.
 
 같은 커밋의 실제 CLI에서 네트워크가 차단된 Trivy 결과와 독립적으로 읽은 ARM64 시험 이미지의 패키지 목록을 대조했다. Debian 87개와 Python 1개가 일치했다. 고정한 검사 DB에서는 HIGH 57건, MEDIUM 119건, LOW 92건, UNKNOWN 16건을 확인했다. 이 결과는 해당 시험 이미지의 관측이며 배포 권한을 발급하지 않았다. CLI는 모드 `0600`의 관측 파일 한 개를 게시했다. 요약과 게시 파일의 SHA-256은 `2ccccce0508bbf27750ae869932900f9e216db6d5881e20ab02773d304dee18e`, `e98b40dcca8fcbda645c575f3ea01dbd5a50dcb215fe76f3bea93180bf4cb9b4`다.
+
+### 패치 후 실제 Pod 설정 확인
+
+`ac71523`은 실행 중인 이미지와 함께 Pod의 실행 계정, 호스트 네임스페이스, 프로세스, 환경 변수, 보안 설정과 프로브를 등록한 Deployment 템플릿과 대조한다. API 토큰 자동 마운트를 끈 템플릿에서는 볼륨과 마운트도 대조한다. 고정된 이미지가 그대로 실행돼도 지정한 설정이 다르면 준비 완료로 판정하지 않는다. [Kubernetes 서비스 계정과 토큰 자동 마운트](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/)
+
+여섯 설정 차이를 넣은 모의 Pod 응답에서 기존 코드가 준비 완료를 반환했다. 수정 뒤 여섯 경우 모두 설정 불일치로 기록했다. 별도 실제 kind·TLS PostgreSQL과 오프라인 스캔에서 승인된 정상 주문 앱 패치와 주문을 다시 확인했다. 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/patch-runtime/assets/qualification/run.json`이며 SHA-256은 `6fb2c2ded91679d28df1cc546112e5e6f6eb6041f0784554c860925b1555a8fa`다. 전용 클러스터와 DB를 회수했다.
