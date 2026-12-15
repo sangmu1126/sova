@@ -160,3 +160,7 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 `72081e3`은 감사자·승인자가 해당 앱의 후보 등록과 서명된 검증 근거를 읽게 한다. 현재 대상 환경의 구성, 등록 리비전, 독립 검증자의 유효한 신뢰, 보안 보류와 해제 시점을 함께 확인한다. `e631a81`의 콘솔은 이미지 digest와 원본·테스트 일치, 발신 제한, 독립 검증 결과를 표시한다. 실제 실행에는 별도 승인과 실행 직전 확인이 필요하다.
 
 `72081e3`의 독립 TLS PostgreSQL 시험 6개에서 정상 근거 조회와 후보 철회, 이미지 digest 변경, 서명자 폐기, 환경 변경, 보안 보류 해제 전 근거 거부를 확인했다. 운영자와 다른 테넌트의 조회를 거부했고 새 근거가 필요한 경우 실행 호출은 없었다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/harbor-current-proof/evidence/run.json`, SHA-256은 `fd19ccc70fb7bdbecf29433a122b5765f1615f104da9e677cc633e2b97f5d2d2`다. 시험 DB를 제거했으며 근거 입력에는 통제된 시험 자료를 사용했다.
+
+`b1ef3c2`에서 등록·조회·실행은 같은 리허설의 대상, 원본, 패치, 테스트 묶음, 에이전트·검증 이미지와 실행 한도를 함께 대조한다. `a8c01c8`의 실제 PostgreSQL에서 다른 에이전트 이미지를 결속한 후보를 신규 등록에서 거부했다. 구형 등록으로 저장한 뒤 서명 근거를 새로 넣어도 조회는 미확인이고 실행 호출은 없었다. 관련 DB 시험 일곱 건을 통과했다. 실행 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/harbor-profile-retry/evidence/run.json`, SHA-256 `d578c945ab61f25d78f51489886e825e934b5bece27f531d9894f49263b49a57`이다.
+
+같은 고정본을 실제 Keycloak PKCE·Chromium·TLS PostgreSQL에 연결했다. 감사자가 선택한 앱의 후보를 읽으면 정확한 이미지 digest와 검증 세 항목이 표시됐고, 조회 결과는 실행 권한을 발급하지 않았다. 이 브라우저 시험의 서명 근거는 시험 입력이다. `local-dev-records/sova-dec15-next.dGIJIc/harbor-browser-current/results/run.json`과 `change-history-browser/harbor.png`의 SHA-256은 각각 `5a32d3611ad25e191fc6c9bf4fc0e67168d18064f94ee4e135d4c137caa6f1f0`, `6fb8b7f0bbcb9dde500e798d27cecfbc612b857a7096a35049be761c20d022aa`다.

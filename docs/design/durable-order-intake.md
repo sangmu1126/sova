@@ -244,3 +244,11 @@ TLS PostgreSQL 세 대, 발행 프로세스 두 개, 125ms 고정 입력 간격,
 ### 재시도 불가 상태의 기록
 
 `d2c82bd`에서 일시 오류 뒤 다음 재시도까지 기다리면 주문 유효기간이 끝나는 경우, 실행기는 제어 DB에 확정한 `review`를 그대로 기록한다. 자동 처리가 가능한 경우에는 `deferred`이며 조회에서는 접수 상태를 유지한다. 실제 TLS PostgreSQL과 HTTPS 503 응답에서 기존 실행기는 두 경우를 모두 `deferred`로 보고했다. 수정한 뒤에는 검토 필요와 접수 대기를 구별했다. 전용 DB를 회수했고 집중 회귀 다섯 건이 통과했다. `local-dev-records/sova-dec15-next.dGIJIc/current-native-regression`의 기준·수정 보고서 SHA-256은 `8c8dc59cfb1d51ad95a2ccecf730791310b5984534421cac8c6ab5c61c5ad9ba`, `a4aeeefb7e7fdcfbc55ea9fd614bcf5b37605c298abe8cdab48186b0c7f4a02b`다.
+
+### 15분 동안 주문 3,600건으로 전환 검증
+
+`a9fc64c`에는 250ms 간격으로 3,600건을 보내는 `sustained`와 같은 주문량을 125ms 간격으로 보내는 `sustained-high`가 있다. `sustained`는 독립 주문 발행 프로세스 두 개, 상태 조회 전용 연결 풀, 상태 묶음 조회와 사전에 연결한 HTTPS 세션으로 실행했다. 출발지와 목적지의 실제 앱 프로세스 및 각각의 TLS PostgreSQL, 별도 제어 DB를 사용했다.
+
+주문 3,600건이 모두 예약 간격 안에 처음 전송됐고, 첫 시도에 접수·확정됐다. 클라이언트 영수증과 목적지 DB의 주문 수·금액·영수증이 일치했다. 원본 쓰기 권한을 닫은 사이에도 접수한 주문이 있다. 제어 원장에서 확인한 쓰기 정지 상한은 768ms, 예약부터 확정까지의 p95는 1.120초, 최대는 3.132초였다. 이 시험에서 HTTPS 연결은 사전에 열었다. 고객 네트워크에서 새 TCP·TLS 연결의 지연은 별도로 확인한다.
+
+업무 보고서와 전용 DB 회수를 확인한 실행 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/sustained-order/intake`에 있다. SHA-256은 각각 `7ef5eb68d703c871ceed031196f2f3c101b46bce77a9e2441a2a24f66bc493e6`, `4a79bce4266147c82c27788401801e6442f55fe5e89977bdeb2aaf75eead86e7`이다.
