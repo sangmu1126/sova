@@ -107,7 +107,11 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 
 `00b9387`의 로컬 브라우저 시험은 원본에 계속 쓰는 동안 세 주문을 TLS 논리 복제로 목적지에서 읽었다. 이전과 별도 승인 복귀를 마친 뒤 주문 7건을 대조했고 임시 발행·슬롯·구독과 전용 DB를 제거했다. `local-online-cdc-recheck/browser/run.json`의 SHA-256은 `92bf142158367860424d3e940beb3772f76bf62cced3eb84f8d152d12bcb54c6`이다.
 
-같은 흐름을 개인 AWS에서 시작한 `5c569b4`의 첫 시험은 EC2 콘솔의 초기 비ASCII 출력 처리에서 멈췄다. 앱 기동·클라이언트 시험 전에 멈췄으며, 전용 AWS 자원과 로컬 임시 키의 회수를 확인했다. `e99a1b5`는 초기에는 형식이 섞인 출력이 나올 수 있으므로 정확한 실행의 호스트 키와 패키지 준비 표식이 나올 때까지 기다리게 했다. 현재 실제 AWS 온라인 복제 결과는 미검증으로 남겨 둔다. `aws-online-source/aws-source/result.json`의 SHA-256은 `6d4eb1a012d0cc4d340182901e5386c2d1486518d258e93ea60d7bdbeac778e6`이다.
+같은 흐름을 개인 AWS에서 시작한 `5c569b4`의 첫 시험은 EC2 콘솔의 초기 비ASCII 출력 처리에서 멈췄다. 앱 기동·클라이언트 시험 전에 멈췄으며, 전용 AWS 자원과 로컬 임시 키의 회수를 확인했다. `e99a1b5`는 초기에는 형식이 섞인 출력이 나올 수 있으므로 정확한 실행의 호스트 키와 패키지 준비 표식이 나올 때까지 기다리게 했다. `aws-online-source/aws-source/result.json`의 SHA-256은 `6d4eb1a012d0cc4d340182901e5386c2d1486518d258e93ea60d7bdbeac778e6`이다.
+
+`7c4b89e`의 후속 실행은 개인 AWS EC2의 실제 주문 앱·TLS PostgreSQL에서 독립 로컬 PostgreSQL로 논리 복제를 시작했다. 출발지 쓰기를 닫기 전에 새 주문 3건을 목적지에서 읽었고, 전용 AWS 복제 신원의 다른 업무 범위 접근과 쓰기가 거부됨을 확인했다. 실제 Chromium에서 목적지 전환과 별도 승인에 따른 출발지 복귀를 끝냈다. 주문 7건은 모두 확정됐고 전송 오류와 불명확한 커밋은 0건이었다. 펜싱 중 시험 요청에 HTTP 오류 응답 1건이 있었다. 데이터 무결성은 `SATISFIED`, 업무 연속성은 `NOT_QUALIFIED`이며 전체 운영 자격은 발급하지 않았다. 이 실행의 로컬 DB는 Mac에서 별도 프로세스로 실행했다.
+
+전용 발행·구독·슬롯, AWS 자원, 로컬 임시 키, 시험 DB를 회수했다. `aws-online-source-retry` 아래 `browser/run.json`, `browser/workspace-user-journey-failback.json`, `aws-source/result.json`의 SHA-256은 각각 `2c9ffa3b175a5e68701e3488a2d4e9034e1a1fae4adb8d3d72053ffc07a000e8`, `8f11a4612117ccc31e29b9f8a74434b27fec60a08c9caeda67901a6962e15e97`, `b8a6df617e9f21594316e3e7557922eea623c418eb29fb9637150255999cb643`이다.
 
 ## 첫 상태 조회 62ms 지연에서 125ms 주문 시험 반복
 
