@@ -14,7 +14,7 @@ from sova.domain.placement import PLACEMENT_VERIFIER, placement_requirements, va
 
 
 class PlacementObservations:
-    def __init__(self, lifecycle, application, *, issuer, clock):
+    def __init__(self, lifecycle, application, *, issuer, clock, incompatible_issuers):
         self.lifecycle, self.application = lifecycle, application
         self.tenant, self.issuer, self.clock = lifecycle.tenant_id, issuer, clock
         self.compiled = PostgresCompiledPlans(lifecycle.connect, tenant_id=self.tenant)
@@ -22,6 +22,23 @@ class PlacementObservations:
         self.signed = PostgresSignedEvidence(lifecycle.connect, tenant_id=self.tenant)
         self.registry = PostgresVerifierRegistry(lifecycle.connect, tenant_id=self.tenant,
                                                  application_id=application)
+        self.incompatible_issuers = list(incompatible_issuers)
+
+    def _trust(self, conn, envelope):
+        # Hold the registry publication barrier so the lookup and the historical
+        # key separation check see the same committed trust history.
+        conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended('sova.registry.feed.v1/' || %s,0))",
+                     (self.tenant,))
+        change = self.registry._latest(conn, envelope.issuer_id, envelope.key_id)
+        if change is None:
+            raise ContractError("Current placement verifier trust required")
+        trust = change.trust
+        if conn.execute("""SELECT EXISTS (SELECT 1 FROM sova_control.verifier_trust_events
+            WHERE tenant_id=%s AND application_id=%s AND issuer_id=ANY(%s)
+              AND document #>> '{trust,public_key_hex}'=%s)""",
+            (self.tenant, self.application, self.incompatible_issuers, trust.public_key_hex)).fetchone()[0]:
+            raise ContractError("Placement verifier must use separate signing key material")
+        return trust
 
     def requirements(self, plan, *, connection=None):
         if plan.origin_plan_digest is None or (plan.tenant_id, plan.application_id) != (self.tenant, self.application):
@@ -44,13 +61,11 @@ class PlacementObservations:
                 raise ContractError("The plan lacks this placement obligation")
             lock_app_evidence(conn, self.tenant, self.application, shared=False)
             conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (trust_lock,))
+            trust = self._trust(conn, envelope)
             now, = conn.execute("SELECT clock_timestamp()").fetchone()
             validate_placement(record, artifact, plan=plan, obligation=obligation,
                                requirement=requirements[record.obligation_id], now=now)
-            trust = self.registry._latest(conn, envelope.issuer_id, envelope.key_id)
-            if trust is None:
-                raise ContractError("Current placement verifier trust required")
-            Ed25519EvidenceVerifier(lambda *_: trust.trust).verify(envelope, expected_record=record, now=now)
+            Ed25519EvidenceVerifier(lambda *_: trust).verify(envelope, expected_record=record, now=now)
             if self.artifacts._insert_attested(conn, envelope, observation_text(artifact)):
                 self.lifecycle.audit(conn, self.tenant, self.application, record.evidence_id,
                                      "placement_observation_published", actor, 1)
@@ -71,10 +86,13 @@ class PlacementObservations:
             artifact = self.artifacts.get(self.application, record.artifact_digest)
             if not artifact or artifact["obligation_id"] != obligation.obligation_id:
                 return ()
-            now = self.clock()
-            validate_placement(record, artifact["observation"], plan=plan, obligation=obligation,
-                               requirement=requirement, now=now)
-            Ed25519EvidenceVerifier(self.registry.resolve).verify(envelope, expected_record=record, now=now)
+            with self.lifecycle.transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                trust = self._trust(conn, envelope)
+                now = self.clock()
+                validate_placement(record, artifact["observation"], plan=plan, obligation=obligation,
+                                   requirement=requirement, now=now)
+                Ed25519EvidenceVerifier(lambda *_: trust).verify(envelope, expected_record=record, now=now)
         except Exception:
             # Missing, ambiguous, expired, tampered or unreachable evidence grants nothing.
             return ()

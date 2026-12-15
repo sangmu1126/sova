@@ -208,8 +208,10 @@ class ControlPlane:
                 else self.settings.evidence_verifier for kind in kinds}
 
     def _placement(self, lifecycle, application_id):
+        separate = tuple(issuer for issuer in (self.settings.evidence_issuer, self.settings.protection_evidence_issuer,
+                                               self.settings.recovery_evidence_issuer) if issuer is not None)
         return PlacementObservations(lifecycle, application_id, issuer=self.settings.placement_evidence_issuer,
-                                     clock=self.clock)
+                                     clock=self.clock, incompatible_issuers=separate)
 
     def _changes(self, tenant):
         return ChangeImpactSource(feed=PostgresChangeFeed(self.connect, tenant_id=tenant),

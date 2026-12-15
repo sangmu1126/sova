@@ -283,6 +283,10 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
                           (PLACEMENT_VERIFIER,), approved - timedelta(minutes=1), approved + timedelta(hours=1))
     registry.publish(VerifierTrustChange(tenant, app, 1, trust, "security-requester", "security-approver",
                                          "Independent placement observer", approved, approved + timedelta(minutes=1)))
+    copied_key = Ed25519EvidenceSigner(h["key"], issuer_id=signer.issuer_id, key_id="copied-worker-key")
+    registry.publish(VerifierTrustChange(tenant, app, 1, replace(trust, key_id=copied_key.key_id,
+                            public_key_hex=copied_key.public_key_hex), "security-requester", "security-approver",
+                            "Fixture emulates two channels reusing one actual key", approved, approved + timedelta(minutes=1)))
 
     def body(obligation_id, *, coverage="complete", zone="approved-zone-a", result=VerificationResult.PASS,
              producer=signer, wrong_plan=False, expired=False):
@@ -322,6 +326,8 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
                         body(audit, zone="forbidden-zone")):
             rejected = client.post(path, headers=attest_headers, json=invalid)
             assert rejected.status_code == 422, rejected.json()
+        common_key = client.post(path, headers=attest_headers, json=body(audit, producer=copied_key))
+        assert common_key.status_code == 422 and "separate signing key material" in common_key.json()["error"]
         forged = body(audit)
         forged["artifact"]["assets"][0]["observation_sha256"] = "b" * 64
         assert client.post(path, headers=attest_headers, json=forged).status_code == 422
