@@ -434,3 +434,57 @@ it("shows retained restore proof only within the registered recovery limits", ()
     expect(() => readiness(f, now)).toThrow();
   }
 });
+
+it("requires two distinct environments in a passing telemetry window", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const expected = {
+    ...f.catalog[5].requirements[0],
+    id: "cost_observability:current-window",
+    verifier: "telemetry-window-freshness-v1",
+  };
+  f.catalog[5].requirements[0] = expected;
+  const area = f.report.areas[5];
+  area.fully_verified = true;
+  const window = {
+    started_at: new Date(now - 4000).toISOString(),
+    ended_at: new Date(now - 1000).toISOString(),
+    minimum_successes: 2,
+    environments: [
+      { environment_id: "원본 AWS", sampled_successes: 4 },
+      { environment_id: "목적지 VM", sampled_successes: 3 },
+    ],
+  };
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: expected.verifier,
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    telemetry_window: window as typeof window | undefined,
+  };
+  const result = {
+    ...expected,
+    result: "pass",
+    evidence_id: "window-proof",
+    proof,
+  };
+  area.requirements[0] = result;
+  expect(
+    readiness(f, now).report?.areas[5].requirements[0].proof?.telemetry_window
+      ?.environments,
+  ).toEqual(window.environments);
+  for (const invalid of [
+    undefined,
+    {
+      ...window,
+      environments: [window.environments[0], window.environments[0]],
+    },
+    { ...window, minimum_successes: 5 },
+    { ...window, ended_at: new Date(now + 1000).toISOString() },
+  ]) {
+    result.proof = { ...proof, telemetry_window: invalid };
+    expect(() => readiness(f, now)).toThrow();
+  }
+});

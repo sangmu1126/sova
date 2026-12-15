@@ -28,6 +28,13 @@ interface RetainedRestoreProof {
   retain_until: string;
 }
 
+interface TelemetryWindowProof {
+  started_at: string;
+  ended_at: string;
+  minimum_successes: number;
+  environments: { environment_id: string; sampled_successes: number }[];
+}
+
 export interface ReadinessRequirement {
   id: string;
   objective: string;
@@ -55,6 +62,7 @@ export interface ReadinessRequirement {
     };
     service_level?: ServiceLevelProof;
     retained_restore?: RetainedRestoreProof;
+    telemetry_window?: TelemetryWindowProof;
   };
 }
 export interface ReadinessArea {
@@ -281,6 +289,45 @@ function retainedRestore(value: unknown, proofExpires: number) {
   );
 }
 
+function telemetryWindow(value: unknown, observed: number) {
+  if (!object(value)) return false;
+  const { started_at, ended_at, minimum_successes, environments } = value;
+  if (
+    typeof started_at !== "string" ||
+    typeof ended_at !== "string" ||
+    typeof minimum_successes !== "number" ||
+    !Number.isSafeInteger(minimum_successes) ||
+    minimum_successes < 1 ||
+    !Array.isArray(environments) ||
+    environments.length !== 2
+  )
+    return false;
+  const start = Date.parse(started_at);
+  const end = Date.parse(ended_at);
+  return (
+    end <= observed &&
+    end - start >= 2000 &&
+    end - start <= 30000 &&
+    environments.every(
+      (row) =>
+        object(row) &&
+        typeof row.environment_id === "string" &&
+        row.environment_id.length > 0 &&
+        [...row.environment_id].length <= 256 &&
+        row.environment_id === row.environment_id.trim() &&
+        ![...row.environment_id].some(
+          (character) =>
+            character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+        ) &&
+        typeof row.sampled_successes === "number" &&
+        Number.isSafeInteger(row.sampled_successes) &&
+        row.sampled_successes >= minimum_successes &&
+        row.sampled_successes <= 16 * 10 ** 12,
+    ) &&
+    environments[0].environment_id !== environments[1].environment_id
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -314,7 +361,12 @@ function currentProof(
       (req.id === "destination:restore" &&
         p.verifier === "destination-restore-v1" &&
         req.result === "pass" &&
-        retainedRestore(p.retained_restore, Date.parse(p.valid_until))))
+        retainedRestore(p.retained_restore, Date.parse(p.valid_until)))) &&
+    (req.id === "cost_observability:current-window" &&
+    p.verifier === "telemetry-window-freshness-v1" &&
+    req.result === "pass"
+      ? telemetryWindow(p.telemetry_window, Date.parse(p.observed_at))
+      : p.telemetry_window === undefined)
   );
 }
 

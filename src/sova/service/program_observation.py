@@ -204,7 +204,7 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             latest[obligation_id] = (sort_key, observed_at, evidence_id, key_id, fingerprint, document, artifact_for, artifact)
         elif sort_key == latest[obligation_id][0]:
             ambiguous.add(obligation_id)
-    result, completions, service_levels, restores = [], {}, {}, {}
+    result, completions, service_levels, summaries = [], {}, {}, {}
     issues = dict.fromkeys(ambiguous, "ambiguous_latest_evidence")
     availability = contract["availability"]
     for obligation_id, row in latest.items():
@@ -229,10 +229,14 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if post_change_slo.applies(record, availability):
                 service_levels[record.evidence_id] = document["observation"]
             if retained_restore.applies(record, contract["operations"]):
-                restores[record.evidence_id] = retained_restore.public_summary(document["observation"], contract["operations"])
+                summaries[record.evidence_id] = {"retained_restore": retained_restore.public_summary(
+                    document["observation"], contract["operations"])}
+            if telemetry_window.applies(record, availability):
+                summaries[record.evidence_id] = {"telemetry_window": telemetry_window.public_summary(
+                    document["observation"], availability[telemetry_window.POLICY_FIELD])}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"
-    return result, completions, service_levels, restores, issues
+    return result, completions, service_levels, summaries, issues
 
 
 def _require_handoff_evidence_order(conn, document, plan, program, gate, evidence):
@@ -503,7 +507,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         contract = before.document["spec"]
         holds, released_at = hold_snapshot
         channels = _channels(program, issuers)
-        envelopes, completions, service_levels, restores, envelope_issues = _envelopes(lifecycle, application, channels,
+        envelopes, completions, service_levels, summaries, envelope_issues = _envelopes(lifecycle, application, channels,
             spec, program, contract, captured_after=released_at)
         issues = dict(envelope_issues)
         candidates = tuple(envelope for envelope in envelopes if envelope.evidence.observed_at >= program.issued_at)
@@ -563,8 +567,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                         row["proof"]["client_completion"] = completion
                     if (slo := service_levels.get(record.evidence_id)) is not None:
                         row["proof"]["service_level"] = slo
-                    if (restore := restores.get(record.evidence_id)) is not None:
-                        row["proof"]["retained_restore"] = restore
+                    row["proof"].update(summaries.get(record.evidence_id, {}))
                     proof_expirations.append(record.valid_until)
         expiry = min(program.valid_until, now + timedelta(seconds=10),
                      *proof_expirations,
@@ -588,7 +591,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         if any(registry.latest(*key) != trust for key, trust in trusts.items()):
             return unavailable()
         if _envelopes(lifecycle, application, channels, spec, program, contract, captured_after=released_at) != (
-            envelopes, completions, service_levels, restores, envelope_issues,
+            envelopes, completions, service_levels, summaries, envelope_issues,
         ):
             return unavailable()
         with lifecycle.transaction() as conn:

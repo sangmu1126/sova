@@ -182,9 +182,18 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                         assert report["execution_authorized"] is False
                         checked = next(row for area in report["areas"] for row in area["requirements"]
                                        if row["id"] == telemetry_window.OBLIGATION)
-                        return checked["result"]
+                        return checked
 
-                    assert read(proof) == "pass"
+                    checked = read(proof)
+                    assert checked["result"] == "pass"
+                    scoped_summary = checked["proof"]["telemetry_window"]
+                    assert scoped_summary == {
+                        "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],
+                        "minimum_successes": 1, "environments": [
+                            {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
+                            for row in result["window"]["rows"]
+                        ],
+                    }
                     pause_target.set()
                     sleep(1.5)
                     negative_report = tmp_path / "private-no-target-traffic.json"
@@ -199,7 +208,9 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                         "--output", str(negative_signed)]) == 0
                     unknown = json.loads(negative_signed.read_text())
                     assert unknown["envelope"]["evidence"]["result"] == "unknown"
-                    assert read(unknown) == "unknown"
+                    checked = read(unknown)
+                    assert checked["result"] == "unknown"
+                    assert "telemetry_window" not in checked.get("proof", {})
         finally:
             stop.set()
             emitter.join(timeout=4)

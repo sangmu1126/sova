@@ -226,6 +226,17 @@ export function ProgramReadiness({
                             value={req.proof.service_level}
                           />
                         )}
+                        {current && req.proof?.telemetry_window && (
+                          <small>
+                            최근 HTTP 성공 표본{" "}
+                            {req.proof.telemetry_window.environments
+                              .map(
+                                ({ environment_id, sampled_successes }) =>
+                                  `${environment_id} ${sampled_successes.toLocaleString("ko-KR")}건`,
+                              )
+                              .join(" · ")}
+                          </small>
+                        )}
                         {current && req.proof?.retained_restore && (
                           <small>
                             보존 백업 복구{" "}

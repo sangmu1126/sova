@@ -87,3 +87,11 @@ def require_bound_observation(record, program, availability, observation, *, cap
                       observed_at=record.observed_at, valid_until=record.valid_until)
     if captured_after is not None and _time(observation["from_at"]) <= captured_after:
         raise ContractError("Current telemetry must be measured again after a hold")
+
+
+def public_summary(observation, policy):
+    return {"started_at": observation["from_at"], "ended_at": observation["to_at"],
+            "minimum_successes": policy["minimum_successes"], "environments": [
+                {"environment_id": row["environment_id"], "sampled_successes": row["successes"]}
+                for row in observation["rows"]
+            ]}
