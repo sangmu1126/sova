@@ -125,6 +125,8 @@ sova sign-placement-observation --plan-details /private/operator/plan.json \
 
 `2da0bf5`에서 실제 TLS PostgreSQL과 인증된 API로 방식을 검증했다. 다른 테넌트, 일반 조회 역할의 등록, 워커 서명, 다른 계획, 만료, 인벤토리 해시 불일치, 허용 위치 밖의 자원에 대한 임의 `PASS`를 모두 거부했다. 완전한 인벤토리를 제출할 때는 워커가 이전을 마쳤고, 허용 위치 밖의 정당한 관측을 올리면 출발지에서 보류했다. 키를 회수하면 조회 API는 미확인을 반환하고 실행기는 계획을 다시 평가하도록 멈췄다. 보호 회귀 7건이 통과했다. 관측 인벤토리는 로컬 시험 전용이며, 고객의 실제 위치 자격은 별도로 판정한다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/independent-placement-native.sfDEBI/results/run.json`의 SHA-256은 `8ff43c6e2bb915d088868529b5e046e4c87ec402b45b2344a3a74e974febed34`다.
 
+`f8db64f`에서는 실제 Keycloak·Chromium 로그인, 계획 생성과 별도 승인부터 연결했다. 브라우저의 세 위치는 처음 미확인이었고, 워커는 출발지 쓰기를 유지했다. 같은 브라우저의 검증 등록 권한으로 독립 서명 3건을 제출하자 세 위치가 확인 상태로 바뀌었다. 실행기는 같은 계획의 목적지 활성화를 완료했고, 쓰기 차단 중 받은 주문은 목적지에서 한 번 확정됐다. 실제 HAProxy 재시작과 전용 DB·인증 환경 회수도 확인했다. 위치 인벤토리는 로컬 시험 자료다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/placement-browser.ATxSxR/results`의 실행 및 업무 보고서 SHA-256은 `9297268aeab592c09556ef7cd9b5417491328ce7812f8ad1a3e6244d85e8aaab`, `bfb893e206e6f6d941268f7c9254c694cc833269eb13e231849642c6bcb6c154`다.
+
 ## 관리형 PostgreSQL 사설 연결에서 검증한 범위
 
 `c0ff4c3`에서 개인 AWS RDS PostgreSQL 17.12와 GCP Cloud SQL PostgreSQL 17을 각각 전용 사설 접속 경로로 연결했다. 양쪽 모두 등록된 CA와 서버 이름으로 실제 TLS 연결을 검증했고, 평문과 잘못된 서버 이름은 거부했다. 각 클라우드 DB를 출발지, Mac에서 실행한 독립 TLS PostgreSQL을 목적지로 사용한 데이터 어댑터 시험에서 준비부터 경로 반영까지 7개 효과를 읽어 확인했다. 모든 등록 테이블 지문, 출발지 쓰기 거부, 단일 writer와 목적지 신규 주문을 확인했다. 이 어댑터 확인은 프로세스 내 시험 경로에서 실행했다.
