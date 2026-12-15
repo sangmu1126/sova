@@ -39,7 +39,7 @@ def handoff_to_local(remote, local, control, result):
         def availability(data):
             data["spec"]["availability"]["max_write_admission_pause_ms"] = 60_000
 
-        run = run_handoff(control, datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
+        run = run_handoff((control, "postgres"), datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
         if run["record"].state != HandoffState.HANDOFF_COMPLETE:
             raise RuntimeError(f"Managed PostgreSQL handoff stopped in {run['record'].state}: {run['record'].reason}")
         probes = run["probes"]

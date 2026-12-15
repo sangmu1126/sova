@@ -27,6 +27,8 @@ from sova.adapters.kubernetes.https import private_text
 _SCOPE = "personal-private-rds-postgres"
 _CA_URL = f"https://truststore.pki.rds.amazonaws.com/{REGION}/{REGION}-bundle.pem"
 _DB_CLASS = "db.t4g.micro"
+_RESOURCE_ARNS = {"DBInstances": ("DBInstanceArn", "db"), "DBSubnetGroups": ("DBSubnetGroupArn", "subgrp"),
+                  "DBParameterGroups": ("DBParameterGroupArn", "pg")}
 
 
 class PrivateRds:
@@ -45,10 +47,12 @@ class PrivateRds:
             if error.response["Error"]["Code"] in missing:
                 return None
             raise
-        arn = row.get("DBInstanceArn") or row.get("DBSubnetGroupArn") or row["DBParameterGroupArn"]
+        field, kind = _RESOURCE_ARNS[key]
+        arn = row.get(field)
+        if arn != f"arn:aws:rds:{REGION}:{ACCOUNT}:{kind}:{self.name}":
+            raise RuntimeError("RDS resource identity differs from this run")
         tags = self.rds.list_tags_for_resource(ResourceName=arn)["TagList"]
-        if not arn.startswith(f"arn:aws:rds:{REGION}:{ACCOUNT}:") or (
-                any(tag not in tags for tag in self.tags)):
+        if any(tag not in tags for tag in self.tags):
             raise RuntimeError("RDS resource does not belong to this run")
         return row
 
