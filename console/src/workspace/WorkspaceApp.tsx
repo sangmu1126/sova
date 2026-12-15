@@ -17,6 +17,7 @@ import { ChangeHistory } from "./ChangeHistory";
 import { checkedBlockers, PlanBlockers } from "./PlanBlockers";
 import type { PlanBlocker } from "./PlanBlockers";
 import { TrustPanel } from "./TrustPanel";
+import { HarborEvidence } from "./HarborEvidence";
 import { PlanProtection } from "./PlanProtection";
 import { PlanIndependence } from "./PlanIndependence";
 import { PlanTopology } from "./PlanTopology";
@@ -732,6 +733,23 @@ export function WorkspaceApp() {
                   identity={identity}
                 />
               )}
+              {tab === "register" &&
+                kind === "harbor_patch" &&
+                application &&
+                identity &&
+                /^[0-9a-f]{64}$/.test(subject) &&
+                (has("auditor") || has("approver")) && (
+                  <HarborEvidence
+                    key={JSON.stringify([
+                      identity.tenant_id,
+                      identity.subject,
+                      application,
+                      subject,
+                    ])}
+                    application={application}
+                    candidate={subject}
+                  />
+                )}
               {tab === "plan" && (
                 <section className="native-card">
                   <h2>이전 계획 생성</h2>
