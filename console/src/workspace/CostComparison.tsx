@@ -1,5 +1,7 @@
 const placementReasons = {
   current_estimates_required: "유효한 비용 근거가 필요합니다.",
+  current_priced_comparison_required:
+    "현재 이전 계획에 등록한 비용 추정의 검증이 필요합니다.",
   no_net_saving: "이전 비용을 포함하면 절감이 확인되지 않습니다.",
   service_objectives_changed:
     "비용을 산정한 서비스 목표가 현재 계약과 다릅니다.",

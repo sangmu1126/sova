@@ -74,6 +74,12 @@ export interface ReadinessRequirement {
       registration_sha256: string;
       image_sha256: string;
     };
+    priced_comparison?: {
+      record_sha256: string;
+      currency: string;
+      period_hours: string;
+      horizon_hours: string;
+    };
   };
 }
 export interface ReadinessArea {
@@ -390,6 +396,24 @@ function aiDispatchEvidence(value: unknown) {
   );
 }
 
+function pricedComparison(value: unknown) {
+  const hours = (input: unknown) =>
+    typeof input === "string" &&
+    /^(?:0|[1-9][0-9]{0,3})(?:\.[0-9]{1,8})?$/.test(input) &&
+    Number(input) > 0 &&
+    Number(input) <= 8784;
+  return (
+    object(value) &&
+    Object.keys(value).length === 4 &&
+    typeof value.record_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(value.record_sha256) &&
+    typeof value.currency === "string" &&
+    /^[A-Z]{3}$/.test(value.currency) &&
+    hours(value.period_hours) &&
+    hours(value.horizon_hours)
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -445,6 +469,11 @@ function currentProof(
         ) &&
         typeof p.harbor_runtime_evidence.registration_sha256 === "string" &&
         typeof p.harbor_runtime_evidence.image_sha256 === "string")) &&
+    (p.priced_comparison === undefined ||
+      (req.id === "cost_observability:priced-comparison" &&
+        p.verifier === "priced-comparison-v1" &&
+        req.result === "pass" &&
+        pricedComparison(p.priced_comparison))) &&
     (req.id === "cost_observability:current-window" &&
     p.verifier === "telemetry-window-freshness-v1" &&
     req.result === "pass"

@@ -284,6 +284,23 @@ export function ProgramReadiness({
                             </code>
                           </small>
                         )}
+                        {current && req.proof?.priced_comparison && (
+                          <small>
+                            비용 추정 · 기준{" "}
+                            {req.proof.priced_comparison.period_hours}시간 ·
+                            비교 {req.proof.priced_comparison.horizon_hours}시간
+                            · {req.proof.priced_comparison.currency}
+                            {" · "}
+                            <code
+                              title={req.proof.priced_comparison.record_sha256}
+                            >
+                              {req.proof.priced_comparison.record_sha256.slice(
+                                0,
+                                12,
+                              )}
+                            </code>
+                          </small>
+                        )}
                         {current && req.proof?.retained_restore && (
                           <small>
                             보존 백업 복구{" "}

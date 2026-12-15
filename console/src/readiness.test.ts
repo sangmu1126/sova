@@ -173,6 +173,49 @@ it("admits Harbor running image evidence only for the current sandbox obligation
   Object.assign(req, { id: "sandbox:another", proof });
   expect(() => readiness(f, now)).toThrow();
 });
+it("admits a dated estimate summary only on the priced comparison requirement", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const priceRequirement = {
+    id: "cost_observability:priced-comparison",
+    verifier: "priced-comparison-v1",
+  };
+  const estimate = {
+    record_sha256: "b".repeat(64),
+    currency: "KRW",
+    period_hours: "10",
+    horizon_hours: "24",
+  };
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: priceRequirement.verifier,
+    observed_at: new Date(now - 1000).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    priced_comparison: estimate,
+  };
+  const req = f.report.areas[5].requirements[0];
+  f.report.areas[5].fully_verified = true;
+  Object.assign(f.catalog[5].requirements[0], priceRequirement);
+  Object.assign(req, priceRequirement, {
+    result: "pass",
+    evidence_id: "cost-quotation",
+    proof,
+  });
+  expect(
+    readiness(f, now).report?.areas[5].requirements[0].proof?.priced_comparison,
+  ).toEqual(estimate);
+  Object.assign(req, {
+    proof: { ...proof, priced_comparison: { ...estimate, horizon_hours: "0" } },
+  });
+  expect(() => readiness(f, now)).toThrow();
+  Object.assign(f.catalog[5].requirements[0], {
+    id: "cost_observability:other",
+  });
+  Object.assign(req, { id: "cost_observability:other", proof });
+  expect(() => readiness(f, now)).toThrow();
+});
 it("rejects a changed gate or execution authority claim", () => {
   const f = fixture();
   f.report.areas[0].requirements[0].due_gate = 8;
