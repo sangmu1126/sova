@@ -143,11 +143,25 @@ def test_a_service_scaled_back_up_outside_the_plan_reads_unknown(cloud_run_app, 
 SIDES = {"orders_src": "198.51.100.10", "orders_tgt": "203.0.113.20"}
 
 
+def register_dns_source(route):
+    deadline = time.monotonic() + 90
+    while True:
+        answers = list(route._answers().values())
+        if all(a.get("authoritative") and a.get("code") in {"NOERROR", "NXDOMAIN"}
+               and a.get("addresses") == [] for a in answers):
+            break
+        if time.monotonic() >= deadline:
+            status = [(a.get("code", a.get("error")), a.get("authoritative", False)) for a in answers]
+            pytest.fail(f"New Cloud DNS zone did not confirm the empty record ({status})")
+        time.sleep(3)
+    route.set("orders_src")
+
+
 def test_commit_route_switches_the_name_at_every_authoritative_server(dns_zone, monkeypatch):
     zone = dns_zone
     record = "orders." + zone["name"]
     route = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=60)
-    route.set("orders_src")
+    register_dns_source(route)
     assert route.get() == "orders_src"
     unregistered_ttl = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=30)
     with pytest.raises(ContractError, match="registered cache duration"):
@@ -176,7 +190,7 @@ def test_an_edit_in_between_is_refused_and_an_outside_change_reads_unknown(dns_z
     zone = dns_zone
     record = "orders." + zone["name"]
     route = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=60)
-    route.set("orders_src")
+    register_dns_source(route)
     stale = route._record()
     url = (f"https://dns.googleapis.com/dns/v1/projects/{zone['rest'].project}/managedZones/"
            f"{zone['zone']}/changes")
