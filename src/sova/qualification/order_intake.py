@@ -300,8 +300,9 @@ class PostgresOrderIntake:
                     ready_at=clock_timestamp()+%s
                 WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s AND lease_token=%s
                   AND state='leased' AND lease_until>clock_timestamp()
-                RETURNING acceptance_id""", (target, _MAX_ATTEMPTS, timedelta(seconds=retry_seconds), target,
+                RETURNING state""", (target, _MAX_ATTEMPTS, timedelta(seconds=retry_seconds), target,
                     Jsonb(receipt) if receipt is not None else None, served_by, timedelta(seconds=retry_seconds),
                     *self.scope, lease.acceptance_id, lease.token)).fetchone()
             if changed is None:
                 raise IntakeLeaseLost("Intake dispatch lease is expired or no longer current")
+        return changed[0]

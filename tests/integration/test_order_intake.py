@@ -23,6 +23,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import FastAPI, Response
 
 from handoff_drive import local_budgets
 from handoff_support import admitted_handoff
@@ -402,6 +403,34 @@ def test_restart_recovers_the_actual_order_without_repeating_the_post(
     result = intake.status(UUID(hex=first["acceptance_id"]), "restart")
     assert result["receipt"] == response.json() and result["served_by"] == "source"
     assert len(writes) == 1
+
+
+@pytest.mark.parametrize("window, dispatch_outcome, stored_state", [
+    (8, "review", "review"), (120, "deferred", "accepted"),
+])
+def test_retry_near_intake_deadline_reports_the_committed_state(
+        intake_roles, tmp_path, window, dispatch_outcome, stored_state):
+    tenant, run = "orders", uuid4().hex
+    intake, _ = intake_roles(tenant, run, window=window)
+    dispatch, _ = intake_roles(tenant, run, window=window, dispatch=True)
+    accepted = intake.accept(OrderIntent("deadline", "buyer", "one", "18.29"))
+    calls = []
+    app = FastAPI()
+
+    @app.get("/orders")
+    async def deferred():
+        calls.append("lookup")
+        return Response(status_code=503, headers={"retry-after": "10"})
+
+    ca, certificate, key = tls_material(tmp_path)
+    with serve(app, certificate=certificate, key=key) as origin:
+        async def check():
+            async with httpx.AsyncClient(verify=ssl.create_default_context(cafile=ca), trust_env=False) as client:
+                return await OrderIntakeDispatcher(dispatch, origin, bearer_token=uuid4().hex, client=client).tick()
+
+        assert asyncio.run(check()) == dispatch_outcome
+    assert calls == ["lookup"]
+    assert intake.status(UUID(hex=accepted["acceptance_id"]), "buyer")["state"] == stored_state
 
 
 def committed_orders(business, customer):

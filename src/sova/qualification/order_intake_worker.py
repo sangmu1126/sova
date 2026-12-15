@@ -56,8 +56,8 @@ class OrderIntakeDispatcher:
         if status in (502, 503, 504):
             hinted = int(retry_after) if retry_after and re.fullmatch(r"[0-9]{1,3}", retry_after) else 1
             backoff = 2 ** min(lease.attempt - 1, 3)
-            await asyncio.to_thread(self.store.settle, lease, retry_seconds=min(10, max(backoff, hinted)))
-            return "deferred"
+            state = await asyncio.to_thread(self.store.settle, lease, retry_seconds=min(10, max(backoff, hinted)))
+            return "review" if state == "review" else "deferred"
         await asyncio.to_thread(self.store.settle, lease, review_required=True)
         return "review"
 
