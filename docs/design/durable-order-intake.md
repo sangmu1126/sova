@@ -309,3 +309,11 @@ A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이
 | 0ms | 3,587/3,600 | 268.37ms | 924ms |
 
 두 실행 모두 125ms 지속 부하 자격은 미충족이다. 첫 조회를 늦춘 실행은 기한 내 건수가 더 많았고 최장 첫 전송 시간은 더 길었다. 수집 결과로 실제 고객과 같은 실행 환경의 개선을 판정할 수 없다. 전용 시험 자원을 정리했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/offset-sustained-125ms.6X93BX/results`와 `same-revision-steady-125ms.2RSVwj/results`다. 실행 SHA-256은 `8b596845fbcf25b2e3d0112075f3de8799526b861cedb043afd5da1e26c8a89c`, `523d36078cc5290cdad091aa469a843a8b9dba76ed02f1e250ef8faab488a621`이다.
+
+### 250ms 지속 부하의 최신 반복
+
+`4d27c30`의 별도 TLS PostgreSQL 세 대와 고정 Linux 발행기 네 개에서 250ms 간격으로 약 15분 동안 주문 3,600건을 예약했다. 전부 접수·확정됐고 독립 목적지 DB의 주문 금액과 영수증이 모두 일치했다. 원본 쓰기가 닫힌 동안에도 접수를 유지했고, 쓰기 정지부터 경로 확인까지의 상한은 1,111ms였다.
+
+첫 전송 기한은 3,599건이 충족했다. 남은 한 건은 예정 시각에서 444.62ms 뒤에 작업을 시작했고, 기존 연결을 사용해 602.74ms에 처음 전송했다. 기능 시험 15개가 통과했고 전용 DB와 발행기, 접수 서버를 정리했다. 이 반복은 지속 부하 자격을 충족하지 않았다. 앞선 250ms 통과 기록은 당시 리비전의 관측으로 보존한다.
+
+원문은 `local-dev-records/sova-dec15-next.dGIJIc/qualified-release-250ms.wN0LuJ/results`에 있다. 실행·업무 보고서 SHA-256은 각각 `95746e9bde1fcfea0cd9e019a72e617264c26f7ed93388048af4b59eb76149d5`, `adf4d0737e5f45f5bb35fd6f3de6bcc0f375c2c7b84acc497a25a316f183a2bc`다.
