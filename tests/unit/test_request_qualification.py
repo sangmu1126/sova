@@ -248,6 +248,50 @@ def test_a_timeout_can_have_committed_and_never_leaks_its_error(journal):
     assert reconcile(journal.snapshot(), observation(journal))["requests"][0]["resolution"] == "UNRESOLVED_COMMIT"
 
 
+def test_upload_journal_keeps_the_registered_offer_and_transport_event(tmp_path):
+    clock = [1_000_000]
+    journal = RequestJournal.create(tmp_path / "uploads.sqlite", run_id="r", tenant_id="t", profile_digest="a" * 64,
+                                    clock=lambda: clock[0], capture_uploads=True)
+    try:
+        with pytest.raises(ValueError, match="must follow its registered offer"):
+            journal.request(INTENT)
+            journal.begin(INTENT.request_id)
+        journal.record_offer(INTENT, offered_ns=2_000_000)
+        with pytest.raises(ValueError, match="only be recorded once"):
+            journal.record_offer(INTENT, offered_ns=1_000_000)
+        with pytest.raises(ValueError, match="must follow its registered offer"):
+            journal.begin(INTENT.request_id)
+        clock[0] = 3_000_000
+
+        def response(request):
+            trace = request.extensions["trace"]
+            clock[0] = 5_000_000
+            trace("http11.send_request_body.complete", {"ignored": "arbitrary"})
+            clock[0] = 7_000_000
+            return httpx.Response(201, json=RECEIPT)
+
+        with httpx.Client(transport=httpx.MockTransport(response)) as transport:
+            sender = OrderHttpClient("https://orders.example", bearer_token="fixture", journal=journal, client=transport)
+            assert sender.submit(INTENT) == 201
+        snapshot = journal.snapshot()
+        assert snapshot["offers"] == [{"request_id": INTENT.request_id, "clock_id": journal.clock_id, "offered_ns": 2_000_000}]
+        assert snapshot["uploads"] == [{"attempt_id": snapshot["attempts"][0]["attempt_id"], "sent_ns": 5_000_000}]
+        assert snapshot["outcomes"][0]["ended_ns"] == 7_000_000
+        with pytest.raises(sqlite3.IntegrityError, match="append only"):
+            journal.db.execute("UPDATE uploads SET sent_ns=0")
+        journal.db.rollback()
+        assert reconcile(snapshot, observation(journal))["counts"]["confirmed_requests"] == 1
+    finally:
+        journal.close()
+    reopened = RequestJournal(journal.path)
+    try:
+        assert reopened.snapshot() == snapshot
+        with pytest.raises(ValueError, match="original clock domain"):
+            reopened.begin(INTENT.request_id)
+    finally:
+        reopened.close()
+
+
 @pytest.mark.parametrize("origin", ["http://10.0.0.1", "https://u:p@example.com", "https://example.com?token=x",
                                    "https://example.com/path", "file:///tmp/order"])
 def test_plaintext_remote_or_credential_origins_are_rejected(journal, origin):

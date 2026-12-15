@@ -16,6 +16,9 @@ import time
 from uuid import uuid4
 
 
+REQUEST_BODY_SENT_EVENTS = frozenset({"http11.send_request_body.complete", "http2.send_request_body.complete"})
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", value):
         raise ValueError("A bounded qualification identifier is required")
@@ -95,6 +98,14 @@ CREATE TABLE outcomes (
  status INTEGER, error TEXT, receipt TEXT);
 """
 
+_UPLOAD_SCHEMA = """
+CREATE TABLE offers (
+ request_id TEXT PRIMARY KEY REFERENCES requests(request_id),
+ clock_id TEXT NOT NULL, offered_ns INTEGER NOT NULL);
+CREATE TABLE uploads (
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), sent_ns INTEGER NOT NULL);
+"""
+
 
 class RequestJournal:
     """Single-tenant/run SQLite file in an owner-controlled local directory.
@@ -121,7 +132,7 @@ class RequestJournal:
             self.scope = json.loads(rows[0][0])
             if set(self.scope) != {"version", "run_id", "tenant_id", "profile_digest"}:
                 raise ValueError("Invalid journal metadata")
-            if type(self.scope["version"]) is not int or self.scope["version"] != 1:
+            if type(self.scope["version"]) is not int or self.scope["version"] not in (1, 2):
                 raise ValueError("Unsupported journal version")
             identifier(self.scope["run_id"])
             identifier(self.scope["tenant_id"])
@@ -132,8 +143,10 @@ class RequestJournal:
             raise
 
     @classmethod
-    def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns):
-        scope = {"version": 1, "run_id": identifier(run_id),
+    def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns, capture_uploads=False):
+        if type(capture_uploads) is not bool:
+            raise ValueError("Explicit upload observation setting required")
+        scope = {"version": 2 if capture_uploads else 1, "run_id": identifier(run_id),
                  "tenant_id": identifier(tenant_id), "profile_digest": profile_digest}
         if not isinstance(profile_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", profile_digest):
             raise ValueError("A SHA-256 profile digest is required")
@@ -142,8 +155,12 @@ class RequestJournal:
         os.close(fd)
         with sqlite3.connect(path) as db:
             db.executescript(_SCHEMA)
+            tables = ("metadata", "requests", "attempts", "outcomes")
+            if capture_uploads:
+                db.executescript(_UPLOAD_SCHEMA)
+                tables += ("offers", "uploads")
             db.execute("INSERT INTO metadata VALUES (?)", (json.dumps(scope, sort_keys=True),))
-            for table in ("metadata", "requests", "attempts", "outcomes"):
+            for table in tables:
                 for verb in ("UPDATE", "DELETE"):
                     db.execute(f"CREATE TRIGGER {table}_{verb} BEFORE {verb} ON {table} "
                                "BEGIN SELECT RAISE(ABORT, 'append only'); END")
@@ -151,6 +168,10 @@ class RequestJournal:
 
     def close(self):
         self.db.close()
+
+    @property
+    def captures_uploads(self):
+        return self.scope["version"] == 2
 
     def _now(self):
         value = self.clock()
@@ -182,6 +203,23 @@ class RequestJournal:
             self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)",
                             (*document.values(), self.clock_id, self._now()))
 
+    def record_offer(self, intent, *, offered_ns):
+        if not self.captures_uploads or type(offered_ns) is not int or not 0 <= offered_ns < 2**63:
+            raise ValueError("A bounded local offer timestamp requires an upload journal")
+        self.request(intent)
+        with self.db:
+            inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
+                SELECT request_id,clock_id,? FROM requests WHERE request_id=? AND clock_id=?
+                AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)
+                ON CONFLICT DO NOTHING RETURNING 1""", (offered_ns, intent.request_id, self.clock_id)).fetchone()
+            if inserted is None:
+                raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
+
+    def upload_timestamp(self):
+        if not self.captures_uploads:
+            raise ValueError("Upload timestamps require an upload journal")
+        return self._now()
+
     def begin(self, request_id, *, kind="submit"):
         if kind not in ("submit", "lookup"):
             raise ValueError("Unknown attempt kind")
@@ -191,6 +229,10 @@ class RequestJournal:
                                   (identifier(request_id),)).fetchone()
         if request is None:
             raise ValueError("Intent must be persisted before transmission")
+        if self.captures_uploads and kind == "submit":
+            offer = self.db.execute("SELECT clock_id,offered_ns FROM offers WHERE request_id=?", (request_id,)).fetchone()
+            if offer is None or offer["clock_id"] != self.clock_id or offer["offered_ns"] > start:
+                raise ValueError("A submission must follow its registered offer in the original clock domain")
         if kind == "lookup" and self.db.execute(
                 "SELECT 1 FROM attempts WHERE request_id=? AND kind='submit' LIMIT 1",
                 (request_id,)).fetchone() is None:
@@ -202,7 +244,7 @@ class RequestJournal:
                             (attempt_id, request_id, kind, self.clock_id, start))
         return attempt_id
 
-    def finish(self, attempt_id, *, status=None, error=None, receipt=None):
+    def finish(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None):
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
             raise ValueError("Invalid HTTP status")
         if error not in (None, "transport_error", "invalid_receipt"):
@@ -219,6 +261,11 @@ class RequestJournal:
         ended = self._now()
         if ended < row["started_ns"]:
             raise ValueError("Monotonic clock regressed")
+        if upload_sent_ns is not None and (
+            not self.captures_uploads or row["kind"] != "submit" or type(upload_sent_ns) is not int
+            or not row["started_ns"] <= upload_sent_ns <= ended
+        ):
+            raise ValueError("Upload timestamp must be from the same submission clock and attempt")
         request = dict(self.db.execute("SELECT * FROM requests WHERE request_id=?",
                                       (row["request_id"],)).fetchone())
         if receipt is not None and measured_receipt(receipt, request, kind=row["kind"], status=status) is None:
@@ -229,6 +276,8 @@ class RequestJournal:
             self.db.execute("INSERT INTO outcomes VALUES (?,?,?,?,?)",
                             (attempt_id, ended, status, error,
                              json.dumps(receipt, sort_keys=True) if receipt is not None else None))
+            if upload_sent_ns is not None:
+                self.db.execute("INSERT INTO uploads VALUES (?,?)", (attempt_id, upload_sent_ns))
 
     def intake_acceptance(self, request_id):
         rows = self.db.execute("""SELECT o.receipt,o.status,r.customer,r.idempotency_key,r.amount
@@ -252,6 +301,8 @@ class RequestJournal:
         try:
             result = {"scope": dict(self.scope), "requests": rows("requests"),
                       "attempts": rows("attempts"), "outcomes": rows("outcomes")}
+            if self.captures_uploads:
+                result.update(offers=rows("offers"), uploads=rows("uploads"))
             for r in result["outcomes"]:
                 r["receipt"] = json.loads(r["receipt"]) if r["receipt"] is not None else None
             return result

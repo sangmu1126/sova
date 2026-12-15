@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from sova.domain.json_documents import json_document
-from sova.qualification.requests import OrderIntent, measured_receipt, receipt_matches
+from sova.qualification.requests import REQUEST_BODY_SENT_EVENTS, OrderIntent, measured_receipt, receipt_matches
 
 
 def fixed_origin(origin):
@@ -120,6 +120,13 @@ class OrderHttpClient:
                    "x-qualification-tenant": self.journal.scope["tenant_id"],
                    "x-qualification-run": self.journal.scope["run_id"],
                    "idempotency-key": intent.idempotency_key, "accept-encoding": "identity"}
+        sent_ns = None
+
+        def trace(event, _details):
+            nonlocal sent_ns
+            if event in REQUEST_BODY_SENT_EVENTS and sent_ns is None:
+                sent_ns = self.journal.upload_timestamp()
+
         try:
             kwargs = {"json": {"customer": intent.customer, "amount": intent.amount}} if kind == "submit" else {
                 "params": {"customer": intent.customer, "idempotency_key": intent.idempotency_key}}
@@ -129,6 +136,8 @@ class OrderHttpClient:
                 path = "/order-intake" if acceptance is None else "/order-intake/" + acceptance
                 if kind == "lookup":
                     kwargs = {}
+            if self.journal.captures_uploads and kind == "submit":
+                kwargs["extensions"] = {"trace": trace}
             with self.client.stream("POST" if kind == "submit" else "GET", self.origin + path,
                                     headers=headers, follow_redirects=False, **kwargs) as response:
                 data = bytearray()
@@ -152,9 +161,10 @@ class OrderHttpClient:
                         receipt = parsed
                     if receipt is None:
                         error = "invalid_receipt"
-                self.journal.finish(attempt, status=response.status_code, error=error, receipt=receipt)
-                return response.status_code
+                status = response.status_code
         except httpx.HTTPError:
             # Do not put tokens, URLs, response bodies or provider errors in the journal.
-            self.journal.finish(attempt, error="transport_error")
+            self.journal.finish(attempt, error="transport_error", upload_sent_ns=sent_ns)
             return None
+        self.journal.finish(attempt, status=status, error=error, receipt=receipt, upload_sent_ns=sent_ns)
+        return status
