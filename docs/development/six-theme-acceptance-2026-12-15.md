@@ -31,4 +31,6 @@ PostgreSQL 복사에는 원본의 단일 스냅샷, 외래 키를 보존하는 �
 
 별도의 Harbor·kind 재검증에서 실제 AWS→Linux VM 이전에 사용한 주문 앱 이미지와 동일한 후보를 실행했다. 승인 없는 변경과 취약한 이미지 복귀를 거부했고 패치 전후 주문·처리·영수증을 대조했다. 모델 제안은 보관한 결과를 사용했다. [주문 앱의 격리 리허설·교체](scanner-backed-remediation-2026-12-08.md#주문-앱의-격리-리허설승인교체-재검증)
 
+전용 Kubernetes에서 API의 특정 발신 연결 차단, 별도 허용 정책으로 다시 열리는 경우, API와 작업자의 부분 격리 및 복구를 실제 연결로 확인했다. 같은 클러스터에서 PostgreSQL 접속 통제 시험 8개를 통과했다. [네트워크 격리와 데이터 접속 제어](../design/security-governance.md#실제-kubernetes에서-선택한-연결의-차단과-복구)
+
 실행 원문, 종료 상태, 명령 결과의 지문은 각 검증 문서에서 연결한다. 개인 환경의 원문은 `local-dev-records/sova-dec15-production-BxRjzDff`에 있다.

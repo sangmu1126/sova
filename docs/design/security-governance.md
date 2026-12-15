@@ -43,6 +43,14 @@ Secret은 값 대신 참조를 기록하고 workload별 최소 접근·회전·�
 
 소유권 변경·정책 교체·원본 준비 실패를 포함한 보안 및 전용 대응 회귀 237개를 통과했다. 로컬 루프백은 실제 HTTP와 감사 기록을 확인했다. 클러스터 배치에서의 정책 관측은 별도 실행으로 기록한다. [격리 readback 회귀](../../tests/security/unit/test_response_selector.py)
 
+### 실제 Kubernetes에서 선택한 연결의 차단과 복구
+
+12월 15일 `5b1ba75`의 전용 kind 클러스터에서 API·작업자·이웃 서비스와 독립 확인 Pod를 실행했다. 확인 요청마다 고유 값을 보내고 응답 Pod의 UID와 같은 값이 돌아오는지 확인했다. API에서 작업자로 가는 접속을 유지하면서 API에서 이웃 서비스로 가는 새 연결만 차단했다. 별도의 허용 정책을 추가하면 해당 연결이 다시 열렸고, 그 정책을 제거하자 다시 차단됐다. 정책 한 건의 존재만으로 연결 차단을 판정할 수 없다는 동작도 실측했다. [Kubernetes NetworkPolicy 적용 방식](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+
+API만 격리했을 때 작업자·이웃 서비스는 응답했다. 작업자까지 격리한 경우에도 독립 확인 Pod에서 이웃 서비스에 접속할 수 있었다. 정책을 제거하면 여섯 경로가 모두 회복됐고 이전과 같은 Pod UID를 확인했다. 시험은 신규 TCP·HTTP 연결을 대상으로 했다. 같은 클러스터에서 PostgreSQL 연결 통제 시험 8개도 통과했다. 등록한 Kubernetes 클러스터 신원, 클라이언트 인증서가 없는 접속의 거부, DB 종료, 전용 노드와 DB 파일 회수를 확인했다.
+
+초기 실행은 OCI 인덱스·ARM64 매니페스트와 이미지 설정의 digest를 혼용해 워크로드 확인 전에 멈췄다. 세 값과 실제 Pod를 별도로 대조한 실행으로 위 결과를 확인했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/kind-verified-oci.rK0Lft`다. 연결 대조 보고서 SHA-256은 `d86413bb6f790a5d54715e08ab4383c86d8f3dc0b8068fe8171896e6aa994a32`, PostgreSQL 시험 보고서는 `5db14ebd76237a4e81907e1ead2850cf6217ec427d73dc62f65262a59a7e1cd9`다. 운영 장비와 외부 인터넷 목적지의 정책 인수는 별도다.
+
 ## 감사와 운영 시험
 
 승인·정책·외부 효과·실제 결과·복구·예외·관리자 접근을 감사 저장소에 연결한다. 서명·보존 잠금·접근 분리·키 회전과 복원 시험을 수행한다. OTel 로그만으로 불변 감사 원장을 대체하지 않는다.
