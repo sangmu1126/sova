@@ -1110,7 +1110,7 @@ def test_workspace_worker_evidence_is_bound_to_plan_and_current_signer(postgres_
         assert client.get(f"{path}/{plan.plan_id}/worker-evidence",
                           headers=issuer.token("another-tenant", "auditor")).status_code == 403
         assert client.get(f"{path}/{plan.plan_id}/worker-evidence",
-                          headers=issuer.token(tenant, "attestor")).status_code == 403
+                          headers=issuer.token(tenant, "ai_invoker")).status_code == 403
 
         handoff_worker._prove(lifecycle, app, newer, obligation, False, {"probe": "within-approved-fixture"})
         assert check(newer)["state"] == "fail"
