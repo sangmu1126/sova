@@ -86,6 +86,9 @@ def test_provider_send_authorization_is_single_use_and_bound_to_the_reservation(
     same_request = {"request_id": "one-provider-attempt", "endpoint": registered.endpoint, "policy": registered.policy}
     ledger.reserve(scope, daily_limit=2, **same_request)
 
+    with pytest.raises(ContractError, match="current reservation and provider attempt"):
+        ledger.record_validated(scope, **same_request)
+
     other_route = _binding(registration | {"environment_id": "other-environment"})
     with pytest.raises(ContractError, match="lacks current authorization"):
         ledger.begin_provider_attempt(other_route.endpoint.scope, request_id=same_request["request_id"],
@@ -109,6 +112,11 @@ def test_provider_send_authorization_is_single_use_and_bound_to_the_reservation(
     receipt = ledger.read_receipt(scope, same_request["request_id"])
     assert receipt["provider_attempt_authorized_at"] == timestamps[0].isoformat()
     assert receipt["state"] == "reserved" and receipt["delivery_confirmed"] is False
+    assert ledger.record_validated(scope, **same_request) >= timestamps[0]
+    receipt = ledger.read_receipt(scope, same_request["request_id"])
+    assert receipt["state"] == "validated" and receipt["delivery_confirmed"] is False
+    with pytest.raises(ContractError, match="current reservation and provider attempt"):
+        ledger.record_validated(scope, **same_request)
     with pytest.raises(RepositoryConflict, match="already reserved"):
         ledger.reserve(scope, daily_limit=2, **same_request)
 

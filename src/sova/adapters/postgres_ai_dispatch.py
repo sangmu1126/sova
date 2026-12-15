@@ -135,8 +135,9 @@ class PostgresAIDispatch:
         return utc(row[0])
 
     def record_validated(self, scope, *, request_id, endpoint, policy):
-        if endpoint.scope != scope:
+        if endpoint.scope != scope or policy.scope != scope:
             raise ContractError("AI response validation crosses request scope")
+        not_before = max(utc(endpoint.observed_at), utc(policy.issued_at))
         deadline = min(utc(endpoint.valid_until), utc(policy.valid_until))
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
@@ -146,17 +147,20 @@ class PostgresAIDispatch:
                    INSERT INTO sova_control.ai_text_validations
                        (tenant_id,application_id,request_id,validated_at)
                    SELECT d.tenant_id,d.application_id,d.request_id,t.at
-                   FROM sova_control.ai_text_dispatches d CROSS JOIN checked_at t
+                   FROM sova_control.ai_text_dispatches d
+                   JOIN sova_control.ai_provider_attempts a USING (tenant_id,application_id,request_id)
+                   CROSS JOIN checked_at t
                    WHERE d.tenant_id=%s AND d.application_id=%s AND d.request_id=%s
-                     AND (d.environment_id=%s OR d.environment_id IS NULL)
+                     AND d.environment_id=%s
                      AND d.endpoint_id=%s AND d.policy_digest=%s AND d.deployment_revision=%s
-                     AND d.reserved_at <= t.at AND t.at < %s
+                     AND d.reserved_at <= a.authorized_at AND %s <= a.authorized_at
+                     AND a.authorized_at <= t.at AND t.at < %s
                    ON CONFLICT DO NOTHING RETURNING validated_at""",
                 (scope.tenant_id, scope.application_id, request_id, scope.environment_id, endpoint.endpoint_id,
-                 policy.fingerprint, endpoint.deployment_revision, deadline),
+                 policy.fingerprint, endpoint.deployment_revision, not_before, deadline),
             ).fetchone()
             if row is None:
-                raise ContractError("AI response validation lacks its current reservation")
+                raise ContractError("AI response validation requires its current reservation and provider attempt")
             return row[0]
 
     def read_receipt(self, scope, request_id):
