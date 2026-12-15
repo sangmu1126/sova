@@ -316,3 +316,9 @@ Object Lock은 `Enabled`라고 응답하지만 버전 보관 경로가 빠진 Ve
 브라우저는 메시지 네 건을 중복 없이 받았고, 종료부터 다음 환경의 첫 메시지까지 정방향 2,046ms, 복귀 2,039ms였다. 사용자를 비활성화하자 연결이 1008로 닫히고 이전 목록을 지웠으며, 원래 주소로 첨부를 조회해도 권한이 거부됐다. 실제 브라우저 시험 한 개와 프런트엔드 회귀 12개를 통과했다. 두 시험 DB와 OpenBao·저장소 시험 자원을 정리했다. 복제와 원복은 전용 DB 운영 도구를 사용했다.
 
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/encrypted-consultation-wss/provision/proof`다. 실행·브라우저·저장소 전환 보고서 SHA-256은 각각 `14e4f6ecfb5a2dd7809e724f2e1bbcc959bcf88b67e9d4c2ee369e839e450dd8`, `7e273d414074c00ec02302b9ea5635d21d60b18e0a0d320f22b3d2aa10d8eb4c`, `81b3ea1012fd4bfa9abafe3a322c3b766dff178dbe7248c30b62bd0a3fda7b14`다.
+
+### 2시간 동안 실제 HTTPS 저장소 자격 회전
+
+`84081a6`의 OpenBao와 전용 Versity 저장소로 암호화 첨부를 7,200초 동안 확인했다. 약 30초 간격으로 읽은 240회가 모두 성공했고 그 사이 저장소 자격을 19회 교체했다. 최장 관측 간격은 30.014초였다. 이 수치는 정해진 관측 시점의 가용성이다. 시험 종료 뒤 전용 저장소 컨테이너와 볼륨이 사라졌음을 확인했다.
+
+원문은 `local-dev-records/sova-dec15-next.dGIJIc/attachment-rotation-soak/long-direct`이며 상태와 시험 XML, 회수 기록 SHA-256은 각각 `c8862b322ef9043e931482886f974aba8d3a9b66a43f90ed84250f52dfa73ae4`, `93e2f6a051ee9500b67e5df0f175be1f7b1913c59d1de1528baf6c09c0fb20ae`, `4e159fc671dea006aede253b0f3fbdb16356a5ae2f2cd958f5d6cfee067a670a`다.
