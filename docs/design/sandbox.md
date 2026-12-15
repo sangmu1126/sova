@@ -168,3 +168,5 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 `a8c01c8`에서는 이전 로컬 모델이 제출한 고정 변경을 다시 Harbor에서 실행했다. 별도 검증기 결과 1.0과 내보낸 Dockerfile 해시를 확인했다. 이어 실제 kind·TLS PostgreSQL의 주문 앱에서 후보의 독립 검증 세 건을 조회했다. 조회는 실행 권한을 발급하지 않았고, 승인 없는 배포와 취약한 이전 이미지로의 원복을 거부했다. 승인 후 실행한 이미지 digest가 후보와 일치했고 기존·신규 주문 각각 한 건과 업무 처리·영수증을 대조했다. 처음 이어서 실행할 때 보조 스크립트에 실행 권한이 없어 멈췄다. 같은 승인된 Harbor 결과로 셸에서 시작해 시험을 완료했고 전용 DB와 클러스터를 제거했다. 새 모델 호출은 없었다.
 
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/harbor-independent-current/rollout/qualification`이다. 실행 보고서와 업무 검증 보고서 SHA-256은 `eece7e9732f8dfdcd246e38a88f68521198353498a4b7ac5c2fc9627fdf08382`, `df23a4838f31c12c2e9063d513ce1ac776e76a895aac28ce62f916277abadc0f`다. 독립 Harbor 실행 SHA-256은 `37b8808f5a0dd9d51ee7bcf988e422985200caa00ad426e9054fe4f5e1af3d91`이다.
+
+`23e202f`에서 독립 검증자의 신뢰 기간을 줄이면 이전 근거가 새 기간을 넘을 때 접근과 실행을 거부하는지 확인했다. 더 짧은 기간에 맞춰 새로 서명해야 다시 읽을 수 있고, API의 유효 기한도 줄어든 시각과 일치했다. 콘솔은 후보 상태를 주기적으로 확인하고 최신 근거가 없으면 통과 표시를 지운다. 실제 TLS PostgreSQL 시험 여덟 건과 콘솔 시험 146개가 통과했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/harbor-trust-retry/results/run.json`의 SHA-256은 `c0a7ebee86b5a202791a55798838ee4d0d131f19a3903b792bcda6bf4df84636`다.

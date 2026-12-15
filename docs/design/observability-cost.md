@@ -280,3 +280,13 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 같은 리비전에서 실제 Collector·Prometheus 저장 시험 2개와 Alertmanager 전달 시험 2개가 통과했다. DB 연결과 첨부 읽기 장애 각각에서 mTLS 수신기의 최초 HTTP 503, 재전송 HTTP 204, 복구 알림 HTTP 204를 확인했다. 앱별 관측 API에서는 복구 뒤 활성 경보가 비어 있었다. 시험 자격으로 운영 합격을 발행하지 않았으며 전용 DB·컨테이너·네트워크를 회수했다. 실행 보고서 SHA-256은 `c94419b5cc00027242fcc4d147dd3aef652c153484118003769034e0f426b48f`, `a49e9f8bf611da0aa8e1d8e2adc9b3deb565475a95efe33d7727d74f4a28f10e`다.
 
 `46c0726`부터 Prometheus가 조회 시 반환하는 시각과 계측 원본 시각을 함께 읽는다. 등록 범위의 표본이 오래됐거나 둘 이상의 원본과 연결되면 그 환경을 미확인으로 표시한다. `a03168b`의 콘솔은 원본 표본과 발행 등록 중 먼저 만료되는 시각을 반영한다. `eb03107`에서 실제 Collector·Prometheus의 양쪽 환경 검사 두 건, `902c670`에서 실제 Alertmanager의 DB 연결·첨부 읽기 경보 전달 두 건이 통과했다. 첨부 시험은 새 조회 형식에 맞춰 시험 도구를 고친 뒤 다시 실행했고, 발행 중단 후 남은 표본이 원본 시각 기준으로 만료되는 것도 확인했다. 전용 DB를 제거했다. 보고서는 `local-dev-records/sova-dec15-next.dGIJIc`의 `metrics-original-sample/collector/run.json`과 `metrics-alert-retry/alert-delivery/run.json`이며 SHA-256은 각각 `66b09b228721cbc9547dae09ddf482da40520f773be48b4c5a07ee9b7d78488d`, `37f9ae64f8ea8baabadd61039d1dfff4efaf1115d87e96d7cfa7847d44f64892`다.
+
+### 동일 이전의 전후 서비스 수준 근거
+
+서비스 계약의 `availability.post_change_slo`를 사용하면 안정화 단계에서 등록한 요청 검사의 SHA-256, 같은 길이의 양쪽 측정 구간, 최소 요청 수, 최대 오류 비율, 지정 지연 이내 성공 비율, 허용 트래픽 감소율을 확인한다. 요청 건수의 비율은 정수로 비교한다. 이전 전 측정은 쓰기 정지 전에 끝나야 하고, 이전 후 측정은 제어 원장이 트래픽 전환을 확인한 뒤 시작해야 한다. 보안 보류를 해제하면 목적지 구간을 다시 측정한다. 고객 요청과 응답 본문은 검증 API에 올리지 않고, 별도 원문의 해시와 집계값을 서명한다. [Google SRE 모니터링](https://sre.google/sre-book/monitoring-distributed-systems/) · [Prometheus 분포와 임계값](https://prometheus.io/docs/practices/histograms/)
+
+`1f5ad00`의 실제 TLS 주문 앱과 독립 TLS PostgreSQL에서는 출발지와 목적지에서 같은 기존 주문을 10초씩 열 번 읽었다. 각각 10건이 500ms 이내에 성공했고 오류는 0건이었다. 다른 구간을 서명하면 안정화가 보류됐고, 보류 해제 직후에는 이전 목적지 측정을 다시 서명해도 통과하지 않았다. 목적지를 다시 측정한 뒤에만 전체 실행을 검증했다. 같은 시험에서 쓰기 정지 중 접수된 신규 주문과 두 건의 클라이언트 영수증을 독립 DB에서 대조했다. 운영 고객 트래픽의 지연·오류율이나 실제 청구 절감액은 이 시험의 범위 밖이다. 프로그램 회귀 여섯 건을 통과했고 시험 DB를 회수했다.
+
+처음 안정화 경계 시험의 비교 시각에는 보안 보류 해제 전 데이터가 섞여, 더 앞선 보안 검사에서 차단됐다. 기준 시각을 해제 뒤 실제 경로 관측으로 수정해 두 경계를 각각 검증했다. 두 실제 측정의 SHA-256은 `93fd0e952d1e33110fa042d455bd49871fa1750e63d6fef7ea4cd2b492e236f0`, `48018e95d6eee5539d11f95244c2da563a43310329c5599fa91761e7dcccf9d0`이다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/slo-live-retry/results`이고 실행 보고서 SHA-256은 `ec5a3b91a50530ae6c49f39ef19be3c24b7a9287124cdbe1f9f19a245c91c501`이다.
+
+`1b4c1ad`의 실제 Chromium·Keycloak·TLS PostgreSQL에서는 서명된 시험 자료의 전환 전후 요청·오류·기준 이내 성공을 같은 계획의 비용·횡단 관측 항목에서 확인했다. 브라우저 흐름은 집계값 표시와 인증 범위를 검증했으며, 위 실제 주문 측정과는 별도 실행이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/slo-browser/results/run.json`의 SHA-256은 `decc0e64beada6a44ab3d2c2bdf166f51d889970f1c1972a50f55bedb21c0930`이다.
