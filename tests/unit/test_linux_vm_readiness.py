@@ -61,6 +61,21 @@ def test_readiness_checks_freshness_and_private_file_permissions(runtime):
     assert len(seen) == 1
 
 
+def test_plan_with_an_index_requires_the_observed_runtime_manifest(runtime):
+    doc, report, observer, binding, _, seen = runtime
+    manifest = "sha256:" + "c" * 64
+    plan = binding | {"image_manifest_digest": manifest}
+    for observation in (doc, doc | {"image_manifest_digest": binding["image_id"]}):
+        report.write_text(json.dumps(observation))
+        passed, evidence = observer.measure("tenant", "orders", plan)
+        assert not passed and evidence["reason"] == "vm_observation_missing_invalid_or_stale"
+    assert not seen
+    report.write_text(json.dumps(doc | {"image_manifest_digest": manifest}))
+    passed, evidence = observer.measure("tenant", "orders", plan)
+    assert passed and evidence["image_manifest_digest"] == manifest
+    assert len(seen) == 1
+
+
 def test_private_edge_cannot_return_the_source_even_with_the_same_image(runtime, monkeypatch):
     doc, report, observer, binding, _, _ = runtime
     report.write_text(json.dumps(doc))

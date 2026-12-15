@@ -64,6 +64,64 @@ def test_expiry_holds_before_runtime_contact(registration):
         runtime.prepare()
 
 
+@pytest.mark.parametrize("case", ["valid", "wrong-preloaded", "missing-preloaded", "wrong-created", "missing-created"])
+def test_vm_starts_only_the_registered_platform_manifest(registration, monkeypatch, case):
+    document, profile, clock = registration
+    manifest = "sha256:" + "3" * 64
+    profile = replace(profile, versions=(*profile.versions, ("oci-image", document["image_id"]),
+                                         ("oci-manifest", manifest)))
+    runtime = LinuxVmOciRuntime(document | {"profile_digest": profile.fingerprint}, profile, clock=clock)
+    assert runtime.manifest == manifest
+    with pytest.raises(ContractError, match="distinct runtime manifest"):
+        invalid = replace(profile, versions=(*profile.versions[:-1], ("oci-manifest", document["image_id"])))
+        LinuxVmOciRuntime(document | {"profile_digest": invalid.fingerprint}, invalid, clock=clock)
+    descriptor = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": manifest}
+    image = {"Id": manifest, "Os": "linux", "Architecture": "arm64", "Config": {}, "Descriptor": descriptor}
+    identity = "4" * 64
+    observed = {
+        "Id": identity, "Name": "/" + runtime.name, "Image": document["image_id"],
+        "ImageManifestDescriptor": descriptor, "State": {"Status": "created", "Running": False},
+        "Config": {"Labels": runtime.labels, "User": "10001:10001"},
+        "HostConfig": {"ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"], "PidsLimit": 64,
+                       "Memory": 256 * 1024 * 1024, "NanoCpus": 10**9, "SecurityOpt": ["no-new-privileges"],
+                       "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}]},
+                       "NetworkMode": "owned-net", "RestartPolicy": {"Name": "no"}},
+        "NetworkSettings": {"Networks": {}},
+    }
+    changed_descriptor = descriptor | {"digest": document["image_id"]}
+    if case.endswith("preloaded"):
+        image["Descriptor"] = changed_descriptor if case.startswith("wrong") else None
+    if case.endswith("created"):
+        observed["ImageManifestDescriptor"] = changed_descriptor if case.startswith("wrong") else None
+    calls = []
+
+    def inspect(*args):
+        if args[0] == "image":
+            assert args == ("image", "inspect", "--platform", "linux/arm64", document["image_id"])
+            return image
+        assert args == ("container", "inspect", identity)
+        return observed
+
+    def docker(*args):
+        calls.append(args)
+        return identity
+
+    monkeypatch.setattr(runtime, "_host_and_network", lambda: "owned-net")
+    monkeypatch.setattr(runtime, "_container", lambda: None)
+    monkeypatch.setattr(runtime, "_document", inspect)
+    monkeypatch.setattr(runtime, "_docker", docker)
+    monkeypatch.setattr(runtime, "inspect", lambda: {"observed": True})
+    if case == "valid":
+        assert runtime.prepare() == {"observed": True}
+        assert calls[0][-1] == document["image_id"] and "--platform" in calls[0]
+        assert calls[1] == ("container", "start", identity)
+    else:
+        with pytest.raises(ContractError, match="platform manifest is missing or differs"):
+            runtime.prepare()
+        assert len(calls) == int(case.endswith("created"))
+        assert all(args[:2] != ("container", "start") for args in calls)
+
+
 @pytest.mark.parametrize("alteration, expected", [
     ("wrong_version", "version differs"), ("wrong_owner", "application-owned"),
     ("masquerade", "application-owned"), ("unsafe_volume", "configuration volume"),

@@ -422,11 +422,17 @@ def compile_revision(
         if assessment["status"] != "QUALIFIED_CANDIDATE" and not missing:
             blockers.append(_blocker("C3", assessment["reason"]))
 
-    if target.compute_backend == LINUX_VM_OCI and (
-        target.provider != Provider.ON_PREM
-        or re.fullmatch(r"sha256:[0-9a-f]{64}", dict(target.versions).get("oci-image", "")) is None
-    ):
-        blockers.append(_blocker("C4", "LINUX_VM_TARGET_IMAGE_BINDING_REQUIRED"))
+    if target.compute_backend == LINUX_VM_OCI:
+        versions = dict(target.versions)
+        image = versions.get("oci-image", "")
+        manifest_digest = versions.get("oci-manifest")
+        if target.provider != Provider.ON_PREM or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            blockers.append(_blocker("C4", "LINUX_VM_TARGET_IMAGE_BINDING_REQUIRED"))
+        if manifest_digest is not None and (
+            manifest_digest == image or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_digest)
+            or target.architecture not in {"arm64", "amd64"}
+        ):
+            blockers.append(_blocker("C4", "LINUX_VM_TARGET_MANIFEST_BINDING_INVALID"))
 
     # C4: decidable constraints. Unreconcilable external effects cannot be
     # executed unattended (§14.3, §17.4); they need a remediation first.
@@ -541,6 +547,8 @@ def _freeze(contract, snapshot, boundary, manifest, qualification, source, targe
     ids = plan_step_ids(template, boundary["unit_digest"])
     obligations = _obligations(spec, template, identity_unit=identity_unit)
     if target.compute_backend == LINUX_VM_OCI:
+        versions = dict(target.versions)
+        manifest_binding = {"image_manifest_digest": versions["oci-manifest"]} if "oci-manifest" in versions else {}
         # Measure before progress can reach source quiescence and again at the
         # platform-owned intent step, before the worker can enable target writes.
         for name, step in (
@@ -553,7 +561,8 @@ def _freeze(contract, snapshot, boundary, manifest, qualification, source, targe
                 "required_at": step,
                 "environment_id": target.profile_id,
                 "profile_digest": target.fingerprint,
-                "image_id": dict(target.versions)["oci-image"],
+                "image_id": versions["oci-image"],
+                **manifest_binding,
                 "app_side": "source" if failback else "target",
             })
     # §14.4: existing automation that writes a member must be verifiably paused

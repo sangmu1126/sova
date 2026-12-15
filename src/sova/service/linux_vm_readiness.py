@@ -27,6 +27,7 @@ _SCOPE = ("tenant_id", "application_id", "environment_id")
 _REPORT = {*_SCOPE, "compute_backend", "profile_digest", "image_id",
            "container_state", "health_status", "engine_health", "runtime_healthy", "observed_at",
            "authorizes_execution"}
+_MANIFEST = "image_manifest_digest"
 _MAX_AGE = timedelta(seconds=60)
 _READ_SECONDS = 3
 _MAX_BODY = 4096
@@ -80,9 +81,11 @@ class LinuxVmReadiness:
 
     def measure(self, tenant, application, obligation):
         result = {"probe": VM_READINESS, "environment_id": obligation["environment_id"]}
+        required_fields = _REPORT | {_MANIFEST} if _MANIFEST in obligation else _REPORT
         try:
             report = json_document(private_text(self.spec["observation_file"], limit=8192))
-            if type(report) is not dict or report.keys() != _REPORT:
+            if (type(report) is not dict or report.keys() != required_fields
+                    or (_MANIFEST in obligation and report[_MANIFEST] != obligation[_MANIFEST])):
                 raise ContractError("Invalid operator observation")
             seen = utc(datetime.fromisoformat(report["observed_at"]))
             checked_at = utc(self.clock())
@@ -112,6 +115,7 @@ class LinuxVmReadiness:
         if not seen <= utc(self.clock()) < seen + _MAX_AGE:
             return False, {**result, "reason": "vm_observation_expired_during_probe"}
         return True, {**result, "http_status": status, "vm_observed_at": seen.isoformat(),
+                      **({_MANIFEST: report[_MANIFEST]} if _MANIFEST in report else {}),
                       "profile_digest": obligation["profile_digest"], "image_id": image,
                       "app_side": side, "peer_binding": "pinned_address" if self.extensions else "registered_hostname"}
 

@@ -269,7 +269,8 @@ def test_snapshot_cdc_measures_target_controls_after_the_initial_sync(now):
     assert at[restore["still_valid_at"]] == "record_activation_intent"
 
 
-def test_native_vm_plan_requires_measured_runtime_before_activation(world):
+@pytest.mark.parametrize("indexed", [False, True])
+def test_native_vm_plan_requires_measured_runtime_before_activation(world, indexed):
     from sova.domain.contracts import canonical_json
     from sova.domain.environments import LINUX_VM_OCI, VM_READINESS
     from sova.domain.handoff_authority import EffectOutcome, HandoffState, complete_operation, start
@@ -281,6 +282,11 @@ def test_native_vm_plan_requires_measured_runtime_before_activation(world):
     assert "LINUX_VM_TARGET_IMAGE_BINDING_REQUIRED" in codes(compile_(world, target=vm))
     image = "sha256:" + "a" * 64
     vm = replace(vm, versions=(*vm.versions, ("oci-image", image)))
+    if indexed:
+        shared_pin = replace(vm, versions=(*vm.versions, ("oci-manifest", image)))
+        assert "LINUX_VM_TARGET_MANIFEST_BINDING_INVALID" in codes(compile_(world, target=shared_pin))
+        manifest = "sha256:" + "b" * 64
+        vm = replace(vm, versions=(*vm.versions, ("oci-manifest", manifest)))
     proof = replace(world["qualification"], target_profile_digest=vm.fingerprint)
     world["sign"](proof)
     result = compile_(world, target=vm, qualification=proof)
@@ -293,6 +299,9 @@ def test_native_vm_plan_requires_measured_runtime_before_activation(world):
     }
     for o in vm_obligations:
         assert o["image_id"] == image and o["profile_digest"] == vm.fingerprint
+        assert ("image_manifest_digest" in o) is indexed
+        if indexed:
+            assert o["image_manifest_digest"] == manifest
         assert o["app_side"] == "target"
         assert o["id"] in steps[o["required_at"]]["required_evidence"]
     frozen = PlanRevision(canonical_json(plan, limit=MAX_PLAN_BYTES))

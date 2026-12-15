@@ -24,6 +24,7 @@ SCOPE_FIELDS = ("tenant_id", "application_id", "environment_id")
 _SCOPE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _ID = re.compile(r"[0-9a-f]{64}")
 _IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
+_OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 _DAEMON_ID = re.compile(r"[A-Za-z0-9:_-]{1,128}")
 _HEALTH_PATH = re.compile(r"/[A-Za-z0-9/_-]{1,63}")
 _MEMORY = 256 * 1024 * 1024
@@ -33,6 +34,12 @@ _HEALTH_TIMEOUT_NS = 10**10
 def _has_engine_healthcheck(config):
     tokens = (config.get("Healthcheck") or {}).get("Test") or ()
     return bool(tokens and tokens[0] != "NONE")
+
+
+def _manifest_digest(descriptor):
+    if type(descriptor) is dict and descriptor.get("mediaType") == _OCI_MANIFEST:
+        return descriptor.get("digest")
+    return None
 
 
 class LinuxVmOciRuntime:
@@ -59,6 +66,13 @@ class LinuxVmOciRuntime:
                              ("daemon_id", _DAEMON_ID), ("health_path", _HEALTH_PATH)):
             if type(document[key]) is not str or not pattern.fullmatch(document[key]):
                 raise ContractError(f"Invalid VM runtime {key}")
+        versions = dict(profile.versions)
+        self.manifest = versions.get("oci-manifest")
+        if self.manifest is not None and (
+            not _IMAGE.fullmatch(self.manifest) or self.manifest == document["image_id"]
+            or versions.get("oci-image") != document["image_id"]
+        ):
+            raise ContractError("Exact OCI index and distinct runtime manifest required")
         for key in ("host_port", "container_port"):
             if type(document[key]) is not int or not 1024 <= document[key] <= 65535:
                 raise ContractError("Registered unprivileged TCP ports required")
@@ -188,6 +202,8 @@ class LinuxVmOciRuntime:
                 or observed.get("Image") != spec["image_id"]
                 or any((config.get("Labels") or {}).get(key) != val for key, val in self.labels.items())):
             raise ContractError("Existing VM workload image or ownership differs")
+        if self.manifest is not None and _manifest_digest(observed.get("ImageManifestDescriptor")) != self.manifest:
+            raise ContractError("Running VM platform manifest is missing or differs")
         if (config.get("User") != "10001:10001" or host.get("ReadonlyRootfs") is not True
                 or host.get("Privileged") is not False or host.get("CapDrop") != ["ALL"]
                 or host.get("CapAdd") or not set(host.get("SecurityOpt") or ()).intersection(
@@ -217,13 +233,18 @@ class LinuxVmOciRuntime:
         config_volume = spec["config_volume"]
         current = self._container()
         if current is None:
-            image = self._document("image", "inspect", spec["image_id"])
-            if (image.get("Id") != spec["image_id"] or image.get("Os") != "linux"
+            platform_args = ("--platform", f"linux/{self.profile.architecture}") if self.manifest else ()
+            image = self._document("image", "inspect", *platform_args, spec["image_id"])
+            expected_image_id = self.manifest or spec["image_id"]
+            if (image.get("Id") != expected_image_id or image.get("Os") != "linux"
                     or image.get("Architecture") != self.profile.architecture
                     or image["Config"].get("Volumes")):
                 raise ContractError("Preloaded native image without implicit volumes required")
+            if self.manifest is not None and _manifest_digest(image.get("Descriptor")) != self.manifest:
+                raise ContractError("Preloaded native VM platform manifest is missing or differs")
             args = [
                 "container", "create", "--name", self.name, "--pull", "never",
+                *platform_args,
                 "--network", spec["network_id"], "--restart", "no",
                 "--user", "10001:10001", "--read-only", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges=true", "--pids-limit", "64",
@@ -286,6 +307,7 @@ class LinuxVmOciRuntime:
         return {
             **self.scope, "compute_backend": BACKEND, "profile_digest": self.profile.fingerprint,
             "image_id": observed["Image"] if observed else None,
+            **({"image_manifest_digest": self.manifest if observed else None} if self.manifest else {}),
             "container_state": current, "health_status": health_status, "engine_health": engine_health,
             "runtime_healthy": (
                 current == "running" and engine_health in {"healthy", "not_configured"}
