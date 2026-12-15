@@ -8,7 +8,7 @@ import pytest
 from sova.adapters.sandbox.harbor import review_exported_harbor_candidate
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.sandbox import SandboxRequest
-from sova.adapters.sandbox.oci_image import image_identity
+from sova.adapters.sandbox.oci_image import image_identity, image_index_identity
 from sova.adapters.sandbox.trivy_image import (
     project_alpine_python_scan, project_debian_python_scan, project_go_scan, verify_scratch_go_scan,
 )
@@ -58,6 +58,49 @@ def test_oci_identity_refuses_a_symlink_and_an_ambiguous_index(tmp_path, layout)
     (tmp_path / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [manifest, manifest]}))
     with pytest.raises(ContractError, match="One platform"):
         image_identity(tmp_path, architecture="arm64")
+
+
+@pytest.mark.parametrize("case", ["registered", "unregistered", "duplicate-architecture", "wrong-variant",
+                                   "artifact", "misdeclared-platform", "different-index"])
+def test_oci_index_binds_every_platform_to_the_registered_child_manifest(tmp_path, layout, case):
+    arm, _, layer = layout
+
+    def write(kind, value):
+        encoded = json.dumps(value).encode()
+        fingerprint = hashlib.sha256(encoded).hexdigest()
+        (layer.parent / fingerprint).write_bytes(encoded)
+        return {"mediaType": "application/vnd.oci.image." + kind, "size": len(encoded), "digest": "sha256:" + fingerprint}
+
+    arm_manifest = json.loads((layer.parent / arm["digest"][7:]).read_bytes())
+    amd_config = write("config.v1+json", {"os": "linux", "architecture": "arm64" if case == "misdeclared-platform" else "amd64",
+        "rootfs": {"type": "layers", "diff_ids": ["sha256:" + "2" * 64]}})
+    amd = write("manifest.v1+json", arm_manifest | {"config": amd_config})
+    amd_layout = {"os": "linux", "architecture": "arm64" if case == "duplicate-architecture" else "amd64"}
+    if case == "wrong-variant":
+        amd_layout["variant"] = "v4"
+    manifests = [arm | {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}}, amd | {"platform": amd_layout}]
+    if case == "artifact":
+        manifests[-1]["artifactType"] = "application/example"
+    parent = write("index.v1+json", {"schemaVersion": 2, "manifests": manifests})
+    (tmp_path / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [parent]}))
+    platforms = {"arm64": arm["digest"], "amd64": amd["digest"]}
+    if case == "unregistered":
+        platforms["amd64"] = "sha256:" + "c" * 64
+    index_digest = "sha256:" + "d" * 64 if case == "different-index" else parent["digest"]
+    if case != "registered":
+        with pytest.raises(ContractError):
+            image_index_identity(tmp_path, index_digest=index_digest, platforms=platforms)
+        return
+
+    report = image_index_identity(tmp_path, index_digest=index_digest, platforms=platforms)
+    assert report["index_digest"] == parent["digest"] and report["authorizes_execution"] is False
+    assert {arch: child["manifest_digest"] for arch, child in report["platforms"].items()} == platforms
+    assert report["platforms"]["amd64"]["config_digest"] == amd_config["digest"]
+    with pytest.raises(ContractError, match="descriptor"):
+        image_identity(tmp_path, architecture="arm64")
+    layer.write_bytes(b"Fixture-layer-content")
+    with pytest.raises(ContractError, match="digest differs"):
+        image_index_identity(tmp_path, index_digest=index_digest, platforms=platforms)
 
 
 @pytest.mark.parametrize("replace_directory", [False, True])
