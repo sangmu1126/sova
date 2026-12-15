@@ -9,6 +9,40 @@ import { CostComparison, checkCostComparison } from "./CostComparison";
 import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
 import { CloudOperations } from "./CloudOperations";
+import { checkOrderQueue, OrderQueue } from "./OrderQueue";
+
+it("keeps order queue counts out of expired and unverified views", () => {
+  const at = Date.parse("2026-12-15T00:00:00Z");
+  const scope = {
+    source: "prometheus_order_intake",
+    authorizes_execution: false,
+    environment_id: "onprem-vm",
+  };
+  const counts = {
+    accepted_orders: 5,
+    review_orders: 0,
+    confirmed_orders: 31,
+    oldest_accepted_seconds: 0.5,
+  };
+  const valid = checkOrderQueue({
+    ...scope,
+    ...counts,
+    state: "observed",
+    observed_at: new Date(at).toISOString(),
+    valid_until: new Date(at + 5000).toISOString(),
+  });
+  expect(
+    renderToStaticMarkup(createElement(OrderQueue, { data: valid, tick: at })),
+  ).toContain("31건");
+  const expired = renderToStaticMarkup(
+    createElement(OrderQueue, { data: valid, tick: at + 5000 }),
+  );
+  expect(expired).toContain("유효 기간 만료");
+  expect(expired).not.toContain("31건");
+  expect(() =>
+    checkOrderQueue({ ...scope, ...counts, state: "unavailable" }),
+  ).toThrow();
+});
 
 it("projects registered Prometheus counters and hides them after expiry", () => {
   const at = Date.parse("2026-12-07T00:00:00Z");

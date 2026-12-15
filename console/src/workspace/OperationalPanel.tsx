@@ -18,6 +18,8 @@ import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import type { WorkloadHealthFrame } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
 import type { PrometheusSamplesFrame } from "./PrometheusSamples";
+import { checkOrderQueue, OrderQueue } from "./OrderQueue";
+import type { OrderQueueFrame } from "./OrderQueue";
 import { ProgramReadiness } from "../components/ProgramReadiness";
 
 type Frame = {
@@ -51,6 +53,7 @@ type Observations = {
   focus_billing?: FocusBillingFrame;
   workload_health?: WorkloadHealthFrame;
   prometheus_samples?: PrometheusSamplesFrame;
+  order_intake?: OrderQueueFrame;
 };
 export function checkedObservations(
   raw: unknown,
@@ -117,6 +120,7 @@ export function checkedObservations(
     checkWorkloadHealth(value.workload_health);
   if (value.prometheus_samples !== undefined)
     checkPrometheusSamples(value.prometheus_samples);
+  if (value.order_intake !== undefined) checkOrderQueue(value.order_intake);
   return value;
 }
 
@@ -176,6 +180,10 @@ export function OperationalPanel({
           }
           if (result.cost_comparison?.placement_review?.status === "candidate")
             delay = Math.min(delay, 7000);
+          if (result.order_intake?.state === "observed") {
+            const expiry = Date.parse(result.order_intake.valid_until);
+            delay = Math.max(2000, Math.min(delay, expiry - Date.now()));
+          }
         }
       } catch {
         if (active) {
@@ -253,6 +261,9 @@ export function OperationalPanel({
           )}
           {value.prometheus_samples && (
             <PrometheusSamples data={value.prometheus_samples} tick={tick} />
+          )}
+          {value.order_intake && (
+            <OrderQueue data={value.order_intake} tick={tick} />
           )}
           {(!value.cross_cloud || value.health.state !== "unavailable") && (
             <>
