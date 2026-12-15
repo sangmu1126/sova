@@ -242,7 +242,8 @@ def main(argv=None):
         help="Exact locked pool package directory, if installed separately",
     )
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--profile", choices=("moderate", "high", "double-rate"), default="high")
+    parser.add_argument("--profile", choices=tuple(profile for profile in INTAKE_LOAD_PROFILES if profile != "baseline"),
+                        default="high")
     parser.add_argument("--suite",
                         choices=("intake", "intake-status", "authority", "journey", "history", "service-runtime",
                                  "ai-upgrade", "ai-model",
@@ -350,6 +351,8 @@ def main(argv=None):
                     "or role_bound_durable_intake or status_batch or conflicting_role_defaults "
                     "or scope_policy_upgrade or preserves_the_case or http_accepts_while or restart_recovers "
                     "or retry_near_intake_deadline")
+        count, interval = INTAKE_LOAD_PROFILES[args.profile]
+        suite_timeout = max(suite_timeout, int(count * interval) + 180)
     elif args.suite == "intake-status":
         tests = ("tests/integration/test_order_intake.py",)
         selector = "status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline"
