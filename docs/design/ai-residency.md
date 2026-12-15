@@ -233,4 +233,8 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 
 `4778041`부터 Gemini와 Azure는 요청 후 추론 자격·정책·엔드포인트의 유효기간을 다시 확인한다. Azure에는 등록한 Private Link 설정의 유효기간도 적용한다. vLLM과 llama.cpp도 응답을 읽은 직후 정책과 엔드포인트의 유효기간을 확인한다. 실제 로컬 API와 PostgreSQL, 합성 Gemini·Azure 응답으로 자격이 만료된 응답 두 건을 HTTP 422로 차단하고 같은 요청 ID의 재전송을 거부했다. 별도 실제 TLS 응답 서버에서는 정책 만료 뒤 들어온 결과를 폐기했다. 이전 리비전은 세 응답 모두를 반환했다. 수정 리비전에서 전송 시험 31개가 통과했고 로컬 DB를 회수했다. 새 관리형 모델 호출은 없었다. 실패 시험 SHA-256은 `8d8526065bff2da9eacb3d639a2db9b57fa9d2bf60cdce43c45b503bbc03307d`, 수정 리비전의 실행 보고서는 `96fcc8d1426cfd215572b112e027003c96c2cefed194224f4fb3619ac183a37a`다.
 
+`cb9120c`는 모델 연결 직전에 제어 DB의 현재 시각과 요청 예약을 확인한다. 테넌트·앱·환경·엔드포인트·정책·배포가 맞아야 한다. 정책이나 엔드포인트가 DB 시각 기준으로 만료됐거나 DB 조회가 실패하면 텍스트를 보내지 않는다. 수송 시간 제한에는 서비스와 DB 중 더 늦은 시각을 사용한다.
+
+서비스 시계를 30초 늦춘 전용 시험에서 정책 만료와 엔드포인트 만료를 각각 검사했다. 수정 전에는 두 요청이 모의 공급자에 전달된 뒤 검증 기록 저장에서 거부됐다. 수정 뒤에는 호출 전에 거부했고 요청당 예약 한 건만 남았다. 실제 TLS PostgreSQL과 로컬 HTTPS 전송 회귀 33개가 통과했고 전용 DB를 회수했다. 실행 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/ai-database-clock-fixed/results/run.json`이고 SHA-256은 `d1ed6a14f2d9188225a85e05c242124c215f6bb42501ccde6dda7ad1e32c5be7`다. 관리형 모델 신규 호출은 없었다.
+
 `8976125`에서 로컬 TLS와 합성 공급자 응답을 통한 전송·시간·데이터 위치 시험 31개를 다시 통과했다. 고정 소스 변경과 시험 건너뜀이 없었다. 이번 재검증의 관리형 모델 요청은 없었다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/latest-ai-transport.NVOtem/results/run.json`의 SHA-256은 `b76b9c3e0282427047d78a5f845e5c6906254a5d247e138d05d5eb5c09f07b55`다.
