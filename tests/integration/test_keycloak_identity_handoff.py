@@ -6,14 +6,15 @@ and a back-office client whose service account may manage users (another
 registered writer). Every write attempt creates a real account and removes it.
 """
 
+import json
 from uuid import uuid4
 
 from adapter_conformance import HandoffAdapterConformance, apply, readback
 from identity_world import BACKOFFICE, IdentityWorld
 import pytest
 
-from sova.adapters.keycloak_identity_handoff import PREFENCE
-from sova.domain.contracts import EffectStatus
+from sova.adapters.keycloak_identity_handoff import PREFENCE, _Side
+from sova.domain.contracts import ContractError, EffectStatus
 
 pytestmark = pytest.mark.keycloak
 @pytest.fixture
@@ -45,6 +46,38 @@ def test_an_abort_restores_every_source_writer(identity_world):
     world.adapter().restore_source()  # idempotent
     attributes = world._call("source", "GET", "").get("attributes") or {}
     assert not attributes.get(PREFENCE)
+
+
+def test_abort_readback_keeps_pre_fence_authorizations_after_a_lost_response(identity_world, monkeypatch):
+    world = identity_world
+    adapter = world.adapter()
+    world._call("source", "PUT", "", {"attributes": {"sova-fixture-config": "preserve"}})
+    for action in ("stage_target", "pause_admission"):
+        apply(adapter, action)
+    with adapter.source.admin.session() as contents:
+        before = json.loads(contents.get("")["attributes"][PREFENCE])
+    assert any(role["name"] == "manage-users" for role in before["writer_bindings"][BACKOFFICE]["roles"])
+    original = _Side.revoke_writers
+
+    def response_lost(side, *args, **kwargs):
+        original(side, *args, **kwargs)
+        raise ConnectionError("Fixture lost confirmation of completed writer fencing")
+
+    with monkeypatch.context() as interrupt:
+        interrupt.setattr(_Side, "revoke_writers", response_lost)
+        with pytest.raises(ConnectionError):
+            apply(adapter, "fence_source_writes")
+    assert not world.can_write("source", "other")
+    world.move_route("target")
+    with pytest.raises(ContractError, match="original route"):
+        adapter.restore_source()
+    world.move_route("source")
+    adapter.restore_source()
+    assert adapter.source_restored()[0]
+    assert world._call("source", "GET", "")["attributes"]["sova-fixture-config"] == "preserve"
+    with adapter.source.admin.session() as realm:
+        original(adapter.source, realm, (BACKOFFICE,))
+    assert not adapter.source_restored()[0]
 
 
 def test_brokered_sign_ups_keep_the_fence_unconfirmed(identity_world):

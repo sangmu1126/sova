@@ -55,6 +55,7 @@ ACTIONS = frozenset({"stage_target", "verify_return_target", "start_sync", "paus
                      "verify_final_state", "activate_target", "commit_route"})
 SYNC_MARK = "sova.identity.sync_started"
 PREFENCE = "sova.identity.prefence"
+RESTORED = "sova.identity.source_restored"
 SELF_SERVICE = ("username", "email", "firstName", "lastName")
 # Required actions that, once the user completes them, change what is migrated.
 PROFILE_ACTIONS = frozenset({"UPDATE_PROFILE", "VERIFY_EMAIL", "UPDATE_EMAIL"})
@@ -71,6 +72,8 @@ class _Side:
         return session.get("")
 
     def set_realm(self, session, **fields):
+        if "attributes" in fields:
+            fields["attributes"] = (self.realm(session).get("attributes") or {}) | fields["attributes"]
         session.send("PUT", "", fields)
 
     def self_service(self, profile):
@@ -107,33 +110,47 @@ class _Side:
                 f"/users/{account['id']}/role-mappings/clients/{management}/composite"))
         return out
 
-    def revoke_writers(self, session, clients):
-        """Remove every direct realm-management role of the writer clients'
-        service accounts; returns what was removed (for an abort)."""
-        management, removed = self._management(session), {}
+    def direct_writers(self, session, clients):
+        management, bindings = self._management(session), {}
         for client_id in clients:
             found = session.get("/clients", clientId=client_id)
             if not found or not found[0].get("serviceAccountsEnabled"):
+                bindings[client_id] = None
                 continue
             account = session.get(f"/clients/{found[0]['id']}/service-account-user")
             path = f"/users/{account['id']}/role-mappings/clients/{management}"
-            direct = session.get(path)
-            if direct:
-                session.client.request("DELETE", session.url + path,
-                                       json=direct).raise_for_status()
-                removed[client_id] = sorted(r["name"] for r in direct)
-        return removed
+            roles = [{"id": role["id"], "name": role["name"]} for role in session.get(path)]
+            bindings[client_id] = {"path": path, "roles": sorted(roles, key=lambda role: role["id"])}
+        return bindings
 
-    def grant_writers(self, session, granted):
-        management = self._management(session)
-        for client_id, roles in granted.items():
-            found = session.get("/clients", clientId=client_id)
-            if not found:
-                continue
-            account = session.get(f"/clients/{found[0]['id']}/service-account-user")
-            wanted = [session.get(f"/clients/{management}/roles/{name}") for name in roles]
-            session.send("POST", f"/users/{account['id']}/role-mappings/clients/{management}",
-                         wanted)
+    @staticmethod
+    def _require_writer_snapshot(current, previous):
+        if set(current) != set(previous):
+            raise ContractError("Keycloak writer registrations changed since the fence")
+        for name, found in current.items():
+            expected = previous[name]
+            if (found is None) != (expected is None) or (found and (found["path"] != expected["path"]
+                    or any(role not in expected["roles"] for role in found["roles"]))):
+                raise ContractError("Keycloak source writer identity or role assignment changed since the fence")
+
+    def revoke_writers(self, session, clients, *, previous=None):
+        current = self.direct_writers(session, clients)
+        if previous is not None:
+            self._require_writer_snapshot(current, previous)
+        for binding in current.values():
+            if binding and binding["roles"]:
+                session.send("DELETE", binding["path"], binding["roles"])
+
+    def restore_writers(self, session, clients, previous):
+        current = self.direct_writers(session, clients)
+        self._require_writer_snapshot(current, previous)
+        for name, binding in previous.items():
+            if binding:
+                missing = [role for role in binding["roles"] if role not in current[name]["roles"]]
+                if missing:
+                    session.send("POST", binding["path"], missing)
+        if self.direct_writers(session, clients) != previous:
+            raise ContractError("The original Keycloak writer assignments could not be confirmed")
 
     def account_creators(self, session):
         """Other ways accounts appear: brokered first logins and user federation."""
@@ -251,26 +268,27 @@ class KeycloakIdentityHandoff:
     def _remember_source(self, session):
         """Keep the pre-fence settings once, on the source realm itself."""
         realm = self.source.realm(session)
-        if (realm.get("attributes") or {}).get(PREFENCE):
-            return
+        saved = (realm.get("attributes") or {}).get(PREFENCE)
+        if saved:
+            return json.loads(saved)
         before = {"registrationAllowed": bool(realm.get("registrationAllowed")),
                   "editUsernameAllowed": bool(realm.get("editUsernameAllowed")),
                   "self_service_edit": self.source.self_service(session.get("/users/profile")),
-                  "writer_roles": {}}
-        self.source.set_realm(session, attributes={PREFENCE: json.dumps(before)})
+                  "writer_bindings": self.source.direct_writers(session, self.writer_clients)}
+        self.source.set_realm(session, attributes={PREFENCE: json.dumps(before), RESTORED: ""})
+        saved = (self.source.realm(session).get("attributes") or {}).get(PREFENCE)
+        if not saved or json.loads(saved) != before:
+            raise ContractError("Original Keycloak authorizations were not durably recorded")
+        return before
 
     def _fence_source_writes(self):
         with self.source.admin.session() as session:
-            self._remember_source(session)
+            before = self._remember_source(session)
+            if self.writer_clients and "writer_bindings" not in before:
+                raise ContractError("Legacy Keycloak fence lacks an exact source writer snapshot")
             self.source.set_realm(session, registrationAllowed=False, editUsernameAllowed=False)
             self.source.set_self_service(session, ())
-            removed = self.source.revoke_writers(session, self.writer_clients)
-            if removed:
-                attributes = self.source.realm(session).get("attributes") or {}
-                before = json.loads(attributes[PREFENCE])
-                for client_id, roles in removed.items():
-                    before["writer_roles"].setdefault(client_id, roles)
-                self.source.set_realm(session, attributes={PREFENCE: json.dumps(before)})
+            self.source.revoke_writers(session, self.writer_clients, previous=before.get("writer_bindings", {}))
 
     def _check_fence_source_writes(self):
         return self._fenced()
@@ -330,6 +348,13 @@ class KeycloakIdentityHandoff:
         return self._locked(self.target, enabled=True)
 
     # -- abort -----------------------------------------------------------------
+    def _restoration_matches(self, session, before):
+        realm = self.source.realm(session)
+        return (bool(realm.get("registrationAllowed")) == before["registrationAllowed"]
+                and bool(realm.get("editUsernameAllowed")) == before["editUsernameAllowed"]
+                and self.source.self_service(session.get("/users/profile")) == before["self_service_edit"]
+                and self.source.direct_writers(session, self.writer_clients) == before["writer_bindings"])
+
     def restore_source(self):
         """Put back the source settings in force before the fence (an aborted
         handoff, before any activation). Idempotent; a no-op if never fenced."""
@@ -338,12 +363,19 @@ class KeycloakIdentityHandoff:
             if not attributes.get(PREFENCE):
                 return
             before = json.loads(attributes[PREFENCE])
+            if "writer_bindings" not in before:
+                if self.writer_clients:
+                    raise ContractError("Legacy Keycloak fence lacks an exact source writer snapshot")
+                before["writer_bindings"] = {}
+            if self.route.get() != self.source.admin.issuer or not self._locked(self.target, enabled=False)[0]:
+                raise ContractError("Keycloak source restoration requires the original route and closed target")
+            self.source.restore_writers(session, self.writer_clients, before["writer_bindings"])
+            self.source.set_self_service(session, before["self_service_edit"])
             self.source.set_realm(session, registrationAllowed=before["registrationAllowed"],
                                   editUsernameAllowed=before["editUsernameAllowed"])
-            self.source.set_self_service(session, before["self_service_edit"])
-            self.source.grant_writers(session, before["writer_roles"])
-            # Realm attributes cannot be removed through an update; empty means none.
-            self.source.set_realm(session, attributes={PREFENCE: ""})
+            if not self._restoration_matches(session, before):
+                raise ContractError("Restored Keycloak source settings do not match the recorded state")
+            self.source.set_realm(session, attributes={PREFENCE: "", RESTORED: json.dumps(before)})
 
     def source_restored(self):
         """``(restored, detail)``: the source accepts the writers it had before."""
@@ -351,8 +383,11 @@ class KeycloakIdentityHandoff:
             realm = self.source.realm(session)
             editable = self.source.self_service(session.get("/users/profile"))
             roles = self.source.writer_roles(session, self.writer_clients)
-        prefence = (realm.get("attributes") or {}).get(PREFENCE)
-        return not prefence, {"registration": bool(realm.get("registrationAllowed")),
+            attributes = realm.get("attributes") or {}
+            receipt = attributes.get(RESTORED)
+            restored = bool(receipt and not attributes.get(PREFENCE) and self.route.get() == self.source.admin.issuer
+                            and self._restoration_matches(session, json.loads(receipt)))
+        return restored, {"registration": bool(realm.get("registrationAllowed")),
                               "self_service_edit": editable, "writer_roles": roles}
 
 
