@@ -163,3 +163,13 @@ Storage Account 등록에 `"inspect_blob_service": true`를 지정하면 계정�
 결과에는 OS 유형, Trusted Launch 또는 Confidential VM 구성, Secure Boot·vTPM·호스트 암호화, 관리 신원 유형, Linux 비밀번호 인증 비활성화 및 VM Agent 요청 여부를 담는다. 신원 ID·관리자 정보·공개키·디스크 경로는 응답에서 제외한다. 누락된 선언이나 지원 범위 밖 조합은 미확인으로 기록한다. 게스트에서의 실제 접속 거부와 키 검증, 네트워크 분리, 복구는 운영 인수에서 시험한다.
 
 Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리·공개 단가 단위 시험 57개가 통과했다. 이번 시험에서는 Azure에 자원을 생성하거나 실제 VM을 조회하지 않았다.
+
+### 등록한 Azure Blob 버전의 내용 검증
+
+`observe-azure-blob`은 읽기 전용으로 한 Block Blob 버전을 확인한다. 비공개 JSON의 `arm`에 기존 Storage Account 등록 형식을 넣고 `inspect_blob_service`, `private_endpoint_id`, `private_endpoint_address`를 지정한다. 최상위에는 `version: 1`, `container`, `blob`, `version_id`, `etag`, `size`, `content_sha256`, `ca_sha256`을 둔다. 내용 해시는 원본에서 독립적으로 계산한 값을 사용한다. `--registration-sha256`은 등록 JSON의 정규화한 UTF-8 표현의 SHA-256이다. [Azure Blob Get REST API](https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob)
+
+`--arm-token-file`과 `--blob-token-file`에 각각 관리 조회와 Blob 읽기용 Entra 토큰을 지정한다. 관리 조회 역할은 등록한 계정·Blob 서비스·Private Endpoint로 제한할 수 있다. 데이터 역할은 필요한 컨테이너 범위의 Storage Blob Data Reader를 사용한다. 토큰 파일은 `scope`, `token`, `expires_on`을 가진 개인 파일이다. `--ca-file`에는 등록한 CA를 제공한다. [Microsoft Entra 기반 Blob 권한](https://learn.microsoft.com/en-us/azure/storage/common/storage-auth-aad-app) · [Private Endpoint와 Blob DNS](https://learn.microsoft.com/en-us/azure/storage/common/storage-private-endpoints)
+
+계정이 HTTPS만 허용하고 공개 접근·공유 키를 막으며, 버전 관리와 지정 Blob Private Endpoint가 확인되면 해당 사설 IP에 연결한다. TLS는 계정의 Blob 호스트 이름으로 검증한다. 이미 등록한 버전과 ETag에만 GET을 보내고, 최대 64 MiB의 실제 바이트를 해시와 크기로 대조한다. 권한이 회수되거나 토큰이 만료된 경우 결과를 발급하지 않는다. 결과에는 계정·버전 식별 해시와 콘텐츠 해시를 담으며 본문과 토큰은 담지 않는다.
+
+`ee3fe10`에서 합성 ARM 응답과 실제 로컬 HTTPS 시험을 70개 통과했다. 실제 TLS 서버에서 버전과 ETag를 보내 원본과 같은 바이트를 읽었고, 다른 CA와 호스트명에는 요청을 보내지 않았다. SHA-256은 `34b89b19e75206e479cca77c27634863e14d18f8f6ba3dc7ef5ede5440e2e3fd`이며 원문은 `local-dev-records/sova-dec15-next.dGIJIc/azure-blob-qualified/results.xml`이다. Azure 실제 버전 접근, 전체 객체 목록의 일치, 복사·쓰기 차단·복구는 각각 인수가 필요하다.
