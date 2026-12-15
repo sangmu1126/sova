@@ -130,6 +130,49 @@ it("requires a current artifact digest from the registered verifier for native p
   });
   expect(() => readiness(f, now)).toThrow();
 });
+it("admits Harbor running image evidence only for the current sandbox obligation", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const bound = {
+    id: "sandbox:same-artifact",
+    verifier: "sandbox-artifact-readback-v1",
+  };
+  const runtime = {
+    registration_sha256: "c".repeat(64),
+    image_sha256: "d".repeat(64),
+  };
+  const proof = {
+    artifact_digest: "b".repeat(64),
+    verifier: bound.verifier,
+    observed_at: new Date(now - 1000).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    harbor_runtime_evidence: runtime,
+  };
+  const req = f.report.areas[4].requirements[0];
+  f.report.areas[4].fully_verified = true;
+  Object.assign(f.catalog[4].requirements[0], bound);
+  Object.assign(req, bound, {
+    result: "pass",
+    evidence_id: "runtime-observation",
+    proof,
+  });
+  expect(
+    readiness(f, now).report?.areas[4].requirements[0].proof
+      ?.harbor_runtime_evidence,
+  ).toEqual(runtime);
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      harbor_runtime_evidence: { ...runtime, image_sha256: "bad" },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
+  Object.assign(f.catalog[4].requirements[0], { id: "sandbox:another" });
+  Object.assign(req, { id: "sandbox:another", proof });
+  expect(() => readiness(f, now)).toThrow();
+});
 it("rejects a changed gate or execution authority claim", () => {
   const f = fixture();
   f.report.areas[0].requirements[0].due_gate = 8;

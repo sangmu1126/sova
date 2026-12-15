@@ -30,6 +30,10 @@ const loadPreview = (signal: AbortSignal) =>
 const evidenceReasons = new Map([
   ["ambiguous_latest_evidence", "같은 시각에 제출된 근거가 여러 개입니다"],
   [
+    "harbor_candidate_unverified",
+    "현재 Harbor 후보의 검증 근거를 다시 확인해야 합니다",
+  ],
+  [
     "unverified_evidence_binding",
     "현재 계획에 연결된 근거를 확인하지 못했습니다",
   ],
@@ -263,6 +267,21 @@ export function ProgramReadiness({
                           <small>
                             공급자 시도·응답 검증{" "}
                             {req.proof.ai_dispatch_evidence.verified_requests}건
+                          </small>
+                        )}
+                        {current && req.proof?.harbor_runtime_evidence && (
+                          <small>
+                            검증한 Harbor 이미지와 실행 이미지 일치{" "}
+                            <code
+                              title={
+                                req.proof.harbor_runtime_evidence.image_sha256
+                              }
+                            >
+                              {req.proof.harbor_runtime_evidence.image_sha256.slice(
+                                0,
+                                12,
+                              )}
+                            </code>
                           </small>
                         )}
                         {current && req.proof?.retained_restore && (

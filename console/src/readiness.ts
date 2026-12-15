@@ -70,6 +70,10 @@ export interface ReadinessRequirement {
       verified_requests: number;
       delivery_confirmed: false;
     };
+    harbor_runtime_evidence?: {
+      registration_sha256: string;
+      image_sha256: string;
+    };
   };
 }
 export interface ReadinessArea {
@@ -430,6 +434,17 @@ function currentProof(
     req.result === "pass"
       ? aiDispatchEvidence(p.ai_dispatch_evidence)
       : p.ai_dispatch_evidence === undefined) &&
+    (p.harbor_runtime_evidence === undefined ||
+      (req.id === "sandbox:same-artifact" &&
+        p.verifier === "sandbox-artifact-readback-v1" &&
+        req.result === "pass" &&
+        object(p.harbor_runtime_evidence) &&
+        Object.keys(p.harbor_runtime_evidence).length === 2 &&
+        Object.values(p.harbor_runtime_evidence).every(
+          (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+        ) &&
+        typeof p.harbor_runtime_evidence.registration_sha256 === "string" &&
+        typeof p.harbor_runtime_evidence.image_sha256 === "string")) &&
     (req.id === "cost_observability:current-window" &&
     p.verifier === "telemetry-window-freshness-v1" &&
     req.result === "pass"
