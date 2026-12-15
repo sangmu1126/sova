@@ -19,6 +19,7 @@ import type { PlanBlocker } from "./PlanBlockers";
 import { TrustPanel } from "./TrustPanel";
 import { HarborEvidence } from "./HarborEvidence";
 import { PlanProtection } from "./PlanProtection";
+import { PlanPlacement } from "./PlanPlacement";
 import { PlanIndependence } from "./PlanIndependence";
 import { PlanTopology } from "./PlanTopology";
 import { NativePlanView } from "../features/native/NativePlanPanel";
@@ -1011,6 +1012,14 @@ export function WorkspaceApp() {
                     path={`${base}/plans/${segment(detail.plan_id)}`}
                     plan={detail.plan_id}
                     digest={detail.plan_digest}
+                  />
+                  <PlanPlacement
+                    key={"placement-" + detail.plan_digest}
+                    path={`${base}/plans/${segment(detail.plan_id)}`}
+                    plan={detail.plan_id}
+                    digest={detail.plan_digest}
+                    compiled={detail.compiled_digest}
+                    obligations={detail.plan.obligations}
                   />
                   {tab === "plan" && has("auditor") && (
                     <PlanIndependence
