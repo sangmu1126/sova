@@ -48,6 +48,40 @@
 
 [Prometheus 경보 규칙](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/) · [Alertmanager HTTPS 및 웹훅](https://prometheus.io/docs/alerting/latest/configuration/) · [Alertmanager 0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1)
 
+## 주문 대기 상태 수집
+
+주문 접수 DB에는 한 테넌트와 실행에만 결속된 읽기 전용 역할을 만든다. 관측 서비스는 비공개 파일에 등록한 역할로만 접속하고, 수집 때마다 DB의 현재 권한과 주 서버 여부를 확인한다. 수집 실패는 HTTP 503으로 반환되고 `up`은 0으로 기록된다. 주문 수가 0인 정상 응답과 구분할 수 있다.
+
+```sh
+python -m sova.qualification.order_intake_observer --serve \
+  --config /private/order-observer.json --host 127.0.0.1 --port 9444 \
+  --cert-file /tls/queue-server.pem --key-file /tls/queue-server.key \
+  --client-ca-file /tls/prometheus-scrape-client-ca.pem
+```
+
+수집기를 다른 Pod에서 실행할 때는 서비스의 사설 주소에 바인드하고 네트워크 정책에서 수집기만 허용한다. `queue-observer.internal`은 서버 인증서가 포함하는 이름으로 교체한다. 예시의 15초 수집 간격은 운영자의 탐지 목표에 맞춰 결정한다.
+
+```yaml
+scrape_configs:
+  - job_name: sova-order-intake
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 15s
+    scrape_timeout: 8s
+    sample_limit: 8
+    body_size_limit: 16KB
+    follow_redirects: false
+    tls_config:
+      ca_file: /tls/queue-server-ca.pem
+      cert_file: /tls/queue-scraper.pem
+      key_file: /tls/queue-scraper.key
+      min_version: TLS12
+    static_configs:
+      - targets: ["queue-observer.internal:9444"]
+```
+
+수집기 인증서를 발급하는 전용 CA는 다른 애플리케이션의 접근 인증에 쓰지 않는다. 관측 프로세스에 새 인증서·키·CA를 배치한 뒤 프로세스를 다시 시작한다. 한 관측 주소는 하나의 고정 실행에 연결하며 HTTP 요청에서 실행이나 테넌트를 선택할 수 없다. 계측에는 주문 ID, 고객, 금액, 영수증이 없다. [Prometheus TLS 수집 설정](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#tls_config)
+
 ## 수집·조회 리스너 분리
 
 - Prometheus는 프록시와 같은 Pod 또는 전용 컨테이너 네트워크 네임스페이스에서 `--web.listen-address=127.0.0.1:9090`으로 실행한다. 이 구성에서는 `--web.config.file`을 HAProxy 리스너의 TLS 설정으로 대체한다. 9090을 Service·호스트 포트로 게시하지 않으며 Prometheus 관리 API와 lifecycle API를 비활성화한다.

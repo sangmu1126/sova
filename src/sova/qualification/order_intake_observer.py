@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import closing
+from ipaddress import ip_address
+import ssl
 import sys
 
 from psycopg import Error as PostgresError
@@ -32,12 +34,51 @@ def collect(config):
     return "\n".join(lines) + "\n"
 
 
+def scrape_application(config):
+    from fastapi import FastAPI, Request, Response
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+    @app.get("/metrics")
+    def scrape(request: Request):
+        headers = {"cache-control": "no-store", "x-content-type-options": "nosniff"}
+        if request.url.query:
+            return Response(status_code=400, headers=headers)
+        try:
+            report = collect(config)
+        except (OSError, ValueError, PostgresError):
+            return Response(status_code=503, headers=headers)
+        headers["content-type"] = "text/plain; version=0.0.4; charset=utf-8"
+        return Response(content=report, headers=headers)
+
+    return app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--serve", action="store_true", help="Serve fresh scrapes over mutually authenticated TLS")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", default=9444, type=int)
+    for option in ("cert-file", "key-file", "client-ca-file"):
+        parser.add_argument("--" + option)
     args = parser.parse_args()
     try:
-        report = collect(json_document(private_text(args.config, limit=8192), 8192))
+        config = json_document(private_text(args.config, limit=8192), 8192)
+        if args.serve:
+            import uvicorn
+
+            if not (args.cert_file and args.key_file and args.client_ca_file and 1 <= args.port <= 65535):
+                parser.error("A server certificate, key, dedicated collector CA and valid port are required")
+            uvicorn.run(scrape_application(config), host=str(ip_address(args.host)), port=args.port,
+                        ssl_certfile=args.cert_file, ssl_keyfile=args.key_file, ssl_ca_certs=args.client_ca_file,
+                        ssl_cert_reqs=ssl.CERT_REQUIRED, proxy_headers=False, server_header=False,
+                        access_log=False, log_config=None, limit_concurrency=8, timeout_keep_alive=2,
+                        timeout_graceful_shutdown=6)
+            return
+        if args.cert_file or args.key_file or args.client_ca_file:
+            parser.error("TLS arguments require --serve")
+        report = collect(config)
     except (OSError, ValueError, PostgresError):
         parser.exit(1, "Registered order queue observation unavailable\n")
     sys.stdout.write(report)

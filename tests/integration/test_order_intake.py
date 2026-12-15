@@ -10,6 +10,8 @@ import json
 from math import ceil
 import os
 from pathlib import Path
+import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -223,6 +225,83 @@ def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, post
         admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer_role,))
         revoked = exported(observer_role, run)
         assert (revoked.returncode, revoked.stdout, revoked.stderr) == unavailable
+
+
+def test_queue_observer_https_scrapes_require_identity_and_current_database_access(intake_roles, postgres_database, tmp_path):
+    tenant, run = "queue-scrape-tenant", uuid4().hex
+    intake, _ = intake_roles(tenant, run)
+    _, observer = intake_roles(tenant, run, observe_only=True)
+    foreign, _ = intake_roles(tenant, uuid4().hex)
+    intake.accept(OrderIntent("test", "private-customer", "one-order", "19.00"))
+    foreign.accept(OrderIntent("test", "another-customer", "separate-order", "20.00"))
+    config = tmp_path / "scrape.json"
+    config.touch(mode=0o600)
+    config.write_text(json.dumps({"tenant": tenant, "run": run, "intake": {
+        "dsn_file": str(tmp_path / observer), "capacity": 50, "window_seconds": 120,
+    }}))
+    certificate, unrelated = tmp_path / "scrape-tls", tmp_path / "unrelated-tls"
+    for directory in (certificate, unrelated):
+        directory.mkdir(mode=0o700)
+        certificates(directory)
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    origin = f"https://127.0.0.1:{port}"
+    command = [sys.executable, "-m", "sova.qualification.order_intake_observer", "--config", str(config),
+               "--serve", "--port", str(port), "--cert-file", str(certificate / "server/server.pem"),
+               "--key-file", str(certificate / "server/server-key.pem"),
+               "--client-ca-file", str(certificate / "ca.pem")]
+    log = tmp_path / "order-scrape.log"
+    log.touch(mode=0o600)
+
+    def client(identity=None):
+        context = ssl.create_default_context(cafile=str(certificate / "ca.pem"))
+        if identity is not None:
+            context.load_cert_chain(identity / "client.pem", identity / "client-key.pem")
+        return httpx.Client(verify=context, trust_env=False, timeout=6, headers={"Connection": "close"})
+
+    with log.open("wb") as target:
+        process = subprocess.Popen(command, stdout=target, stderr=subprocess.STDOUT)
+        try:
+            with client(certificate) as allowed:
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        response = allowed.get(origin + "/metrics")
+                        break
+                    except httpx.ConnectError:
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            pytest.fail("Queue observer listener did not start")
+                        time.sleep(.04)
+                assert response.status_code == 200
+                assert response.headers["content-type"] == "text/plain; version=0.0.4; charset=utf-8"
+                assert response.headers["cache-control"] == "no-store"
+                assert "sova_order_intake_accepted_orders 1.000000" in response.text
+                assert not any(value in response.text for value in (tenant, run, "private-customer", "one-order"))
+                assert allowed.get(origin + "/metrics?run=other").status_code == 400
+                assert allowed.post(origin + "/metrics").status_code == 405
+                assert allowed.get(origin + "/docs").status_code == 404
+                for identity in (None, unrelated):
+                    with client(identity) as refused, pytest.raises(httpx.TransportError):
+                        refused.get(origin + "/metrics")
+                with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+                    admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer,))
+                lost = allowed.get(origin + "/metrics")
+                assert lost.status_code == 503 and lost.content == b""
+                assert lost.headers["cache-control"] == "no-store"
+                with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+                    bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False, observe_only=True)
+                assert allowed.get(origin + "/metrics").status_code == 200
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                pytest.fail("The owned queue observation process did not stop")
+    assert process.returncode in (0, -signal.SIGTERM)
 
 
 def test_role_binding_preserves_the_case_of_registered_logins(intake_roles):

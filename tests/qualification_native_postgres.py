@@ -734,6 +734,8 @@ def main(argv=None):
         sources.extend(repo / "tests" / path for path in (
             "adapter_conformance.py", "postgres_fixtures.py", "integration/test_order_intake.py",
         ))
+    if args.suite == "intake-status":
+        sources.extend(repo / "tests" / path for path in ("qualification_postgres.py", "postgres_fixtures.py"))
     if args.suite in ("attachment-rotation", "attachment-browser"):
         report["openbao_sha256"] = args.openbao_sha256
         sources.extend(repo / path for path in (
