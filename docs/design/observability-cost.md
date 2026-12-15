@@ -344,3 +344,9 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 `9cc050d`의 실제 TLS PostgreSQL에서 같은 실행의 처리 중 1건, 검토 필요 2건, 확정 1건을 명령으로 읽었다. 검토 필요에는 아직 명시적으로 상태가 바뀌지 않은 만료 주문이 포함됐다. 다른 실행의 주문은 집계에 포함되지 않았다. 다른 범위, 접수용 로그인, 추가 쓰기 권한이 생긴 관측 로그인, 등록을 회수한 로그인을 거부했다. 회귀 8개 통과와 전용 DB 회수를 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/intake-queue-observer/status/run.json`의 SHA-256은 `682f2bd45d6263c7abccd0b273a292ee94cb38f9fe937ee25ac0663ca5b15d81`이다.
 
 `6c44429`부터 운영 관측 API와 콘솔이 같은 주문 지표를 읽는다. 운영 등록의 테넌트·앱·환경·실행이 맞고 하나의 수집 대상에서 같은 시점에 받은 표본만 표시한다. 실제 TLS PostgreSQL·Prometheus와 인증 API에서 감사 역할의 조회, 다른 테넌트와 등록자 역할의 거부, DB 관측 자격 회수·재등록에 따른 `현재 → 미확인 → 현재`를 검증했다. 인증 API는 시험용 OIDC 서명자를 사용했다. 테스트 9개를 통과했고 DB·관측기·Prometheus를 정리했다. 콘솔 회귀에서는 만료 시 건수를 지우는 동작을 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/queue-auditor-api.JBXg0d/results`의 실행·관측 SHA-256은 `0ba1c3de55fd963ba0eeaefc2bd83e7ea98ccb72299f54b91c76e0ef42c4efd4`, `5526011fb8549859de4cbe37ccb988b63a44d9877f93361ff4f6db1f3fae6938`이다.
+
+### 같은 범위에서 받은 두 청구 자료 비교
+
+운영 등록의 `focus_billing` 행에 선택적으로 `previous_export`를 넣는다. 해당 값은 이전 파일 경로·SHA-256·형식과 수집·유효 시각만 받는다. 공급자·청구 계정·앱·환경·통화·청구 기간·귀속 태그·선택 과금 시간은 현재 행을 그대로 따른다. 두 파일의 각 범위에 있는 항목을 별도로 합산한 뒤, 청구액과 약정 상각을 포함한 비용의 변화량을 따로 계산한다. 이전 자료를 읽지 못하면 최신 합계는 유지하고 변화량만 미확인으로 표시한다. 이는 같은 등록 범위에서 받은 자료의 차이다. 공급자가 확정한 정정 사유나 전체 청구서 합계는 포함하지 않는다. [FOCUS 청구 비용](https://focus.finops.org/docs/specification/v1-5/columns/cost-and-usage/billed-cost/) · [FOCUS 청구 항목 정정](https://focus.finops.org/docs/specification/v1-5/columns/cost-and-usage/charge-class/)
+
+`813f52f`에서 Python 관측 시험 90개와 콘솔 시험 170개를 통과했다. 실제 Chromium·Keycloak·TLS PostgreSQL로 합성 청구 자료를 읽어 청구 기준 `-1.25 USD`, 약정 상각 기준 `+0.25 USD`를 구분해 표시했다. 같은 화면에서 등록한 Harbor 후보의 아키텍처, 실제 이미지 manifest와 상위 인덱스를 나란히 확인했다. 실제 고객 청구 자료는 조회하지 않았다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-bill-browser.NpfvAX/results`의 실행 SHA-256은 `9d8ef83b8ff5252c9ec1586ec73fdcab4211e4cdd99256dfc1c98bd208c5c713`이다.

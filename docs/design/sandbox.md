@@ -170,3 +170,9 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/harbor-independent-current/rollout/qualification`이다. 실행 보고서와 업무 검증 보고서 SHA-256은 `eece7e9732f8dfdcd246e38a88f68521198353498a4b7ac5c2fc9627fdf08382`, `df23a4838f31c12c2e9063d513ce1ac776e76a895aac28ce62f916277abadc0f`다. 독립 Harbor 실행 SHA-256은 `37b8808f5a0dd9d51ee7bcf988e422985200caa00ad426e9054fe4f5e1af3d91`이다.
 
 `23e202f`에서 독립 검증자의 신뢰 기간을 줄이면 이전 근거가 새 기간을 넘을 때 접근과 실행을 거부하는지 확인했다. 더 짧은 기간에 맞춰 새로 서명해야 다시 읽을 수 있고, API의 유효 기한도 줄어든 시각과 일치했다. 콘솔은 후보 상태를 주기적으로 확인하고 최신 근거가 없으면 통과 표시를 지운다. 실제 TLS PostgreSQL 시험 여덟 건과 콘솔 시험 146개가 통과했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/harbor-trust-retry/results/run.json`의 SHA-256은 `c0a7ebee86b5a202791a55798838ee4d0d131f19a3903b792bcda6bf4df84636`다.
+
+### 여러 CPU 아키텍처를 담은 Harbor 후보
+
+Harbor에서 내보낸 이미지가 OCI 인덱스이면, 독립 검증 경로가 정확한 인덱스와 등록한 모든 Linux manifest를 대조한다. 후보 산출물에는 인덱스, 선택한 아키텍처, 실행할 개별 이미지의 digest가 들어간다. 검증자 서명과 배포 승인은 이 산출물의 digest를 사용한다. 현재 환경 프로필의 CPU와 후보 이미지가 다르면 후보 등록·조회·승인에서 거부한다. [OCI 인덱스 규격](https://specs.opencontainers.org/image-spec/image-index/?v=v1.1.1)
+
+`cf0adbb`에서 등록 API, 실제 TLS PostgreSQL, 기존 패치 승인 경로를 연결한 시험 10개가 통과했다. 다른 아키텍처 후보를 등록에서 거부했다. 같은 후보가 이전 저장 경로를 통해 등록돼 있어도 조회에 최신 증거를 표시하지 않았고 실행 호출은 0건이었다. 시험 DB는 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/harbor-indexed-proof-native.ggOZ4G/results/run.json`의 SHA-256은 `fbb18db5f36d0280b4de9bacf0143a91041ef3dde8d5be66463064fa4bc99d67`다. 이 시험의 Harbor 서명은 통제된 입력이고, 실제 이미지 반입과 아키텍처 실행은 [Linux VM 검증](onprem-runtime-adapters.md#여러-cpu-아키텍처를-제공하는-oci-이미지)에 기록했다.

@@ -30,3 +30,11 @@
 실행 기록은 `local-dev-records/sova-dec15-next.dGIJIc/live-plan-sse-verified-browser.DtGIex/browser-failback/run.json`에 있다. SHA-256은 `cf21b14e20deba5bc07c091dfb0caf8a15cc8e67431cf6a48e5aa5f11687c662`다. 고객 프록시의 응답 버퍼링과 동시 연결 한도는 배포 환경에서 별도로 확인한다.
 
 `8d8f963`으로 실제 TLS PostgreSQL 핵심 회귀를 반복했다. 311개가 통과했고 별도 실행 조건이 필요한 5개는 제외됐다. 실행에는 토큰이 만료됐거나 역할이 다른 요청 거부, 마지막 변경 ID를 사용한 재연결, 승인·접수 뒤 다른 변경 ID를 발행하는 시험이 포함됐다. 전용 DB를 회수했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/native-live-plan-sse.LxIBDp/results/run.json`이고 SHA-256은 `9157d82b4a5677bc5ed861c66c43749957d8984021b9f8b252a701e377b9afa4`다.
+
+## 계획별 실행 측정
+
+작업자는 계획 ID와 digest, 검사 ID가 들어 있는 관측 원문에 서명한다. 원문·서명·계획 참조를 한 DB 트랜잭션에 저장한다. 워크스페이스의 검증 기록에서는 선택한 계획에서 받은 실행 측정을 표시한다. 서명 키가 회수됐거나, 원문이 다르거나, 새 측정의 시각이 같아 순서를 판정할 수 없으면 미확인으로 표시한다. 이전 형식의 앱 공통 조회는 유지한다.
+
+`b214404`의 실제 Chromium에서 최초 조회에 미확인이 표시되고, 별도 승인과 이전·복귀가 끝난 뒤 현재 계획의 서명 기록이 열리는 것을 확인했다. 다시 로그인한 작업자가 같은 계획을 읽었다. 실행 보고서와 실제 브라우저 화면 원문은 `local-dev-records/sova-dec15-next.dGIJIc/actual-plan-worker-evidence-browser.2jKZgN/results`에 있다. SHA-256은 보고서 `8c1f2bce7cca870324364447fc4ae76a9263654c13c80f360cf768f015bc4bb8`, 화면 `eefe915d07cb32b0a887f55f4b11ca8d225dacb16d7f932708521f28c16eb8cc`다.
+
+`6d96176`의 전용 TLS PostgreSQL은 같은 검사 ID와 같은 데이터 리비전을 가진 두 계획의 서로 다른 판정, 서명 키 회수, 다른 테넌트와 AI 호출 전용 역할 거부를 확인했다. VM을 옮기는 검사에서는 이전 계획의 유효한 서명과 현재 계획의 다른 이미지 서명을 모두 거부했다. 등록 manifest에 맞는 서명은 통과했고 이후 새 실패 근거가 통과 표시를 없앴다. 세 시험과 전용 DB 회수를 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/plan-exact-probes-fixed.QU3Q8C/results/run.json`의 SHA-256은 `8ebbcf06519983a4cf031fb586fbf791540e1b1970ae9dc2322638bc76db3091`다.
