@@ -66,6 +66,10 @@ export interface ReadinessRequirement {
     retained_restore?: RetainedRestoreProof;
     telemetry_window?: TelemetryWindowProof;
     azure_blob_parity?: { objects_verified: number; bytes_verified: number };
+    ai_dispatch_evidence?: {
+      verified_requests: number;
+      delivery_confirmed: false;
+    };
   };
 }
 export interface ReadinessArea {
@@ -370,6 +374,18 @@ function azureBlobParity(value: unknown) {
   );
 }
 
+function aiDispatchEvidence(value: unknown) {
+  return (
+    object(value) &&
+    Object.keys(value).length === 2 &&
+    value.delivery_confirmed === false &&
+    typeof value.verified_requests === "number" &&
+    Number.isSafeInteger(value.verified_requests) &&
+    value.verified_requests >= 1 &&
+    value.verified_requests <= 16
+  );
+}
+
 function currentProof(
   req: ReadinessRequirement,
   catalog: ReadinessRequirement | undefined,
@@ -409,6 +425,11 @@ function currentProof(
     req.result === "pass"
       ? azureBlobParity(p.azure_blob_parity)
       : p.azure_blob_parity === undefined) &&
+    (req.id === "ai_residency:approved-dispatch" &&
+    p.verifier === "ai-approved-dispatch-v1" &&
+    req.result === "pass"
+      ? aiDispatchEvidence(p.ai_dispatch_evidence)
+      : p.ai_dispatch_evidence === undefined) &&
     (req.id === "cost_observability:current-window" &&
     p.verifier === "telemetry-window-freshness-v1" &&
     req.result === "pass"

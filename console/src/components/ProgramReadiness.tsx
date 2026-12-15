@@ -259,6 +259,12 @@ export function ProgramReadiness({
                             바이트 일치
                           </small>
                         )}
+                        {current && req.proof?.ai_dispatch_evidence && (
+                          <small>
+                            공급자 시도·응답 검증{" "}
+                            {req.proof.ai_dispatch_evidence.verified_requests}건
+                          </small>
+                        )}
                         {current && req.proof?.retained_restore && (
                           <small>
                             보존 백업 복구{" "}
