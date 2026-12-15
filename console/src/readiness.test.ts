@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readiness } from "./readiness";
+import { currentReadinessReport, readiness } from "./readiness";
 
 const now = Date.now();
 const ids = [
@@ -77,6 +77,17 @@ it("uses current evidence only for the selected plan program and run", () => {
   expect(readiness(f, now, bound).report?.run_verification?.status).toBe(
     "incomplete",
   );
+  const accepted = readiness(f, now, bound);
+  const receipt = { wallTime: now, monotonicTime: 100 };
+  expect(currentReadinessReport(accepted, receipt, receipt, bound)).toBe(
+    accepted.report,
+  );
+  expect(
+    currentReadinessReport(accepted, receipt, receipt, {
+      ...bound,
+      runId: "another-run",
+    }),
+  ).toBeNull();
   expect(() => readiness(f, now, { ...bound, runId: "another-run" })).toThrow();
   expect(() =>
     readiness(f, now, { ...bound, programSha256: "b".repeat(64) }),
@@ -91,6 +102,34 @@ it("uses current evidence only for the selected plan program and run", () => {
 });
 it("expires the display when the underlying short-lived evidence expires", () => {
   expect(() => readiness(fixture(), now + 9000)).toThrow();
+});
+it("a clock rollback or suspended monotonic clock cannot extend displayed evidence", () => {
+  const accepted = readiness(fixture(), now);
+  const received = { wallTime: now, monotonicTime: 100 };
+  expect(
+    currentReadinessReport(accepted, received, {
+      wallTime: now + 7999,
+      monotonicTime: 8099,
+    }),
+  ).toBe(accepted.report);
+  expect(
+    currentReadinessReport(accepted, received, {
+      wallTime: now + 3000,
+      monotonicTime: 8100,
+    }),
+  ).toBeNull();
+  expect(
+    currentReadinessReport(accepted, received, {
+      wallTime: now + 8000,
+      monotonicTime: 101,
+    }),
+  ).toBeNull();
+  expect(
+    currentReadinessReport(accepted, received, {
+      wallTime: now - 1,
+      monotonicTime: 101,
+    }),
+  ).toBeNull();
 });
 it("rejects missing areas and omitted report obligations", () => {
   const f = fixture();

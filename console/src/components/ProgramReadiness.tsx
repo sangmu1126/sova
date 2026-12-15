@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { CircleHelp, FileCheck2 } from "lucide-react";
 import { request } from "../api";
-import { readiness } from "../readiness";
+import { currentReadinessReport, readiness } from "../readiness";
 import type {
+  EvidenceClock,
   Readiness,
   ReadinessBinding,
   RunVerification,
@@ -26,6 +27,11 @@ const runReasons: Record<
 
 const loadPreview = (signal: AbortSignal) =>
   request<unknown>("/api/migration/readiness", undefined, signal);
+
+const evidenceClock = (): EvidenceClock => ({
+  wallTime: Date.now(),
+  monotonicTime: performance.now(),
+});
 
 const evidenceReasons = new Map([
   ["ambiguous_latest_evidence", "같은 시각에 제출된 근거가 여러 개입니다"],
@@ -84,8 +90,8 @@ export function ProgramReadiness({
   const programSha256 = binding?.programSha256;
   const runId = binding?.runId;
   const [data, setData] = useState<Readiness | null>(null);
-  const [received, setReceived] = useState(0);
-  const [tick, setTick] = useState(Date.now());
+  const [received, setReceived] = useState<EvidenceClock | null>(null);
+  const [tick, setTick] = useState(evidenceClock);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
@@ -97,9 +103,11 @@ export function ProgramReadiness({
       controller = new AbortController();
       const timer = setTimeout(() => controller?.abort(), 9000);
       try {
+        const response = await loadReadiness(controller.signal);
+        const readAt = evidenceClock();
         const next = readiness(
-          await loadReadiness(controller.signal),
-          Date.now(),
+          response,
+          readAt.wallTime,
           programSha256 && runId ? { programSha256, runId } : undefined,
         );
         if (
@@ -111,11 +119,12 @@ export function ProgramReadiness({
         if (active) {
           setData(next);
           setError("");
-          setReceived(Date.now());
+          setReceived(readAt);
+          setTick(readAt);
         }
       } catch (e) {
         if (active) {
-          setReceived(0);
+          setReceived(null);
           setError(e instanceof Error ? e.message : "검증 목록 연결 미확인");
         }
       } finally {
@@ -125,7 +134,7 @@ export function ProgramReadiness({
     }
     void load();
     const poll = setInterval(() => void load(), 5000);
-    const clock = setInterval(() => setTick(Date.now()), 1000);
+    const clock = setInterval(() => setTick(evidenceClock()), 1000);
     return () => {
       active = false;
       controller?.abort();
@@ -133,13 +142,9 @@ export function ProgramReadiness({
       clearInterval(clock);
     };
   }, [loadReadiness, native, programSha256, runId]);
-  const current =
-    !!received &&
-    tick - received < 12000 &&
-    data?.status === "connected" &&
-    tick < Date.parse(data.expires_at || "");
-  const areas = current ? data.report!.areas : data?.catalog || [];
-  const run = current && data.report?.run_verification;
+  const current = currentReadinessReport(data, received, tick, binding);
+  const areas = current?.areas || data?.catalog || [];
+  const run = current?.run_verification;
   return (
     <section
       className="panel program-readiness"

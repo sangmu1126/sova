@@ -604,6 +604,28 @@ function validRunVerification(
 }
 
 export type ReadinessBinding = { programSha256: string; runId: string };
+export type EvidenceClock = { wallTime: number; monotonicTime: number };
+
+export function currentReadinessReport(
+  value: Readiness | null,
+  received: EvidenceClock | null,
+  now: EvidenceClock,
+  binding?: ReadinessBinding,
+): Readiness["report"] {
+  if (!received || value?.status !== "connected" || !value.report) return null;
+  const expires = Date.parse(value.expires_at || "");
+  const elapsed = now.monotonicTime - received.monotonicTime;
+  const remainingAtReceipt = Math.min(12000, expires - received.wallTime);
+  if (
+    now.wallTime < received.wallTime ||
+    !(now.wallTime < expires && elapsed >= 0 && elapsed < remainingAtReceipt) ||
+    (binding &&
+      (value.report.program_digest !== binding.programSha256 ||
+        value.report.run_verification?.run_id !== binding.runId))
+  )
+    return null;
+  return value.report;
+}
 
 export function readiness(
   value: unknown,
