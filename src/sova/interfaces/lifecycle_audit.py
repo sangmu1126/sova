@@ -19,6 +19,7 @@ _MAX_INTEGER = 2**53 - 1
 _SCOPE = {"tenant_id", "application_id", "stream_id", "window_start", "window_end"}
 _REGISTRATION = {*_SCOPE, "max_rows", "recipient_file_sha256"}
 _EVENT = {"event_id", "record_id", "action", "actor_id", "revision", "recorded_at"}
+_AGE_RECIPIENT = re.compile(r"(?:age1[023456789acdefghjklmnpqrstuvwxyz]{58}|age1pq1[023456789acdefghjklmnpqrstuvwxyz]{1952})")
 
 
 def _time(value):
@@ -121,10 +122,10 @@ def seal_snapshot(registration_path, registration_pin, dsn_path, recipient_path,
     if type(config) is not dict or set(config) != _REGISTRATION:
         raise ContractError("Exact lifecycle audit seal registration required")
     scope = _scope({key: config[key] for key in _SCOPE})
-    public_key_text, _ = _pinned_text(recipient_path, config["recipient_file_sha256"], limit=4096)
+    public_key_text, _ = _pinned_text(recipient_path, config["recipient_file_sha256"], limit=16_384)
     recipients = public_key_text.splitlines()
     if (not 1 <= len(recipients) <= 8 or len(set(recipients)) != len(recipients)
-            or any(not re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", value) for value in recipients)):
+            or any(not _AGE_RECIPIENT.fullmatch(value) for value in recipients)):
         raise ContractError("One to eight explicit age encryption recipients required")
     tool = Path(age_tool)
     if not tool.is_absolute() or tool.resolve(strict=True) != tool or _tool_sha256(tool) != digest(age_pin):
