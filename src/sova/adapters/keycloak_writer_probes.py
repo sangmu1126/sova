@@ -22,7 +22,7 @@ from uuid import uuid4
 
 import httpx
 
-from sova.adapters.keycloak_identity import KeycloakAdmin
+from sova.adapters.keycloak_identity import KeycloakAdmin, _resource_id
 from sova.domain.contracts import ContractError
 
 _FORM = re.compile(r'<form[^>]*id="kc-register-form"[^>]*action="([^"]+)"')
@@ -37,8 +37,15 @@ class KeycloakWriterProbes:
 
     def _remove(self, username):
         with self.admin.session() as session:
-            for user in session.get("/users", username=username, exact="true"):
-                session.send("DELETE", f"/users/{user['id']}")
+            users = session.get("/users", username=username, exact="true", max=2)
+            if len(users) != 1 or users[0].get("username") != username:
+                return False
+            session.send("DELETE", f"/users/{_resource_id(users[0]['id'])}")
+            return not session.get("/users", username=username, exact="true", max=2)
+
+    def _realm(self):
+        with self.admin.session() as session:
+            return session.get("")
 
     def can_register(self):
         base, realm = self.admin.base, self.admin.realm
@@ -55,8 +62,11 @@ class KeycloakWriterProbes:
                                       "code_challenge_method": "S256"})
             form = _FORM.search(page.text) if page.status_code == 200 else None
             if form is None:
-                return False, {"path": "self_registration", "outcome": "no_form",
-                               "status": page.status_code}
+                if page.status_code in (200, 400, 403, 404):
+                    state = self._realm()
+                    if state.get("enabled") is False or state.get("registrationAllowed") is False:
+                        return False, {"path": "self_registration", "outcome": "registration_closed", "status": page.status_code}
+                return None, {"path": "self_registration", "outcome": "registration_unverified", "status": page.status_code}
             # The session cookies are marked Secure; a loopback test server
             # speaks plain HTTP, so they are sent explicitly.
             cookies = "; ".join(h.split(";", 1)[0] for h in page.headers.get_list("set-cookie"))
@@ -69,8 +79,9 @@ class KeycloakWriterProbes:
         with self.admin.session() as session:
             created = bool(session.get("/users", username=username, exact="true"))
         if created:
-            self._remove(username)
-            return True, {"path": "self_registration", "outcome": "created_and_removed"}
+            removed = self._remove(username)
+            return True if removed else None, {"path": "self_registration",
+                "outcome": "created_and_removed" if removed else "cleanup_unverified"}
         return None, {"path": "self_registration", "outcome": "form_not_accepted",
                       "status": submitted.status_code}
 
@@ -85,18 +96,22 @@ class KeycloakWriterProbes:
                 "grant_type": "client_credentials", "client_id": client_id,
                 "client_secret": secret})
             if token.status_code != 200:
-                return False, {"path": client_id, "outcome": "no_token",
-                               "status": token.status_code}
+                if token.status_code in (400, 401, 403) and self._realm().get("enabled") is False:
+                    return False, {"path": client_id, "outcome": "realm_closed", "status": token.status_code}
+                return None, {"path": client_id, "outcome": "writer_authentication_unverified", "status": token.status_code}
             created = client.post(f"{base}/admin/realms/{realm}/users",
                                   headers={"Authorization": "Bearer "
                                            + token.json()["access_token"]},
                                   json={"username": username, "enabled": False})
         if created.status_code == 201:
-            self._remove(username)
-            return True, {"path": client_id, "outcome": "created_and_removed"}
-        if created.status_code in (401, 403):
+            removed = self._remove(username)
+            return True if removed else None, {"path": client_id,
+                "outcome": "created_and_removed" if removed else "cleanup_unverified"}
+        if created.status_code == 403:
             return False, {"path": client_id, "outcome": "refused",
                            "status": created.status_code}
+        if created.status_code == 401:
+            return None, {"path": client_id, "outcome": "writer_authentication_unverified", "status": created.status_code}
         return None, {"path": client_id, "outcome": "unexpected",
                       "status": created.status_code}
 

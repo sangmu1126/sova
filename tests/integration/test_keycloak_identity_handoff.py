@@ -100,9 +100,23 @@ def test_the_probes_decide_independently(identity_world):
     """The independent probes agree with the adapter's readback at each point."""
     world = identity_world
     source = world.probes("source")
-    assert source.denied()[0] is False  # both writers still work
+    assert source.can_register()[0] is True
+    assert source.can_manage_users(BACKOFFICE)[0] is True
     for action in ("pause_admission", "fence_source_writes"):
         apply(world.adapter(), action)
     denied, observation = source.denied()
     assert denied, observation
     assert set(observation["paths"]) == {"self_registration", BACKOFFICE}
+
+
+def test_a_writer_without_admin_audience_does_not_prove_fencing(identity_world):
+    world = identity_world
+    scopes = [scope for scope in world._call("source", "GET", "/client-scopes") if scope["name"] == "kc-admin-api"]
+    if not scopes:
+        pytest.skip("This Keycloak version predates Admin API audience enforcement")
+    client = world._call("source", "GET", "/clients", clientId=BACKOFFICE)[0]["id"]
+    source = world.probes("source")
+    assert source.can_manage_users(BACKOFFICE)[0] is True
+    world._call("source", "DELETE", f"/clients/{client}/default-client-scopes/{scopes[0]['id']}")
+    allowed, outcome = source.can_manage_users(BACKOFFICE)
+    assert allowed is None and outcome["status"] == 401 and source.denied(registration=False)[0] is False

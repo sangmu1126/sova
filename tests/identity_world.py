@@ -32,9 +32,13 @@ class IdentityWorld:
         source = servers["source"]
         source.call("PUT", f"/{realm}", {"registrationAllowed": True})
         for side in ("source", "target"):  # the back office exists on both sides
-            servers[side].call("POST", f"/{realm}/clients", {
+            created = servers[side].call("POST", f"/{realm}/clients", {
                 "clientId": BACKOFFICE, "publicClient": False, "serviceAccountsEnabled": True,
                 "standardFlowEnabled": False, "secret": BACKOFFICE_SECRET})
+            scopes = [scope for scope in self._call(side, "GET", "/client-scopes") if scope["name"] == "kc-admin-api"]
+            if scopes:  # Keycloak 26.8.2+ validates the Admin API audience as well as the role.
+                client = created.headers["Location"].rstrip("/").rsplit("/", 1)[1]
+                self._call(side, "PUT", f"/clients/{client}/default-client-scopes/{scopes[0]['id']}")
         self._grant_backoffice("source")
         for name, groups in (("alice", ("finance",)), ("bob", ("finance", "support")),
                              ("dave", ())):
