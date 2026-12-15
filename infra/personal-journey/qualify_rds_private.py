@@ -146,9 +146,17 @@ class PrivateRds:
         except Exception:
             record["db_instance_absent"] = False
         try:
-            backups = self.rds.describe_db_instance_automated_backups(DBInstanceIdentifier=self.name)
-            snapshots = self.rds.describe_db_snapshots(DBInstanceIdentifier=self.name)
-            record["backups_absent"] = not backups["DBInstanceAutomatedBackups"] and not snapshots["DBSnapshots"]
+            # The exact DB identifier parameter can raise NotFound after deletion.
+            # A filtered listing still reports retained objects or an empty inventory.
+            filters = [{"Name": "db-instance-id", "Values": [self.name]}]
+
+            def empty(operation, key):
+                pages = self.rds.get_paginator(operation).paginate(Filters=filters)
+                return not any(page[key] for page in pages)
+
+            automated_absent = empty("describe_db_instance_automated_backups", "DBInstanceAutomatedBackups")
+            snapshots_absent = empty("describe_db_snapshots", "DBSnapshots")
+            record["backups_absent"] = automated_absent and snapshots_absent
         except ClientError:
             record["backups_absent"] = False
         for name, reader, deleter, key in (
