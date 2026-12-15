@@ -67,10 +67,19 @@ CONSULTATION_OBJECT_DIR=/private/path/consultation-objects \
 - `/api/session`, `/api/me`, `/api/logout`: 일회용 시험 초대와 서버 세션.
 - `/api/rooms`, `/api/rooms/{id}/messages`: 접근 가능한 방과 멱등 메시지.
 - `/api/rooms/{id}/stream`: 인증·origin·CSRF를 확인하는 WebSocket과 재접속 커서.
+- `/api/rooms/{id}/attachments`: 현재 사용자가 접근할 수 있는 방의 저장 완료 파일을 최신순 25건씩 조회한다. 다음 페이지는 같은 방에서 받은 `next_after`를 사용한다.
 - `/api/rooms/{id}/attachments/{id}`: 권한·크기·무결성을 확인하는 첨부.
 - `/api/rooms/{id}/summary`: 등록된 gateway callback이 없으면 503.
 
 64bit 메시지 ID·순번·커서는 JSON 문자열이다. 브라우저 안전 정수 범위를 넘는 값을 반올림하지 않는다. 고객 데이터·초대코드·인증 헤더는 OTel span에 넣지 않는다.
+
+이전 스키마로 시작한 상담 앱에서도 첨부 목록을 읽을 수 있다. 보관 파일이 많은 기존 운영 DB에서는 스키마 소유자가 별도 세션에서 다음 인덱스를 만들어 조회 시간을 제한한다. 사용자 지정 스키마를 사용했다면 실제 스키마 이름을 입력한다.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS attachments_ready_room_order
+    ON consultation.attachments (room_id, created_at DESC, attachment_id DESC)
+    WHERE state = 'ready';
+```
 
 ```sh
 node --test examples/consultation/web/app.test.mjs
