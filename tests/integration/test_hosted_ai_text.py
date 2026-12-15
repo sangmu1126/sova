@@ -51,22 +51,24 @@ def test_ai_reservation_timestamp_matches_the_daily_budget_calculation(postgres_
 
     dsn, role = postgres_database
     scope = ResourceScope("tenant-ai-budget-stamp", APP, ENV, ROUTE)
-    with psycopg.connect(dsn) as owner:
+    with psycopg.connect(dsn, autocommit=True) as owner:
         # An old default models a write placed on a different UTC day from the
         # budget calculation. The runtime must supply its own decision time.
         owner.execute("""ALTER TABLE sova_control.ai_text_dispatches ALTER COLUMN reserved_at
                       SET DEFAULT (clock_timestamp() - interval '1 day')""")
-
-    ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
-    endpoint = SimpleNamespace(endpoint_id=ROUTE, deployment_revision="b" * 64)
-    policy = SimpleNamespace(fingerprint="a" * 64)
-    limits = {"endpoint": endpoint, "policy": policy, "daily_limit": 1}
-    ledger.reserve(scope, request_id="first-reservation", **limits)
-    receipt = ledger.read_receipt(scope, "first-reservation")
-    assert datetime.fromisoformat(receipt["reserved_at"]) >= datetime.now(UTC) - timedelta(seconds=10)
-    with pytest.raises(ContractError, match="daily dispatch limit"):
-        ledger.reserve(scope, request_id="second-reservation", **limits)
-    assert ledger.read_receipt(scope, "second-reservation") is None
+        try:
+            ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
+            endpoint = SimpleNamespace(endpoint_id=ROUTE, deployment_revision="b" * 64)
+            policy = SimpleNamespace(fingerprint="a" * 64)
+            limits = {"endpoint": endpoint, "policy": policy, "daily_limit": 1}
+            ledger.reserve(scope, request_id="first-reservation", **limits)
+            receipt = ledger.read_receipt(scope, "first-reservation")
+            assert datetime.fromisoformat(receipt["reserved_at"]) >= datetime.now(UTC) - timedelta(seconds=10)
+            with pytest.raises(ContractError, match="daily dispatch limit"):
+                ledger.reserve(scope, request_id="second-reservation", **limits)
+            assert ledger.read_receipt(scope, "second-reservation") is None
+        finally:
+            owner.execute("ALTER TABLE sova_control.ai_text_dispatches ALTER COLUMN reserved_at SET DEFAULT clock_timestamp()")
 
 
 def route_document(transport, now, *, deployment_sha256, evidence_sha256, provider="vllm", tenant=TENANT):
