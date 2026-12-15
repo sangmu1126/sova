@@ -567,13 +567,12 @@ def test_native_readiness_binds_private_azure_vault_version_to_the_current_run(s
     key = Ed25519PrivateKey.generate()
     signer = Ed25519EvidenceSigner(key, issuer_id="independent-vault-observer", key_id="vault-key")
     obligation = VerificationObligation(azure_vault_parity.OBLIGATION, target, Gate.PROTECTION, azure_vault_parity.VERIFIER)
-    issuers = {item.obligation.verifier_version: "other-verifier" for item in base.requirements} | {
-        azure_vault_parity.VERIFIER: signer.issuer_id,
-    }
+    issuers = {item.obligation.verifier_version: "other-verifier" for item in base.requirements}
     programs = PostgresMigrationProgramRepository(PostgresLifecycleRepository(service["connect"], tenant_id=tenant))
-    base = replace(base, service_contract_digest=contract.fingerprint)
+    base = replace(base, service_contract_digest=contract.fingerprint, verifier_issuers=tuple(sorted(issuers.items())))
     with pytest.raises(ContractError, match="pinned destination verification channel"):
         programs.save_program(base, actor_id="vault-registrar")
+    issuers[azure_vault_parity.VERIFIER] = signer.issuer_id
     program = replace(base, requirements=base.requirements + (
         ProgramRequirement(MigrationArea.DESTINATION, obligation, "Compare registered Key Vault secret version"),),
         verifier_issuers=tuple(sorted(issuers.items())))
