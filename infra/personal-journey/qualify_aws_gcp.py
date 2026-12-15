@@ -79,7 +79,7 @@ def cleanup_receipt(directory, direction):
 
 
 def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
-        allow_temporary_eice_role=False, measure=False, periodic=False):
+        allow_temporary_eice_role=False, measure=False, periodic=False, online_cdc=False):
     os.umask(0o077)
     directory = Path(os.path.abspath(directory))
     path = directory / "result.json"
@@ -93,6 +93,7 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
             "scope": "direct-private-order-canary", "provisioning_started": False, "preflight_passed": False,
             "started_at": datetime.now(UTC).isoformat(), "passed": False, "cleanup": {},
             "checks": {}, "http_checks": {}, "http_refusals": {}, "steps": [],
+            "strategy": "snapshot-cdc" if online_cdc else "offline-copy",
             "production_cutover": False, "continuous_service_qualified": False,
         }
         save(path, report)
@@ -142,6 +143,8 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                 instance, endpoint = aws.provision(image)
                 report["peer_instances"] = {"aws": instance}
                 config = TrialConfig(directory, report["run_id"], scope="aws-gcp")
+                if online_cdc:
+                    config.enable_direct_replication()
                 report["workload_bundle"] = config.source_digest
                 phase("aws_workload_preparing")
                 aws_port, = reserve(1)
@@ -215,6 +218,7 @@ def main():
     parser.add_argument("--allow-temporary-eice-role", action="store_true")
     parser.add_argument("--measure", action="store_true", help="Capture private OTel client measurements")
     parser.add_argument("--observe-periodic", action="store_true", help="Qualify the recurring observer over the live peers")
+    parser.add_argument("--online-cdc", action="store_true", help="Copy registered tables before fencing using TLS replication")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--preflight-only", action="store_true")
     actions.add_argument("--cleanup-only", action="store_true")
@@ -225,7 +229,7 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     with nullcontext() if args.preflight_only else aws_trial_role_lock():
         report = run(args.artifacts, args.direction, args.aws_profile, args.cleanup_only, args.preflight_only,
-                     args.allow_temporary_eice_role, args.measure, args.observe_periodic)
+                     args.allow_temporary_eice_role, args.measure, args.observe_periodic, args.online_cdc)
     print(json.dumps({key: report.get(key) for key in ("direction", "preflight_passed", "passed", "cleanup_verified")}),
           flush=True)
 

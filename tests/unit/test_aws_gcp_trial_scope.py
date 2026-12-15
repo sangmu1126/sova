@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from psycopg.conninfo import conninfo_to_dict
 import pytest
 
 @pytest.fixture
@@ -65,6 +66,56 @@ def test_aws_refuses_the_team_profile_before_using_aws_sdk(runner, tmp_path, mon
     monkeypatch.setattr("aws_direct_trial.boto3.Session", network)
     with pytest.raises(ValueError, match="personal AWS profile"):
         runner.AWSPeer(tmp_path, "123456789abc", "bravo-personal")
+
+
+def test_direct_online_replication_has_a_pinned_peer_and_no_inline_credentials(runner, tmp_path, monkeypatch):
+    canary = import_module("gcp_rke2_canary")
+    monkeypatch.setattr(canary, "reserve", lambda count: list(range(6100, 6100 + count)))
+    owned = canary.TrialConfig(tmp_path, "123456789abc", scope="aws-gcp")
+    with pytest.raises(ValueError, match="No private direct replication"):
+        owned.subscription_conninfo("source")
+    owned.enable_direct_replication()
+    for side, name in (("source", "src"), ("target", "tgt")):
+        binding = conninfo_to_dict(owned.subscription_conninfo(side))
+        assert binding == {
+            "host": owned.certs[side, "db"][0], "hostaddr": "127.0.0.1",
+            "port": str(canary.CLOUD_REPLICATION_PORT), "dbname": owned.names[name],
+            "user": canary.REPLICATION_ROLE, "passfile": canary.CLOUD_REPLICATION_PASSFILE,
+            "sslmode": "verify-full", "sslrootcert": canary.CLOUD_REPLICATION_CA, "connect_timeout": "5",
+        }
+    assert owned.direct_replication_passwords["source"] != owned.direct_replication_passwords["target"]
+    foreign = canary.TrialConfig(tmp_path, "123456789abc", scope="gcp-rke2")
+    with pytest.raises(ValueError, match="fresh AWS and GCP trial pair"):
+        foreign.enable_direct_replication()
+
+
+@pytest.mark.parametrize("observed_address", ["127.0.0.1", "0.0.0.0"])
+def test_direct_online_relay_requires_the_vm_loopback_listener(runner, tmp_path, monkeypatch, observed_address):
+    canary = import_module("gcp_rke2_canary")
+    config = SimpleNamespace(sources={}, directory=tmp_path, direct_replication_passwords={"source": "fixture"},
+                             ports={("source", "db"): 6101, ("target", "db"): 6102, ("target", "app"): 6103})
+
+    def shell(args, **_):
+        if args[-1].startswith("ss -H"):
+            return f"LISTEN 0 128 {observed_address}:{canary.CLOUD_REPLICATION_PORT} 0.0.0.0:*\n".encode()
+        return b""
+
+    @contextmanager
+    def daemon(args, _log, ports):
+        assert ports == [6102, 6103]
+        assert args[args.index("-R") + 1] == f"127.0.0.1:{canary.CLOUD_REPLICATION_PORT}:127.0.0.1:6101"
+        yield
+
+    monkeypatch.setattr(canary, "execute", shell)
+    monkeypatch.setattr(canary, "upload_script", lambda *_: b"fixture")
+    monkeypatch.setattr(canary, "daemon", daemon)
+    workload = canary.vm_workload(config, "target", "gce", ["ssh"], "owned-peer")
+    if observed_address == "127.0.0.1":
+        with workload:
+            pass
+    else:
+        with pytest.raises(RuntimeError, match="owned loopback address"), workload:
+            pytest.fail("A non-loopback listener reached the migration workflow")
 
 
 def test_direct_eice_failure_does_not_start_gce_and_retires_its_local_key(runner, tmp_path, monkeypatch):

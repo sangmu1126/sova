@@ -21,6 +21,7 @@ from psycopg.conninfo import make_conninfo
 
 from build_canary import FILES
 from gcp_trial_source import CLIENT_USER, PROJECT, Source, ZONE, save
+from workspace_source_orders import REPLICATION_ROLE
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +35,9 @@ BASE_UID = "565b91c4-4f6e-4d06-94c6-9f8803afa6c9"
 NODE_UID = "7c67078c-57bb-41ca-81f6-f661efd807a7"
 APP_PORT = 8080
 DB_PORT = 5432
+CLOUD_REPLICATION_PORT = 15443
+CLOUD_REPLICATION_CA = "/etc/sova-pg/replication-ca.pem"
+CLOUD_REPLICATION_PASSFILE = "/etc/sova-pg/replication.pgpass"
 TENANT = "personal"
 MARK = "sova.qualification/run"
 HBA = b"local all postgres peer\nhostssl all all 127.0.0.1/32 scram-sha-256\n"
@@ -221,6 +225,7 @@ class TrialConfig:
     def __init__(self, directory, run_id, *, scope="gcp-rke2"):
         self.run_id, self.directory = run_id, directory
         self.replication_trial = False
+        self.direct_replication_passwords = None
         self.name = f"sova-rke2-{run_id}" if scope == "gcp-rke2" else f"sova-{scope}-{run_id}"
         self.application = f"gcp-orders-{run_id}" if scope == "gcp-rke2" else f"{scope}-orders-{run_id}"
         self.token = secrets.token_urlsafe(40)
@@ -244,6 +249,21 @@ class TrialConfig:
 """)
         hashes_by_path = {k: sha256(v).hexdigest() for k, v in self.sources.items()}
         self.source_digest = "sha256:" + sha256(json.dumps(hashes_by_path, sort_keys=True).encode()).hexdigest()
+
+    def enable_direct_replication(self):
+        if self.name != f"sova-aws-gcp-{self.run_id}" or self.replication_trial:
+            raise ValueError("Direct replication requires the fresh AWS and GCP trial pair")
+        self.replication_trial = True
+        self.direct_replication_passwords = {side: secrets.token_urlsafe(40) for side in ("source", "target")}
+
+    def subscription_conninfo(self, publisher):
+        if self.direct_replication_passwords is None:
+            raise ValueError("No private direct replication registration exists")
+        host = self.certs[publisher, "db"][0]
+        database = self.names["src" if publisher == "source" else "tgt"]
+        return make_conninfo(host=host, hostaddr="127.0.0.1", port=CLOUD_REPLICATION_PORT, dbname=database,
+                             user=REPLICATION_ROLE, passfile=CLOUD_REPLICATION_PASSFILE, sslmode="verify-full",
+                             sslrootcert=CLOUD_REPLICATION_CA, connect_timeout=5)
 
     def cli_dsn(self, side, database, role="postgres"):
         return make_conninfo(host=self.certs[side, "db"][0], hostaddr="127.0.0.1", port=self.ports[side, "db"],
@@ -302,6 +322,15 @@ WantedBy=multi-user.target
         put("/run/sova/" + name, contents, "sova-app", "0640")
     put("/etc/sova-pg/server.pem", cert, "postgres", "0640")
     put("/etc/sova-pg/server-key.pem", private_key, "postgres", "0640")
+    if config.direct_replication_passwords is not None:
+        publisher = "target" if side == "source" else "source"
+        password = config.direct_replication_passwords[publisher]
+        host = config.certs[publisher, "db"][0]
+        database = config.names["src" if publisher == "source" else "tgt"]
+        put(CLOUD_REPLICATION_CA, config.ca_pem, "postgres", "0640")
+        put(CLOUD_REPLICATION_PASSFILE, f"{host}:{CLOUD_REPLICATION_PORT}:{database}:{REPLICATION_ROLE}:{password}\n".encode(),
+            "postgres", "0600")
+        script.append(f"chown postgres:postgres {CLOUD_REPLICATION_PASSFILE}")
     put("/etc/postgresql/17/main/pg_hba.conf", HBA, "postgres", "0640")
     postgres_config = b"""listen_addresses = '127.0.0.1'
 ssl = on
@@ -359,7 +388,16 @@ def vm_workload(config, side, provider, base, target):
         raise RuntimeError("Deployed VM canary code differs from the run bundle")
     ports = [config.ports[side, kind] for kind in ("db", "app")]
     forward = [f"127.0.0.1:{port}:127.0.0.1:{remote}" for port, remote in zip(ports, (DB_PORT, APP_PORT))]
-    with daemon([*base, "-N", "-L", forward[0], "-L", forward[1], target], config.directory / f"{provider}-ssh.log", ports):
+    options = ["-L", forward[0], "-L", forward[1]]
+    if config.direct_replication_passwords is not None:
+        publisher = "target" if side == "source" else "source"
+        peer = config.ports[publisher, "db"]
+        options.extend(("-R", f"127.0.0.1:{CLOUD_REPLICATION_PORT}:127.0.0.1:{peer}"))
+    with daemon([*base, "-N", *options, target], config.directory / f"{provider}-ssh.log", ports):
+        if config.direct_replication_passwords is not None:
+            listeners = execute([*base, target, f"ss -H -ltn 'sport = :{CLOUD_REPLICATION_PORT}'"]).decode().splitlines()
+            if len(listeners) != 1 or listeners[0].split()[-2] != f"127.0.0.1:{CLOUD_REPLICATION_PORT}":
+                raise RuntimeError("PostgreSQL peer relay did not stay on the owned loopback address")
         yield
 
 

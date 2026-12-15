@@ -19,10 +19,12 @@ from psycopg import sql
 from adapter_conformance import SEQUENCES, apply, readback
 from gcp_rke2_canary import TENANT, TrialConfig, gce, rke2
 from gcp_trial_source import PROJECT, ZONE, save
-from postgres_business import prepare
+from postgres_business import SCHEMA, TABLES, prepare
 from postgres_world import PostgresWorld
 from sova.adapters.postgres_connections import ReusedConnections
+from sova.adapters.postgres_logical_replication import PostgresLogicalReplicationAdapter
 from sova.domain.contracts import EffectStatus
+from workspace_source_orders import REPLICATION_ROLE, grant_workspace_replication_reader
 
 
 REVERSE = ("verify_return_target", "start_sync", "pause_admission", "fence_source_writes",
@@ -162,6 +164,8 @@ def establish(config, report):
             # Clone one owned database per side. On a busy VM this disk work
             # can exceed the normal bounded query budget used at cutover.
             admin.execute("SET statement_timeout TO '45s'")
+            if config.direct_replication_passwords is not None:
+                admin.execute("REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC")
             admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(database)))
             admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(database)))
             if side == "source":
@@ -169,6 +173,52 @@ def establish(config, report):
     if report["database_identity"]["source"]["system"] == report["database_identity"]["target"]["system"]:
         raise RuntimeError("Two independent PostgreSQL servers required")
     return name_side
+
+
+class DirectLogicalWorld(PostgresWorld):
+    def __init__(self, business, config):
+        super().__init__(business)
+        self.config = config
+
+    def _adapter(self, source, target):
+        return PostgresLogicalReplicationAdapter(
+            "postgres-logical-replication", connect=self.b["connect"], source_db=self._db(source),
+            target_db=self._db(target), app_role=self.b["app"], tables=TABLES, schema_sql=SCHEMA,
+            route=self._route, writer_roles=tuple(self.writers.values()), session_wait_seconds=8.0,
+            source_conninfo=self.config.subscription_conninfo(source), verify_subscription_source=True,
+        )
+
+
+def confirm_online_order(world, adapter, entry, config, report, *, writer, direction):
+    reader = "target" if writer == "source" else "source"
+    key = f"online-{direction}"
+    accepted = ordered_request(entry, config, key, side=writer)
+    deadline = time.monotonic() + 45
+    while True:
+        with world.b["connect"](world._db(reader)) as conn:
+            copied = conn.execute(
+                "SELECT id, amount FROM orders WHERE customer=%s AND idempotency_key=%s",
+                ("personal-canary", key),
+            ).fetchone()
+        if copied is not None:
+            if copied[0] != accepted["order_id"] or str(copied[1]) != "17.25":
+                raise RuntimeError("Logical copy returned a different order or amount")
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("An order written before the fence was not replicated")
+        time.sleep(0.2)
+    with world.b["connect"](world._db(writer)) as conn:
+        verified_tls = conn.execute(
+            """SELECT s.ssl AND a.usename=%s FROM pg_replication_slots slot
+               JOIN pg_stat_ssl s ON s.pid=slot.active_pid
+               JOIN pg_stat_activity a ON a.pid=slot.active_pid
+               WHERE slot.slot_name=%s AND slot.database=current_database()""",
+            (REPLICATION_ROLE, adapter.name),
+        ).fetchone()
+    if verified_tls != (True,) or world.can_write(reader, "app") or world.can_write(reader, "other"):
+        raise RuntimeError("Independent TLS subscriber or single writer could not be confirmed")
+    report["checks"][f"{direction}_order_replicated_before_fence"] = True
+    report["checks"][f"{direction}_scoped_tls_replication_observed"] = True
 
 
 def ordered_request(entry, config, key, *, side, lookup=False):
@@ -242,10 +292,15 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
         business = {"names": config.names, "app": config.app, "batch": config.batch, "connect": pool,
                     "connect_as": lambda db, role: reconnect(config, name_side[db], db, role)}
         prepare(config.names, config.app, config.batch, pool, business["connect_as"], schema_on=tuple(name_side))
+        logical = config.direct_replication_passwords is not None
+        if logical:
+            for side, name in (("source", config.names["src"]), ("target", config.names["tgt"])):
+                with pool(name) as conn:
+                    grant_workspace_replication_reader(conn, name, config.direct_replication_passwords[side])
         with pool(config.names["src"]) as source:
             source.execute("SELECT setval('order_number_seq', 50)")
         with LocalEntry(apps, config.names, monitor) as entry:
-            world = PostgresWorld(business)
+            world = DirectLogicalWorld(business, config) if logical else PostgresWorld(business)
             world._route = entry
             expected_start = config.names["src"]
             if entry.get() != expected_start or world.can_write("target", "app") or world.can_write("target", "other"):
@@ -284,8 +339,11 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
                                         "elapsed_ms": round((time.monotonic() - at) * 1000, 3)})
                 checkpoint()
 
-            for action in SEQUENCES["offline-copy"]:
+            for action in SEQUENCES["snapshot-cdc" if logical else "offline-copy"]:
                 step(world.adapter, action, "forward")
+                if logical and action == "start_sync":
+                    confirm_online_order(world, world.adapter(), entry, config, report, writer="source", direction="forward")
+                    checkpoint()
             report["checks"]["forward_data_and_sequences_equal"] = world.content("source") == world.content("target")
             report["checks"]["target_is_only_writer"] = (world.can_write("target", "app") and not world.can_write("target", "other")
                                                        and not world.can_write("source", "app") and not world.can_write("source", "other"))
@@ -310,6 +368,9 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
             report["checks"][f"new_order_written_by_registered_{destination}_writer"] = True
             for action in REVERSE:
                 step(world.reverse_adapter, action, "failback")
+                if logical and action == "start_sync":
+                    confirm_online_order(world, world.reverse_adapter(), entry, config, report, writer="target", direction="failback")
+                    checkpoint()
             report["checks"]["reverse_data_and_sequences_equal"] = world.content("source") == world.content("target")
             report["checks"]["source_is_only_writer_after_failback"] = (world.can_write("source", "app") and not world.can_write("source", "other")
                                                                      and not world.can_write("target", "app") and not world.can_write("target", "other"))
@@ -322,6 +383,12 @@ def perform(config, target_digest, report, *, providers=("gcp", "rke2"), strict_
             returned = request(return_check, entry, config, new_key, side="source", lookup=True)
             if returned and returned["order_id"] != created_id:
                 report["http_checks"][return_check] = False
+            if logical:
+                report["checks"]["forward_and_reverse_replication_objects_removed"] = all(
+                    adapter.replication_released()[0] for adapter in (world.adapter(), world.reverse_adapter())
+                )
+                if not report["checks"]["forward_and_reverse_replication_objects_removed"]:
+                    raise RuntimeError("A registered cloud replication path remains")
             if not all(report["http_checks"].values()):
                 raise RuntimeError("Database cutover passed, but HTTP application acceptance is incomplete")
     finally:

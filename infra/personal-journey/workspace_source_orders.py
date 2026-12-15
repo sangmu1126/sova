@@ -15,6 +15,18 @@ ROLE = "orders_user"
 REPLICATION_ROLE = "sova_trial_replica"
 
 
+def grant_workspace_replication_reader(conn, database, password, tables=TABLES):
+    if conn.execute("SHOW wal_level").fetchone() != ("logical",):
+        raise RuntimeError("The dedicated publisher did not enable logical WAL")
+    role = sql.Identifier(REPLICATION_ROLE)
+    conn.execute(sql.SQL("CREATE ROLE {} LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                         "NOBYPASSRLS NOINHERIT PASSWORD {}").format(role, sql.Literal(password)))
+    conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role))
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+    conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(
+        sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in tables), role))
+
+
 def retire_workspace_access_key(path):
     """Remove only the private SSH key created in this run's directory."""
     try:
@@ -53,14 +65,6 @@ def prepare_workspace_orders(config, side="source"):
             admin.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO orders_user")
             admin.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO orders_user")
         if config.replication_trial:
-            if admin.execute("SHOW wal_level").fetchone() != ("logical",):
-                raise RuntimeError("The dedicated publisher did not enable logical WAL")
             password = secrets.token_urlsafe(40)
-            role = sql.Identifier(REPLICATION_ROLE)
-            admin.execute(sql.SQL("CREATE ROLE {} LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                                  "NOBYPASSRLS NOINHERIT PASSWORD {}").format(role, sql.Literal(password)))
-            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role))
-            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
-            admin.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(
-                sql.SQL(", ").join(sql.Identifier("public", table) for table, _ in TABLES), role))
+            grant_workspace_replication_reader(admin, database, password)
             config.roles[REPLICATION_ROLE] = password
