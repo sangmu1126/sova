@@ -62,8 +62,11 @@ async function login(context, user, activePage) {
   const page = activePage || await context.newPage();
   if (!activePage) await page.goto(c.origin + "/workspace/");
   await page.getByRole("button", { name: "로그인", exact: true }).click();
-  await page.locator("#username").fill(user.username);
-  await page.locator("#password").fill(user.password);
+  const password = page.locator("#password"), username = page.locator("#username");
+  await password.waitFor();
+  if ((await username.count()) && await username.isEditable()) await username.fill(user.username);
+  else if (!activePage) throw new Error("New browser login did not present the expected account form");
+  await password.fill(user.password);
   await page.locator("#kc-login").click();
   await page.getByLabel("앱", { exact: true }).waitFor();
   if (new URL(page.url()).search || new URL(page.url()).pathname !== "/workspace/")
