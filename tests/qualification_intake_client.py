@@ -67,7 +67,10 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
-                         shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False):
+                         shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
+                         status_start_delay_ms=0):
+    if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
+        raise ValueError("Bounded initial status polling delay required")
     async with (
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=16 // client_count)) as writer,
@@ -160,7 +163,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             deadline = started + 110
             unavailable_polls = 0
             failed_polls = 0
-            pause = retry_delay(admitted, 1)
+            pause = retry_delay(admitted, 1) + status_start_delay_ms / 1000
             timing["status_http_requests"] = 0
             while deadline - loop.time() > pause:
                 await asyncio.sleep(pause)

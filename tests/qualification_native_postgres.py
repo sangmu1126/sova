@@ -271,6 +271,8 @@ def main(argv=None):
                         help="Reserve four admission and four status connections instead of sharing eight")
     parser.add_argument("--batch-intake-status", action="store_true",
                         help="Collect pending confirmations through the bounded status endpoint")
+    parser.add_argument("--intake-status-start-delay-ms", type=int, default=0,
+                        help="Offset the first receipt poll without changing the arrival schedule")
     parser.add_argument("--prewarm-intake-writers", action="store_true",
                         help="Measure established HTTPS writers after a health read on each test client")
     parser.add_argument("--independent-intake-gateway", action="store_true",
@@ -337,6 +339,8 @@ def main(argv=None):
         parser.error("Order Harbor qualification requires the independently enrolled order artifact")
     if (args.prewarm_intake_writers or args.independent_intake_gateway) and args.suite != "intake":
         parser.error("Writer prewarming and the independent intake gateway require the intake suite")
+    if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
+        parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
     linux_db = args.journey_linux_postgres
@@ -689,6 +693,7 @@ def main(argv=None):
         "parallel_intake_clients": intake_clients > 1,
         "intake_client_processes": intake_clients if args.suite == "intake" else None,
         "batch_intake_status": args.batch_intake_status if args.suite == "intake" else None,
+        "intake_status_start_delay_ms": args.intake_status_start_delay_ms if args.suite == "intake" else None,
         "prewarm_intake_writers": args.prewarm_intake_writers if args.suite == "intake" else None,
         "independent_intake_gateway": args.independent_intake_gateway if args.suite == "intake" else None,
         "cloud_resources_created": False,
@@ -991,6 +996,7 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_STORE_POOL="1", SOVA_TEST_INDEPENDENT_INTAKE_CLIENT="1",
                              SOVA_TEST_SPLIT_STATUS_POOL="1" if args.split_status_pool else "0",
                              SOVA_TEST_BATCH_INTAKE_STATUS="1" if args.batch_intake_status else "0",
+                             SOVA_TEST_INTAKE_STATUS_START_DELAY_MS=str(args.intake_status_start_delay_ms),
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
@@ -1423,6 +1429,7 @@ def main(argv=None):
                 and proof["independent_intake_gateway"] is args.independent_intake_gateway
                 and proof["intake_gateway_cleaned_up"] is args.independent_intake_gateway
                 and proof.get("batch_status", False) is args.batch_intake_status
+                and proof.get("status_start_delay_ms") == args.intake_status_start_delay_ms
                 and report["offered_schedule_met"]
                 and proof["first_attempt_accepted"] == proof["confirmed"] == count
                 and proof["matching_receipt_ids"]

@@ -741,6 +741,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     profile = os.environ.get("SOVA_TEST_INTAKE_LOAD_PROFILE", "baseline")
     count, interval = INTAKE_LOAD_PROFILES[profile]
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
+    status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
     capacity, completion_window = count + 40, 240
     use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
     split_status = use_intake_pool and os.environ.get("SOVA_TEST_SPLIT_STATUS_POOL") == "1"
@@ -819,7 +820,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             running = None if separate_dispatchers else asyncio.create_task(dispatch_orders())
             try:
                 return await observe_intake(entry, tls=tls, headers=headers, count=count, interval=interval,
-                                            accepted=accepted, confirmed=confirmed, batch_status=batch_status)
+                                            accepted=accepted, confirmed=confirmed, batch_status=batch_status,
+                                            status_start_delay_ms=status_start_delay_ms)
             finally:
                 if running is not None:
                     running.cancel()
@@ -832,7 +834,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         nonlocal linux_clock_evidence
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
-                "prewarm_writer": prewarm_writers}
+                "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1050,6 +1052,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "unavailable_status_polls": sum(item.get("unavailable_status_polls", 0) for item in timings.values()),
                "status_http_requests": sum(item.get("status_http_requests", 0) for item in timings.values()),
                "batch_status": batch_status,
+               "status_start_delay_ms": status_start_delay_ms,
                "client_completion_wait_ms": waits,
                "pause_to_activation_ms": round(adapter_pause_ms, 2) if adapter_pause_ms is not None else None,
                "write_admission_pause_upper_bound_ms": write_pause_ms,
