@@ -3,7 +3,7 @@
 from argparse import ArgumentParser
 from contextlib import ExitStack
 from importlib.metadata import Distribution, version
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha256
 import json
 import os
@@ -1145,21 +1145,26 @@ def main(argv=None):
             proof = json.loads(raw)
             count, _ = INTAKE_LOAD_PROFILES[args.profile]
             report["business_report_sha256"] = sha256(raw).hexdigest()
+            pause_events = proof["write_admission_pause_events"]
+            dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])
+            confirmation = datetime.fromisoformat(pause_events["route_confirmed_at"])
+            pause_upper_bound_ms = (confirmation - dispatch).total_seconds() * 1000
+            report["offered_schedule_met"] = proof["offered_schedule_met"] is True
+            report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
             report["met_example_budgets"] = bool(
-                report["pytest_exit_code"] == 0
-                and report["clock_checks"]["passed"]
-                and report["database_files_removed"]
-                and all(stopped.values())
+                report["passed"]
                 and len(stopped) == 3
                 and proof["client_processes"] == intake_clients
                 and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
                 and proof.get("batch_status", False) is args.batch_intake_status
-                and proof["offered_schedule_met"]
+                and report["offered_schedule_met"]
                 and proof["first_attempt_accepted"] == proof["confirmed"] == count
                 and proof["matching_receipt_ids"]
                 and proof["matching_committed_amounts"]
                 and proof["accepted_while_old_writer_fenced"]
-                and proof["example_contract"]["write_pause_budget_met"]
+                and dispatch.utcoffset() == confirmation.utcoffset() == timedelta(0)
+                and 0 <= pause_upper_bound_ms == proof["write_admission_pause_upper_bound_ms"]
+                    <= proof["example_contract"]["write_pause_budget_ms"]
                 and proof["example_contract"]["all_client_completions_within_budget"]
             )
     except BaseException as error:
@@ -1200,9 +1205,12 @@ def main(argv=None):
                 trust_unchanged = False
             report["s3_trust_unchanged"] = trust_unchanged
             report["passed"] = report["passed"] and trust_unchanged
+        if args.suite == "intake":
+            report["runtime_checks_passed"] = report.get("passed") is True
+            report["met_example_budgets"] = report["runtime_checks_passed"] and report.get("met_example_budgets") is True
+            report["passed"] = report["met_example_budgets"]
         (output / "run.json").write_text(json.dumps(report, indent=2) + "\n")
-    passed = report.get("met_example_budgets") if args.suite == "intake" else report.get("passed")
-    return 0 if passed else 1
+    return 0 if report.get("passed") else 1
 
 
 if __name__ == "__main__":

@@ -29,7 +29,8 @@ _TRANSITIONS = {
 }
 
 
-def _handoff_admission_times(conn, plan, bounds):
+def _handoff_admission_times(conn, plan, bounds, *, operation_id=None):
+    operation_id = plan.plan_id if operation_id is None else operation_id
     steps = {step.step_id: step.action for step in plan.steps if step.action in bounds}
     if len(steps) != len(bounds) or set(steps.values()) != bounds:
         raise ContractError("The plan must have exactly one effect for each write-window bound")
@@ -43,12 +44,12 @@ def _handoff_admission_times(conn, plan, bounds):
             OR (e.command_document->>'action' IN ('fence_source_writes','commit_route') AND a.status='confirmed_applied'
               AND a.revision=e.revision AND a.observation_document=e.observation_document))
         LIMIT 3""",
-        (plan.tenant_id, plan.application_id, plan.plan_id, list(steps)),
+        (plan.tenant_id, plan.application_id, operation_id, list(steps)),
     ).fetchall()
     times = {}
     for document, fingerprint, at in rows:
         command = EffectCommand.from_document(document)
-        expected = plan.command(command.step_id, operation_id=plan.plan_id, epoch=command.fencing_epoch)
+        expected = plan.command(command.step_id, operation_id=operation_id, epoch=command.fencing_epoch)
         if command.fingerprint != fingerprint or expected.fingerprint != fingerprint or command.action in times:
             raise ContractError("The durable handoff timestamps have ambiguous scope")
         times[command.action] = at
@@ -66,9 +67,9 @@ def read_handoff_source_fence(conn, plan):
     return _handoff_admission_times(conn, plan, {"fence_source_writes"})["fence_source_writes"]
 
 
-def read_handoff_admission_window(conn, plan):
+def read_handoff_admission_window(conn, plan, *, operation_id=None):
     """Read both write-window bounds from the control database's durable events."""
-    times = _handoff_admission_times(conn, plan, {"pause_admission", "commit_route"})
+    times = _handoff_admission_times(conn, plan, {"pause_admission", "commit_route"}, operation_id=operation_id)
     return times["pause_admission"], times["commit_route"]
 
 

@@ -33,6 +33,7 @@ from qualification_postgres import INTAKE_LOAD_PROFILES, certificates
 from test_order_http_handoff import http_business as http_business, migrate, prepare
 
 from sova.adapters.postgres_connections import ReusedConnections
+from sova.adapters.postgres_effects import read_handoff_admission_window
 from sova.adapters.sql_resources import migration_sql
 from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError
@@ -429,6 +430,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             return control("control")
     handoff = admitted_handoff(postgres_database, datetime.now(UTC) - timedelta(seconds=1),
                                adjust=local_budgets, strategy=strategy, connection_factory=connect)
+    operation = "fixed-rate-order-handoff"
     route = Route(b["names"]["src"])
     tenant, run = handoff["tenant"], uuid4().hex
     scope = {"tenant_id": tenant, "run_id": run}
@@ -474,12 +476,13 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     def cutover():
         assert before_cutover.wait(20), "No source order completed before the cutover"
         if not use_admin_pool:
-            return migrate(postgres_database, handoff, b, route, before=while_fenced, cdc=independent)
+            return migrate(postgres_database, handoff, b, route, before=while_fenced, cdc=independent,
+                           operation=operation)
         with closing(ReusedConnections(b["connect"])) as pool:
             # Only the catalog's administrative factory pools. Application, writer
             # denial and inter-server replication all keep their original connections.
             return migrate(postgres_database, handoff, b | {"connect": pool}, route,
-                           before=while_fenced, cdc=True)
+                           before=while_fenced, cdc=True, operation=operation)
 
     async def observe_users(entry, origin):
         async with httpx.AsyncClient(verify=tls, trust_env=False, timeout=2) as upstream:
@@ -603,7 +606,15 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     budgets = example_service_contract().document["spec"]["availability"]
     actual_activation = observed.get("activate_target")
     paused = observed.get("pause_admission")
-    write_pause_ms = (actual_activation - paused).total_seconds() * 1000 if actual_activation and paused else None
+    adapter_pause_ms = (actual_activation - paused).total_seconds() * 1000 if actual_activation and paused else None
+    with handoff["lifecycle"].transaction() as conn:
+        with pytest.raises(ContractError, match="timestamps are incomplete"):
+            read_handoff_admission_window(conn, handoff["plan"], operation_id="other-order-handoff")
+        pause_dispatched_at, route_confirmed_at = read_handoff_admission_window(
+            conn, handoff["plan"], operation_id=operation,
+        )
+    write_pause_ms = (route_confirmed_at - pause_dispatched_at).total_seconds() * 1000
+    assert write_pause_ms >= 0
     waits = [timings[key]["completion_wait_ms"] for key in settled]
     first_valid = sum(item["attempt_statuses"][0] in (200, 202) for item in timings.values())
     max_launch_delay = max((item["launch_delay_ms"] for item in timings.values()), default=None)
@@ -686,11 +697,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "status_http_requests": sum(item.get("status_http_requests", 0) for item in timings.values()),
                "batch_status": batch_status,
                "client_completion_wait_ms": waits,
-               "pause_to_activation_ms": round(write_pause_ms, 2) if write_pause_ms is not None else None,
+               "pause_to_activation_ms": round(adapter_pause_ms, 2) if adapter_pause_ms is not None else None,
+               "write_admission_pause_upper_bound_ms": write_pause_ms,
+               "write_admission_pause_events": {"pause_dispatched_at": pause_dispatched_at.isoformat(),
+                                                "route_confirmed_at": route_confirmed_at.isoformat()},
                "example_contract": {
                    "write_pause_budget_ms": budgets["max_write_admission_pause_ms"],
                    "client_completion_budget_ms": budgets["max_client_completion_wait_ms"],
-                   "write_pause_budget_met": write_pause_ms is not None and 0 <= write_pause_ms <= budgets["max_write_admission_pause_ms"],
+                   "write_pause_budget_met": write_pause_ms <= budgets["max_write_admission_pause_ms"],
                    "all_client_completions_within_budget": len(waits) == count
                        and max(waits) <= budgets["max_client_completion_wait_ms"],
                },
