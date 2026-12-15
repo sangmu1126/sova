@@ -162,7 +162,7 @@ class PostgresAIDispatch:
             ).fetchone()
             if row is None:
                 raise ContractError("AI response validation requires its current reservation and provider attempt")
-            return row[0]
+            return utc(row[0])
 
     def read_receipt(self, scope, request_id):
         request = identifier(request_id, "AI request", limit=256)
