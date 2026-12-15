@@ -152,3 +152,5 @@ Debian의 epoch·버전·릴리스와 Python 패키지 버전을 각각 대조�
 `ac71523`은 실행 중인 이미지와 함께 Pod의 실행 계정, 호스트 네임스페이스, 프로세스, 환경 변수, 보안 설정과 프로브를 등록한 Deployment 템플릿과 대조한다. API 토큰 자동 마운트를 끈 템플릿에서는 볼륨과 마운트도 대조한다. 고정된 이미지가 그대로 실행돼도 지정한 설정이 다르면 준비 완료로 판정하지 않는다. [Kubernetes 서비스 계정과 토큰 자동 마운트](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/)
 
 여섯 설정 차이를 넣은 모의 Pod 응답에서 기존 코드가 준비 완료를 반환했다. 수정 뒤 여섯 경우 모두 설정 불일치로 기록했다. 별도 실제 kind·TLS PostgreSQL과 오프라인 스캔에서 승인된 정상 주문 앱 패치와 주문을 다시 확인했다. 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/patch-runtime/assets/qualification/run.json`이며 SHA-256은 `6fb2c2ded91679d28df1cc546112e5e6f6eb6041f0784554c860925b1555a8fa`다. 전용 클러스터와 DB를 회수했다.
+
+`bd2699c`는 Deployment 조회 뒤 ReplicaSet 또는 Pod가 바뀌면 이전 자식 객체의 준비 완료를 사용하지 않는다. 정상 결과를 반환하기 전에 각 객체의 UID와 `resourceVersion`을 다시 읽는다. 두 변경을 주입한 회귀와 실제 kind의 주문 앱 교체를 통과했다. 전용 Kubernetes 컨테이너와 TLS DB를 회수했다. 실행 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/patch-runtime-retest/assets/qualification/run.json`이고 SHA-256은 `f4ea749b815870af0fb234b758125ead3a3d9dc070244ed99605b2657d705bff`다.
