@@ -108,6 +108,38 @@ def test_run_retires_the_other_key_even_when_one_path_is_not_its_own_key(runner,
     assert aws.is_dir() and not gcp.exists()
 
 
+@pytest.mark.parametrize("mode", ["symbolic-receipt", "unsafe-directory", "wrong-provider", "pending-preflight"])
+def test_direct_cleanup_rejects_an_unproven_local_run_before_provider_calls(runner, tmp_path, monkeypatch, mode):
+    directory = tmp_path / "owned"
+    directory.mkdir(mode=0o700)
+    if mode == "unsafe-directory":
+        directory.chmod(0o755)
+    document = {"schema_version": 1, "direction": "aws-to-gcp", "provisioning_started": True,
+                "scope": "direct-private-order-canary", "aws_account": runner.ACCOUNT,
+                "aws_region": runner.AWS_REGION, "gcp_project": runner.PROJECT,
+                "gcp_zone": runner.ZONE, "run_id": "123456789abc"}
+    if mode == "wrong-provider":
+        document["gcp_project"] = "other-project"
+    if mode == "pending-preflight":
+        document["provisioning_started"] = False
+    file = directory / "result.json"
+    if mode == "symbolic-receipt":
+        external = tmp_path / "another-run.json"
+        external.touch(mode=0o600)
+        external.write_text(json.dumps(document))
+        file.symlink_to(external)
+    else:
+        file.touch(mode=0o600)
+        file.write_text(json.dumps(document))
+    key = directory / "aws-ssh"
+    key.touch(mode=0o600)
+    monkeypatch.setattr(runner, "Source", lambda *_, **__: pytest.fail("Unexpected GCP client creation"))
+    monkeypatch.setattr(runner, "AWSPeer", lambda *_, **__: pytest.fail("Unexpected AWS client creation"))
+    with pytest.raises(ValueError, match="Cleanup requires|Unreadable private operator file"):
+        runner.run(directory, "aws-to-gcp", "default", cleanup_only=True)
+    assert key.exists()
+
+
 def test_read_only_preflight_reports_missing_eice_without_stopping_gcp_checks(runner, tmp_path, monkeypatch):
     aws = SimpleNamespace(preflight=lambda: {"ImageId": "fixture-ami"}, get_eice_role=lambda: None,
                           inventory=lambda: {}, prepare_temporary_role=lambda: pytest.fail("Role created"))

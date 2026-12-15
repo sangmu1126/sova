@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 from uuid import uuid4
 
 from botocore.exceptions import ClientError
@@ -17,6 +18,8 @@ from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer, aws_trial_r
 from gcp_rke2_canary import TENANT, TrialConfig, gce, reserve
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_gcp_rke2 import interrupted, perform
+from sova.adapters.kubernetes.https import private_text
+from sova.domain.json_documents import json_document
 from workspace_source_orders import retire_workspace_access_key
 
 DIRECTIONS = {"aws-to-gcp": ("aws", "gcp"), "gcp-to-aws": ("gcp", "aws")}
@@ -59,17 +62,29 @@ def retire_access_keys(directory):
     return result
 
 
+def cleanup_receipt(directory, direction):
+    info = directory.stat()
+    if (directory.resolve(strict=True) != directory or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise ValueError("Cleanup requires the run owner's private directory")
+    report = json_document(private_text(directory / "result.json", limit=65536), 65536)
+    if (type(report) is not dict or type(report.get("schema_version")) is not int
+            or report["schema_version"] != 1 or report.get("direction") != direction
+            or report.get("provisioning_started") is not True or report.get("scope") != "direct-private-order-canary"
+            or (report.get("aws_account"), report.get("aws_region")) != (ACCOUNT, AWS_REGION)
+            or (report.get("gcp_project"), report.get("gcp_zone")) != (PROJECT, ZONE)
+            or type(report.get("run_id")) is not str or not re.fullmatch(r"[0-9a-f]{12}", report["run_id"])):
+        raise ValueError("Cleanup requires the exact private execution receipt")
+    return report
+
+
 def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
         allow_temporary_eice_role=False, measure=False, periodic=False):
     os.umask(0o077)
+    directory = Path(os.path.abspath(directory))
     path = directory / "result.json"
     if cleanup_only:
-        report = json.loads(path.read_text())
-        if (report["direction"] != direction or report["aws_account"] != ACCOUNT
-                or report["gcp_project"] != PROJECT or report["gcp_zone"] != ZONE
-                or report["aws_region"] != AWS_REGION or report["schema_version"] != 1
-                or report["scope"] != "direct-private-order-canary" or not report["provisioning_started"]):
-            raise ValueError("Cleanup requires the exact private execution receipt")
+        report = cleanup_receipt(directory, direction)
     else:
         directory.mkdir(mode=0o700, exist_ok=False)
         report = {
