@@ -104,8 +104,9 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     PostgresMigrationProgramRepository(lifecycle).save_program(program, actor_id="browser-program-publisher")
     signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="browser-verifier", key_id="browser-test-key")
     obligation = program.requirements[0].obligation
+    different_plan = next(r.obligation for r in program.requirements if r.obligation.obligation_id == "destination:identity")
     trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (obligation.scope,),
-                         (obligation.verifier_version, receipt_check.verifier_version), at, until)
+                         (obligation.verifier_version, receipt_check.verifier_version, different_plan.verifier_version), at, until)
     registry = PostgresVerifierRegistry(h.connect, tenant_id=h.tenant, application_id=h.app)
     registry.publish(VerifierTrustChange(h.tenant, h.app, 1, trust, "test-requester", "test-approver",
                                         "Browser assurance observation", at, at + timedelta(minutes=1)))
@@ -120,6 +121,13 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         "synthetic-signed-readback", artifact_digest)
     evidence_store = PostgresSignedEvidence(h.connect, tenant_id=h.tenant)
     evidence_store.save_envelope(signer.sign(evidence, issued_at=at))
+    wrong = bind_program_observation(program, contract.digest, different_plan.obligation_id,
+                                     {"report_sha256": "a" * 64}, run=run)
+    wrong["run"] = run | {"run_id": "unselected-run"}
+    wrong_digest = observations.record(h.app, different_plan.obligation_id, wrong)
+    wrong_evidence = replace(evidence, evidence_id="browser-unbound-proof", obligation_id=different_plan.obligation_id,
+                             verifier_version=different_plan.verifier_version, artifact_digest=wrong_digest)
+    evidence_store.save_envelope(signer.sign(wrong_evidence, issued_at=at))
     budgets = record.document["spec"]["availability"]
     complete = bind_program_observation(program, contract.digest, receipt_check.obligation_id, {
         "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": budgets["latency_budget_ref"],
@@ -198,6 +206,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["artifact_digest_visible"]
             assert report["bounded_client_completion_visible"]
             assert report["incomplete_run_visible"]
+            assert report["unbound_evidence_reason_visible"]
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
             assert report["provider_rate_capture_visible"] is True
             assert report["onprem_metered_estimate_visible"] is True

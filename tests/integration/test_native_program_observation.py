@@ -130,7 +130,7 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
         other_url = url.replace(f"/{app}/", "/unregistered/")
         assert client.get(other_url, headers=headers).json()["report"] is None
 
-        def read():
+        def read(*, field="result"):
             response = client.get(url, headers=headers)
             assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
             payload = response.json()
@@ -140,7 +140,7 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
             assert report["program_digest"] == program.fingerprint
             assert len(report["areas"]) == 6
             assert not report["gate_accepted"] and not report["execution_authorized"]
-            return {row["id"]: row["result"] for area in report["areas"] for row in area["requirements"]}
+            return {row["id"]: row[field] for area in report["areas"] for row in area["requirements"]}
 
         first = read()
         assert first[migration.obligation_id] == first[governance.obligation_id] == "pass"
@@ -160,6 +160,7 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
             mismatched = read()
             assert mismatched[migration.obligation_id] == "unknown"
             assert mismatched[governance.obligation_id] == "pass"
+        assert read(field="reason")[migration.obligation_id] == "unverified_evidence_binding"
         repository.save_envelope(signed(migration, "replacement-observation", observation=at + timedelta(microseconds=5)))
         assert read()[migration.obligation_id] == "pass"
         actual_envelopes = program_observation._envelopes
@@ -182,8 +183,10 @@ def test_native_readiness_authenticates_only_the_newest_observation(service, pos
         changed = read()
         assert changed[migration.obligation_id] == "unknown"
         assert changed[governance.obligation_id] == "pass"
+        assert read(field="reason")[migration.obligation_id] == "evidence_revisions_changed"
         repository.save_envelope(signed(governance, "duplicate-observation"))
         assert read()[governance.obligation_id] == "unknown"
+        assert read(field="reason")[governance.obligation_id] == "ambiguous_latest_evidence"
         publish_trust(2, replace(trust, revoked=True))
         assert set(read().values()) == {"unknown"}
         spec["contract_sha256"] = "0" * 64

@@ -20,6 +20,25 @@ const runReasons: Record<
 const loadPreview = (signal: AbortSignal) =>
   request<unknown>("/api/migration/readiness", undefined, signal);
 
+const evidenceReasons = new Map([
+  ["ambiguous_latest_evidence", "같은 시각에 제출된 근거가 여러 개입니다"],
+  [
+    "unverified_evidence_binding",
+    "현재 계획에 연결된 근거를 확인하지 못했습니다",
+  ],
+  ["verifier_trust_unavailable", "검증기 신뢰 등록을 읽지 못했습니다"],
+  [
+    "evidence_authentication_unverified",
+    "서명과 검증기 신뢰의 유효성을 확인하지 못했습니다",
+  ],
+  [
+    "evidence_revisions_changed",
+    "현재 정책 또는 환경 버전의 근거가 필요합니다",
+  ],
+  ["evidence_predates_hold_release", "보안 보류 해제 이후 근거가 필요합니다"],
+  ["independent_exemption_unverified", "적용 제외 승인 확인 필요"],
+]);
+
 export function ProgramReadiness({
   loadReadiness = loadPreview,
   native = false,
@@ -159,10 +178,12 @@ export function ProgramReadiness({
                         <small>
                           G{req.due_gate} ·{" "}
                           {req.evidence_id || "연결된 검증 근거 없음"}
-                          {current &&
-                            req.reason === "independent_exemption_unverified" &&
-                            " · 적용 제외 승인 확인 필요"}
                         </small>
+                        {current &&
+                          req.reason &&
+                          evidenceReasons.has(req.reason) && (
+                            <small>{evidenceReasons.get(req.reason)}</small>
+                          )}
                         {current && req.proof && (
                           <small>
                             검증기 {req.proof.verifier} · 관측{" "}

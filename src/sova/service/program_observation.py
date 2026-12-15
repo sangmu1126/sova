@@ -152,7 +152,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
 
 def _envelopes(lifecycle, application, channels, spec, availability, *, connection=None):
     if not channels:
-        return (), {}
+        return (), {}, {}
     refs = [_channel_ref(key, scope, issuer) for key, (scope, issuer) in channels.items()]
     with (lifecycle.transaction() if connection is None else nullcontext(connection)) as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
@@ -169,6 +169,7 @@ def _envelopes(lifecycle, application, channels, spec, availability, *, connecti
         elif sort_key == latest[obligation_id][0]:
             ambiguous.add(obligation_id)
     result, completions = [], {}
+    issues = dict.fromkeys(ambiguous, "ambiguous_latest_evidence")
     for obligation_id, row in latest.items():
         if obligation_id in ambiguous:
             continue
@@ -179,16 +180,18 @@ def _envelopes(lifecycle, application, channels, spec, availability, *, connecti
             if ((record.scope, envelope.issuer_id) != channels[obligation_id]
                     or (record.obligation_id, record.evidence_id, envelope.key_id, envelope.fingerprint,
                         record.observed_at.isoformat()) != (obligation_id, evidence_id, key_id, fingerprint, at)):
+                issues[obligation_id] = "unverified_evidence_binding"
                 continue
             document = _bound_artifact(record, artifact_for, artifact, spec, availability)
             if document is None:
+                issues[obligation_id] = "unverified_evidence_binding"
                 continue
             result.append(envelope)
             if record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS:
                 completions[record.evidence_id] = _public_client_completion(document, availability)
         except (ContractError, KeyError, TypeError, ValueError):
-            continue
-    return result, completions
+            issues[obligation_id] = "unverified_evidence_binding"
+    return result, completions, issues
 
 
 def _require_handoff_evidence_order(conn, document, operation, program, gate, evidence):
@@ -259,8 +262,8 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                 raise ContractError("Current program, directional service contract and independent verifier channels required")
             due = {r.obligation.obligation_id for r in program.requirements if r.obligation.due_gate <= gate}
             scoped = {key: item for key, item in _channels(program, spec["issuers"]).items() if key in due}
-            envelopes, completions = _envelopes(lifecycle, application, scoped, spec,
-                                               current.document["spec"]["availability"], connection=conn)
+            envelopes, completions, _ = _envelopes(lifecycle, application, scoped, spec,
+                                                  current.document["spec"]["availability"], connection=conn)
             if len(envelopes) != len(due):
                 raise ContractError("Current independently signed program observations are incomplete")
             keys = {(envelope.issuer_id, envelope.key_id) for envelope in envelopes}
@@ -441,7 +444,8 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             hold_snapshot = _security_hold_snapshot(conn, lifecycle, application)
         availability = before.document["spec"]["availability"]
         channels = _channels(program, issuers)
-        envelopes, completions = _envelopes(lifecycle, application, channels, spec, availability)
+        envelopes, completions, envelope_issues = _envelopes(lifecycle, application, channels, spec, availability)
+        issues = dict(envelope_issues)
         candidates = tuple(envelope for envelope in envelopes if envelope.evidence.observed_at >= program.issued_at)
         registry = PostgresVerifierRegistry(lifecycle.connect, tenant_id=lifecycle.tenant_id, application_id=application)
         # One read per key per snapshot. Verify each signed result with the
@@ -459,19 +463,32 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         verified = []
         verifier = Ed25519EvidenceVerifier(lambda issuer, key: trusts[(issuer, key)].trust)
         for envelope in candidates:
-            if (envelope.issuer_id, envelope.key_id) in trusts:
-                try:
-                    verified.append(verifier.verify(envelope, expected_record=envelope.evidence, now=finish))
-                except ContractError:
-                    continue
+            record = envelope.evidence
+            if (envelope.issuer_id, envelope.key_id) not in trusts:
+                issues[record.obligation_id] = "verifier_trust_unavailable"
+                continue
+            try:
+                checked = verifier.verify(envelope, expected_record=record, now=finish)
+            except ContractError:
+                issues[record.obligation_id] = "evidence_authentication_unverified"
+                continue
+            if checked.revisions != program.revisions:
+                issues[record.obligation_id] = "evidence_revisions_changed"
+            else:
+                verified.append(checked)
         holds, released_at = hold_snapshot
         current = tuple(record for record in verified if released_at is None or released_at < record.observed_at)
+        if released_at is not None:
+            issues.update((record.obligation_id, "evidence_predates_hold_release")
+                          for record in verified if record.observed_at <= released_at)
         # Cap the UI's lifetime at the first accepted evidence or trust expiry.
         report = program.assess(current, Gate.POSTFLIGHT, now=finish)
         listed = {record.evidence_id: record for record in current if record.observed_at <= finish < record.valid_until}
         proof_expirations = []
         for area in report["areas"]:
             for row in area["requirements"]:
+                if row["result"] == VerificationResult.UNKNOWN and row["id"] in issues:
+                    row["reason"] = issues[row["id"]]
                 if (record := listed.get(row["evidence_id"])) is not None:
                     row["proof"] = {
                         "artifact_digest": record.artifact_digest,
@@ -503,7 +520,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             return unavailable()
         if any(registry.latest(*key) != trust for key, trust in trusts.items()):
             return unavailable()
-        if _envelopes(lifecycle, application, channels, spec, availability) != (envelopes, completions):
+        if _envelopes(lifecycle, application, channels, spec, availability) != (envelopes, completions, envelope_issues):
             return unavailable()
         with lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
