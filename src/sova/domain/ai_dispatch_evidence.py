@@ -67,10 +67,11 @@ def summarize_receipts(receipts, program, policy):
         ordered[row["request_id"]] = row
         starts.append(opened)
         ends.append(validated)
+    receipt_set = {"version": 1, "receipts": [ordered[key] for key in ids]}
     return {"method": METHOD, "endpoint_id": policy["endpoint_id"], "policy_digest": policy["policy_digest"],
             "deployment_revision": policy["deployment_revision"], "verified_requests": len(ids),
             "first_reserved_at": min(starts).isoformat(), "last_validated_at": max(ends).isoformat(),
-            "receipt_set_sha256": sha256(canonical_json([ordered[key] for key in ids], limit=65536).encode()).hexdigest()}
+            "receipt_set_sha256": sha256(canonical_json(receipt_set, limit=65536).encode()).hexdigest()}
 
 
 def expiry(summary, program, policy):
