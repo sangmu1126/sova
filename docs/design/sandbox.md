@@ -179,7 +179,7 @@ Harbor에서 내보낸 이미지가 OCI 인덱스이면, 독립 검증 경로가
 
 ### 이전 계획에 등록한 Harbor 후보와 실행 이미지 대조
 
-Harbor를 사용하는 이전 계약에는 `spec.operations.harbor_runtime_evidence`로 리허설·후보 등록·실행 이미지의 SHA-256을 각각 등록할 수 있다. ARM64와 AMD64를 함께 담은 이미지는 목적지에서 실제 실행되는 아키텍처의 manifest 지문을 쓴다. Linux VM의 장착 이미지가 등록 지문과 다르면 계획을 컴파일할 수 없다.
+Harbor를 사용하는 이전 계약에는 `spec.operations.harbor_runtime_evidence`로 리허설·후보 등록·실행 이미지의 SHA-256을 각각 등록할 수 있다. Linux VM의 목적지 프로필에는 실제 실행되는 아키텍처의 `oci-manifest` 지문을 명시한다. manifest가 누락되거나 등록 후보와 다르면 계획을 컴파일할 수 없다.
 
 배포 권한과 분리된 검증자는 목적지 앱에서 실행 중인 이미지를 관측한다. 비공개 관측 파일에는 버전 `1`, 프로그램·계약 지문, 실행 정보, 목적지 환경·리소스 ID, Harbor 후보 등록 지문, 실행 이미지 지문, 관측 시각, 유효 기한을 기록한다. 간단한 예는 `program_sha256`, `contract_sha256`, `run`, `environment_id`, `resource_id`, `registration_sha256`, `image_sha256`, `observed_at`, `valid_until`을 담는다. 유효 기한은 Harbor 검증 기한 안에 둔다.
 

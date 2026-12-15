@@ -299,6 +299,13 @@ def test_native_vm_plan_requires_measured_runtime_before_activation(world, index
     world["sign"](snapshot)
     invalid = compile_(world, target=vm, qualification=proof, contract=mismatched, snapshot=snapshot)
     assert "HARBOR_RUNTIME_IMAGE_CONFLICT" in codes(invalid)
+    harbor["spec"]["operations"]["harbor_runtime_evidence"]["image_sha256"] = (manifest if indexed else image).split(":")[1]
+    aligned = ServiceContract.from_document(harbor)
+    aligned_snapshot = replace(world["snapshot"], contract_digest=aligned.fingerprint)
+    world["sign"](aligned)
+    world["sign"](aligned_snapshot)
+    aligned_result = compile_(world, target=vm, qualification=proof, contract=aligned, snapshot=aligned_snapshot)
+    assert ("HARBOR_RUNTIME_IMAGE_CONFLICT" in codes(aligned_result)) is not indexed
     result = compile_(world, target=vm, qualification=proof)
     assert result["status"] == "COMPILED", result["blockers"]
     plan = result["plan"]

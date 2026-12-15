@@ -436,7 +436,7 @@ def compile_revision(
             blockers.append(_blocker("C4", "LINUX_VM_TARGET_MANIFEST_BINDING_INVALID"))
         harbor = spec["operations"].get(harbor_runtime_evidence.POLICY_FIELD)
         if (harbor is not None and (failback is None or program_reference is not None)
-                and (manifest_digest or image) != "sha256:" + harbor["image_sha256"]):
+                and manifest_digest != "sha256:" + harbor["image_sha256"]):
             blockers.append(_blocker("C4", "HARBOR_RUNTIME_IMAGE_CONFLICT", environment=target.profile_id))
 
     # C4: decidable constraints. Unreconcilable external effects cannot be
