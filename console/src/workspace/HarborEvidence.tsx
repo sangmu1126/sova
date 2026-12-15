@@ -20,6 +20,7 @@ const results = {
   not_applicable: "적용 제외",
 };
 const sha256 = /^[0-9a-f]{64}$/;
+const refreshIntervalMs = 10_000;
 
 type Evidence = {
   application_id: string;
@@ -98,36 +99,47 @@ export function HarborEvidence({
   const [expired, setExpired] = useState(false);
   useEffect(() => {
     const request = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     setData(undefined);
     setError(false);
     setExpired(false);
-    void api<unknown>(
-      `/applications/${encodeURIComponent(application)}/harbor-evidence/${candidate}`,
-      undefined,
-      undefined,
-      request.signal,
-    )
-      .then((raw) => {
+    async function read() {
+      try {
+        const raw = await api<unknown>(
+          `/applications/${encodeURIComponent(application)}/harbor-evidence/${candidate}`,
+          undefined,
+          undefined,
+          request.signal,
+        );
         if (request.signal.aborted) return;
         const evidence = checkHarborEvidence(raw, application, candidate);
+        clearTimeout(expiryTimer);
+        const remaining = evidence.valid_until
+          ? Date.parse(evidence.valid_until) - Date.now()
+          : null;
+        setError(false);
+        setExpired(remaining !== null && remaining <= 0);
         setData(evidence);
-        if (evidence.valid_until) {
-          const remaining = Date.parse(evidence.valid_until) - Date.now();
-          if (remaining <= 0) setExpired(true);
-          else
-            timer = setTimeout(
-              () => setExpired(true),
-              Math.min(remaining, 2147483647),
-            );
+        if (remaining !== null && remaining > 0) {
+          expiryTimer = setTimeout(
+            () => setExpired(true),
+            Math.min(remaining, refreshIntervalMs * 2),
+          );
         }
-      })
-      .catch(() => {
-        if (!request.signal.aborted) setError(true);
-      });
+      } catch {
+        if (request.signal.aborted) return;
+        clearTimeout(expiryTimer);
+        setData(undefined);
+        setError(true);
+      }
+      refreshTimer = setTimeout(() => void read(), refreshIntervalMs);
+    }
+    void read();
     return () => {
       request.abort();
-      clearTimeout(timer);
+      clearTimeout(expiryTimer);
+      clearTimeout(refreshTimer);
     };
   }, [application, candidate, version]);
 
@@ -145,7 +157,7 @@ export function HarborEvidence({
         {error
           ? "후보 증거를 읽지 못했습니다."
           : expired
-            ? "후보 증거 유효기간 만료"
+            ? "후보 증거를 다시 확인해야 합니다."
             : data
               ? states[data.state]
               : "후보 증거 조회 중"}
