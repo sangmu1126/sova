@@ -179,3 +179,13 @@ Linux 첫 실행의 가장 늦은 요청 하나에서 새 TCP 접속에 307.14ms
 AWS ALB는 같은 계정·리전의 대상 그룹과 필터 없는 단일 기본 규칙을 읽는다. HTTP를 확인한 뒤 같은 설정인지 다시 읽고, 규칙이나 공급자 응답이 일치하지 않으면 전환을 확인하지 않는다. AWS의 리스너 변경 인터페이스에는 이전 규칙 버전을 조건으로 전달하는 필드가 없으므로 운영 배치에서 변경 권한을 한 주체로 제한해야 한다. [AWS 리스너 수정](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ModifyListener.html) · [AWS 리스너 규칙 조회](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeRules.html)
 
 GCP URL map은 같은 프로젝트의 등록된 backend와 지문을 HTTP 확인 전후에 대조한다. 주소·경로 규칙, 리다이렉트, 응답 헤더·오류 응답을 가공하는 별도 정책은 지원 범위 밖으로 처리한다. 실제 변경은 직전에 읽은 지문을 사용하므로 중간에 다른 변경이 먼저 적용되면 거부된다. 단위 시험 87개에서 두 공급자의 등록 경계, 구성 변경 중 읽기, DNS 등의 관련 계약을 확인했다. [GCP 지문과 URL map 규칙](https://docs.cloud.google.com/compute/docs/reference/rest/v1/urlMaps)
+
+## Linux VM 실행 설정과 운영자 관측 확인
+
+`fe883f6`부터 기존 컨테이너를 사용하려면 등록한 이미지·포트·볼륨뿐 아니라 독립 IPC·cgroup, 추가 장치·권한 금지, 실행할 수 없는 임시 파일 영역까지 일치해야 한다. `8af8a5a`부터 진입 명령, 환경 변수, 작업 위치, 건강 검사 명령을 적재된 이미지와 대조한다. 오버라이드가 있으면 기동이나 준비 확인을 보류한다. 두 고정본의 로컬 Linux ARM64 실행에서 실제 주문 앱, TLS PostgreSQL과 HAProxy로 이전·복귀를 각각 확인했다. 원본과 목적지의 쓰기 권한, 재시작 후 경로와 주문 보존도 검사했다. 매번 전용 컨테이너·설정 볼륨·브리지의 부재를 조회했다.
+
+`bf4e703`은 작업자가 사설 HTTPS를 읽는 동안 운영자 관측이 바뀌거나 철회되면 그 관측을 사용할 수 없게 한다. 파일 권한을 검사한 열린 파일에서만 클라이언트 키를 읽는다. 실제 루프백 mTLS에서 올바른 클라이언트와 TLS 이름을 확인했고, 심볼릭 링크 키·다른 CA·다른 서버 이름을 거부했다. VM 관련 시험 52개가 통과했다. 실행 보고서 `native-vm-isolation-live/results.xml`, `native-vm-process-live/results.xml`의 SHA-256은 각각 `25cf6dee3755316c08cc97e13506d2853332fa4336bc1453fe6d63c9dff13fb9`, `5d18369be902382c267a9e4e2cc88e8fea8b1b13917252a9578cb36347dd5b4f`다.
+
+## 전환 관측 시작 시점의 경보
+
+`924a47d`에서 실제 mTLS Prometheus와 전용 TLS PostgreSQL을 사용했다. 관측 구간이 열릴 때 활성 경보가 있었고 마지막 수집 전에 해제된 경우에는 안전 근거를 발행하지 않았다. 구간 중 수집이 끊기는 경우도 함께 재검증했다. 두 시험이 모두 실행됐고 전용 DB를 제거했다. `telemetry-opening-alert-live/results/run.json`의 SHA-256은 `347db4cf0b4682c3362aca6da8e58b5b5ef42d6996c0f6444457543b9ee678e5`다.
