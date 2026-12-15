@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -278,7 +279,48 @@ def _observe(document, labels, requested_at):
     return points, alerts, min(timestamps.values(), default=None)
 
 
-async def _collect(spec, context, bindings, started, clock, transport):
+def _counter_history(document, labels, baseline_at, requested_at):
+    data = document.get("data") if type(document) is dict and document.get("status") == "success" else None
+    if (type(data) is not dict or data.get("resultType") != "matrix"
+            or document.get("warnings", []) != [] or document.get("infos", []) != []):
+        raise ContractError("Expected an unannotated counter history")
+    series = data.get("result")
+    if type(series) is not list or not 1 <= len(series) <= 16:
+        raise ContractError("Counter history exceeds its series limit")
+    first_query, last_query = Decimal(str(baseline_at)), Decimal(str(requested_at))
+    history = {}
+    for row in series:
+        if type(row) is not dict or set(row) != {"metric", "values"} or type(row["metric"]) is not dict:
+            raise ContractError("Invalid counter history row")
+        metric, points = row["metric"], row["values"]
+        status = metric.get("http_response_status_code")
+        if (metric.get("__name__") != SAMPLED_HEALTH_METRIC or type(status) is not str
+                or not re.fullmatch(r"[1-5][0-9]{2}", status) or int(status) in history
+                or any(metric.get(key) != value for key, value in labels.items())
+                or type(points) is not list or not 2 <= len(points) <= 256):
+            raise ContractError("Counter history is missing, ambiguous, or outside the registered scope")
+        previous_at = first_query - _WINDOW_SECONDS - 2
+        baseline = None
+        values = []
+        for point in points:
+            if (type(point) is not list or len(point) != 2 or type(point[0]) not in (int, float)
+                    or type(point[1]) is not str or not re.fullmatch(r"[0-9]{1,12}", point[1])):
+                raise ContractError("Invalid counter history sample")
+            when, count = Decimal(str(point[0])), int(point[1])
+            if not when.is_finite() or not previous_at < when <= last_query:
+                raise ContractError("Counter history times are outside the ordered query range")
+            previous_at = when
+            if when <= first_query:
+                baseline = (when, count)
+            else:
+                values.append(count)
+        if baseline is None or baseline[0] <= first_query - _WINDOW_SECONDS or not values:
+            raise ContractError("Counter history must span both observation frames")
+        history[int(status)] = [baseline[1], *values]
+    return [{"http_status": status, "sampled_counts": counts} for status, counts in sorted(history.items())]
+
+
+async def _collect(spec, context, bindings, started, clock, transport, history_since):
     import httpx
 
     budget = started + timedelta(seconds=8)
@@ -299,12 +341,22 @@ async def _collect(spec, context, bindings, started, clock, transport):
                 labels = sampled_health_labels(scope, revision, health_route)
                 raw, route = await _read_current_route(routes, _query(labels), timestamp, cutoff=cutoff, clock=clock)
                 rows, alerts, sample_expiry = _observe(raw, labels, timestamp)
+                history = None
+                if history_since is not None and rows:
+                    seconds = ceil((started - history_since).total_seconds()) + _WINDOW_SECONDS + 1
+                    selector = SAMPLED_HEALTH_METRIC + "{" + label_matchers(labels) + "}"
+                    registered_route = tuple(endpoint for endpoint in routes if endpoint[0] == route)
+                    raw_history, _ = await _read_current_route(registered_route, f"{selector}[{seconds}s]", timestamp,
+                                                               cutoff=cutoff, clock=clock)
+                    history = _counter_history(raw_history, labels, history_since.timestamp(), timestamp)
                 finish = utc(clock())
                 fresh_until = min(deadline, sample_expiry) if sample_expiry is not None else deadline
                 if now <= finish < min(cutoff, fresh_until) and fresh_until - started >= timedelta(milliseconds=1):
                     output = dict(row, status="observed" if rows else "empty", counts=rows, alerts=alerts)
                     if route == "fallback":
                         output["query_route"] = route
+                    if history is not None:
+                        output["counter_history"] = history
                     return output, deadline, fresh_until
             except (ContractError, httpx.HTTPError, ValueError, OSError):
                 pass
@@ -317,20 +369,23 @@ async def _collect(spec, context, bindings, started, clock, transport):
         return await asyncio.gather(*(inspect(routes, scope, *binding) for scope, binding in bindings.items()))
 
 
-def read_prometheus_samples(spec, bindings, *, clock, transport=None):
+def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_since=None):
     started = utc(clock())
+    if history_since is not None and not timedelta(seconds=2) <= started - utc(history_since) <= timedelta(seconds=30):
+        raise ContractError("Counter history requires a bounded earlier observation")
     try:
         check_metrics_backend(spec)
         context = _context(spec)
     except (ContractError, ValueError, OSError):
         context = None
-    collected = asyncio.run(_collect(spec, context, bindings, started, clock, transport))
+    collected = asyncio.run(_collect(spec, context, bindings, started, clock, transport, history_since))
     finished = utc(clock())
     latest_view = started + timedelta(seconds=20)
     expires, workloads = latest_view, []
     for row, deadline, sample_expiry in collected:
         if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
             row.pop("query_route", None)
+            row.pop("counter_history", None)
             row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
                          "alerts": {"evaluation": "unverified", "active": []}}
         elif sample_expiry is not None:

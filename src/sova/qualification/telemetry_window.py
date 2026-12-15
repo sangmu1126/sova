@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from hashlib import sha256
+from itertools import pairwise
 from time import sleep
 
 from sova.domain import telemetry_window
@@ -21,7 +22,8 @@ def capture(program, policy, backend, *, clock):
     if utc(clock()) >= program.valid_until:
         raise ContractError("The migration program expired while reading the telemetry baseline")
     sleep(policy["window_seconds"])
-    return first, read_prometheus_samples(backend, bindings, clock=clock)
+    baseline, _ = _frame_times(first)
+    return first, read_prometheus_samples(backend, bindings, clock=clock, history_since=baseline)
 
 
 def _frame_times(frame):
@@ -47,12 +49,13 @@ def current_frame_window(program, policy, first, last, *, clock):
     return start, end, expiry
 
 
-def _counts(frame, bindings):
+def _counts(frame, bindings, *, final=False):
     if len(frame["workloads"]) != len(bindings):
         raise ContractError("Two registered workload observations required")
     counts = {}
     for row in frame["workloads"]:
-        if (type(row) is not dict or set(row) - {"query_route"} != {
+        fields = {"counter_history"} if final else set()
+        if (type(row) is not dict or set(row) - {"query_route"} != fields | {
             "environment_id", "resource_id", "deployment_digest", "status", "counts", "alerts",
         } or row["status"] != "observed" or row.get("query_route") not in (None, "fallback")
                 or row["alerts"] != {"evaluation": "observed", "active": []}):
@@ -69,8 +72,28 @@ def _counts(frame, bindings):
                     or type(count) is not int or not 0 <= count < 10**12):
                 raise ContractError("Invalid or ambiguous HTTP counter")
             statuses[status] = count
-        counts[key] = (statuses, row.get("query_route"))
+        counts[key] = (statuses, row.get("query_route"), row.get("counter_history"))
     return counts
+
+
+def _counter_changes(before, after, history):
+    if type(history) is not list or not 1 <= len(history) <= 16:
+        raise ContractError("Retained samples must cover the counter window")
+    changes = {}
+    for item in history:
+        if type(item) is not dict or set(item) != {"http_status", "sampled_counts"}:
+            raise ContractError("Exact counter history required")
+        status, counts = item["http_status"], item["sampled_counts"]
+        if (type(status) is not int or status not in before or status not in after or status in changes
+                or type(counts) is not list or not 2 <= len(counts) <= 256
+                or any(type(count) is not int or not 0 <= count < 10**12 for count in counts)
+                or (counts[0], counts[-1]) != (before[status], after[status])
+                or any(right < left for left, right in pairwise(counts))):
+            raise ContractError("A changed series or a reset counter cannot qualify the telemetry window")
+        changes[status] = counts[-1] - counts[0]
+    if changes.keys() != before.keys() or changes.keys() != after.keys():
+        raise ContractError("Every sampled status requires a continuous counter history")
+    return changes
 
 
 def reconcile(program, policy, first, last, *, clock):
@@ -81,19 +104,15 @@ def reconcile(program, policy, first, last, *, clock):
     bindings = {(scope.environment_id, scope.resource_id, policy["environments"][scope.environment_id]["deployment_digest"])
                 for scope in scopes}
     start, end, expiry = current_frame_window(program, policy, first, last, clock=clock)
-    initial, latest = _counts(first, bindings), _counts(last, bindings)
-    if len({route for _, route in (*initial.values(), *latest.values())}) != 1:
+    initial, latest = _counts(first, bindings), _counts(last, bindings, final=True)
+    if len({route for _, route, _ in (*initial.values(), *latest.values())}) != 1:
         raise ContractError("A telemetry window must use the same registered query route")
     rows = []
     for environment, resource, revision in sorted(bindings):
         key = environment, resource, revision
-        before, _ = initial[key]
-        after, _ = latest[key]
-        if not before.keys() <= after.keys():
-            raise ContractError("The sampled counter series changed during the telemetry window")
-        changes = {status: count - before.get(status, 0) for status, count in after.items()}
-        if any(change < 0 for change in changes.values()):
-            raise ContractError("A reset sampled counter cannot qualify the telemetry window")
+        before, _, _ = initial[key]
+        after, _, history = latest[key]
+        changes = _counter_changes(before, after, history)
         rows.append({"environment_id": environment, "resource_id": resource, "deployment_digest": revision,
                      "successes": sum(count for status, count in changes.items() if 200 <= status < 300),
                      "server_errors": sum(count for status, count in changes.items() if status >= 500)})

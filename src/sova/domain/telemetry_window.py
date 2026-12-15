@@ -9,7 +9,7 @@ from sova.domain.telemetry import registered_health_route
 POLICY_FIELD = "telemetry_window"
 OBLIGATION = "cost_observability:current-window"
 VERIFIER = "telemetry-window-freshness-v1"
-METHOD = "registered_prometheus_http_window_v1"
+METHOD = "registered_prometheus_http_window_v2"
 MAX_COUNTER = 16 * 10**12
 
 

@@ -11,7 +11,8 @@ from qualification_postgres import certificates
 
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.service.prometheus_samples import (
-    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _TIME_LABEL, _context, _observe, _query, _queue_values, _series, read_prometheus_samples,
+    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _TIME_LABEL, _context, _counter_history, _observe, _query, _queue_values, _series,
+    read_prometheus_samples,
     sampled_health_labels,
 )
 
@@ -73,6 +74,27 @@ def test_prometheus_query_is_fixed_scope_and_projects_only_counts():
         {"http_status": 200, "sampled_count": 1}, {"http_status": 502, "sampled_count": 1},
     ]
     assert _series(vector(), LABELS, NOW.timestamp()) == []
+
+
+def test_counter_matrix_spans_the_baseline_and_preserves_midwindow_resets():
+    moment = NOW.timestamp()
+    row = {"metric": sample()["metric"], "values": [
+        [moment - 3, "200"], [moment - 1, "4"], [moment, "210"],
+    ]}
+
+    def matrix(*series):
+        return {"status": "success", "data": {"resultType": "matrix", "result": list(series)}}
+
+    assert _counter_history(matrix(row), LABELS, moment - 2, moment) == [
+        {"http_status": 200, "sampled_counts": [200, 4, 210]},
+    ]
+    for bad in (
+        matrix(row, row), matrix(row | {"metric": row["metric"] | {"sova_environment_id": "foreign"}}),
+        matrix(row | {"values": row["values"][1:]}), matrix(row | {"values": row["values"][::-1]}),
+        matrix(row | {"values": [[moment - 48, "4"], [moment, "210"]]}),
+    ):
+        with pytest.raises(ContractError):
+            _counter_history(bad, LABELS, moment - 2, moment)
 
 
 def test_health_alerts_cannot_be_reported_without_a_valid_evaluator_or_across_scope():

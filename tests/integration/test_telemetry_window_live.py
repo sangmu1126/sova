@@ -8,7 +8,7 @@ import json
 import os
 import ssl
 from threading import Event, Lock, Thread
-from time import sleep
+from time import monotonic, sleep
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
@@ -33,6 +33,7 @@ from sova.domain.migration_program import six_area_program
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
+from sova.qualification import telemetry_window as telemetry_capture
 from sova.qualification.__main__ import main as qualification
 from sova.service.api import create_app
 from sova.service.auth import BearerAuthenticator
@@ -43,7 +44,7 @@ from sova.service.prometheus_samples import ALERT_EVALUATION_METRIC, SAMPLED_HEA
 pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 
 
-def test_real_prometheus_window_requires_traffic_from_both_registered_deployments(service, tmp_path, capsys):
+def test_real_prometheus_window_requires_traffic_from_both_registered_deployments(service, tmp_path, capsys, monkeypatch):
     image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
     if not image:
         pytest.skip("Explicit pinned local Prometheus image required")
@@ -211,6 +212,32 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                     checked = read(unknown)
                     assert checked["result"] == "unknown"
                     assert "telemetry_window" not in checked.get("proof", {})
+
+                    with changes:
+                        previous_target_count = counts["target"]
+                    assert previous_target_count > 1
+
+                    def reset_during_measurement(seconds):
+                        started = monotonic()
+                        with changes:
+                            counts["target"] = 1
+                        sleep(1.3)
+                        with changes:
+                            counts["target"] = previous_target_count + 20
+                        sleep(max(0, seconds - (monotonic() - started)))
+
+                    reset_report = tmp_path / "private-reset-then-recovered.json"
+                    with monkeypatch.context() as patch:
+                        patch.setattr(telemetry_capture, "sleep", reset_during_measurement)
+                        assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                              "--output", str(reset_report)]) == 3
+                    assert json.loads(capsys.readouterr().out)["window"] is None
+                    frames = json.loads(reset_report.read_text())
+                    final_target = next(row for row in frames["last_frame"]["workloads"]
+                                        if row["environment_id"] == "target")
+                    sampled = final_target["counter_history"][0]["sampled_counts"]
+                    assert sampled[0] == previous_target_count and 1 in sampled[1:-1]
+                    assert sampled[-1] == previous_target_count + 20
         finally:
             stop.set()
             emitter.join(timeout=4)

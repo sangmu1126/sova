@@ -33,7 +33,10 @@ def frames():
                                "alerts": {"evaluation": "observed", "active": []}}
                               for scope in (program.source_scope, program.target_scope)]}
 
-    return program, policy, frame(now - timedelta(seconds=3), 5), frame(now - timedelta(seconds=1), 7), now
+    start, end = frame(now - timedelta(seconds=3), 5), frame(now - timedelta(seconds=1), 7)
+    for row in end["workloads"]:
+        row["counter_history"] = [{"http_status": 200, "sampled_counts": [5, 6, 7]}]
+    return program, policy, start, end, now
 
 
 def test_window_binds_both_measurements_and_has_a_short_lifetime(frames):
@@ -54,7 +57,7 @@ def test_window_binds_both_measurements_and_has_a_short_lifetime(frames):
 
 
 @pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",
-                                  "no-traffic", "firing-alert", "no-alert-evaluation"])
+                                  "no-traffic", "firing-alert", "no-alert-evaluation", "recovered-reset", "missing-history"])
 def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames, case):
     program, policy, start, end, now = frames
     latest = deepcopy(end)
@@ -67,6 +70,11 @@ def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames
         now += timedelta(seconds=16)
     elif case in ("reset", "no-traffic"):
         workload["counts"][0]["sampled_count"] = 4 if case == "reset" else 5
+        workload["counter_history"][0]["sampled_counts"] = [5, workload["counts"][0]["sampled_count"]]
+    elif case == "recovered-reset":
+        workload["counter_history"][0]["sampled_counts"] = [5, 1, 2, 7]
+    elif case == "missing-history":
+        del workload["counter_history"]
     elif case == "moved-route":
         workload["query_route"] = "fallback"
     elif case == "wrong-image":
