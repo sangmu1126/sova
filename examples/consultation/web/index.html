@@ -58,6 +58,14 @@
             ><button id="summary">AI 요약</button>
           </div>
           <div id="attachment"></div>
+          <section aria-label="저장된 첨부파일">
+            <div class="tools">
+              <button id="attachment-refresh" type="button">저장된 첨부 새로고침</button>
+              <button id="attachment-older" type="button" hidden>이전 첨부 더 보기</button>
+            </div>
+            <ul id="saved-attachments"></ul>
+            <small id="attachment-history-status" role="status"></small>
+          </section>
           <p id="summary-result"></p>
           <small
             >전송 대기 중인 메시지는 이 탭의 메모리에 유지됩니다. 첨부 저장이

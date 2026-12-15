@@ -7,7 +7,8 @@ import { webcrypto } from 'node:crypto';
 const roomId = "10000000-0000-4000-8000-000000000001";
 let nextAttachment = 0;
 
-async function browser(fetch = async () => { throw Error("Unexpected request"); }, storage = new Map()) {
+async function browser(fetch = async () => { throw Error("Unexpected request"); }, storage = new Map(),
+  readHistory = async () => ({ok: true, json: async () => ({items: [], next_after: null})})) {
   const source = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   const sockets = [], timers = [], delays = [], elements = new Map();
   class Socket {
@@ -16,7 +17,7 @@ async function browser(fetch = async () => { throw Error("Unexpected request"); 
   }
   const element = () => ({
     children: [],
-    replaceChildren() { this.children = []; },
+    replaceChildren(...children) { this.children = children; },
     append(...children) {
       this.children.push(...children);
       for (const child of children) child.remove = () => {
@@ -25,7 +26,8 @@ async function browser(fetch = async () => { throw Error("Unexpected request"); 
     },
   });
   const context = vm.createContext({
-    WebSocket: Socket, URL, TextEncoder, fetch, AbortSignal,
+    WebSocket: Socket, URL, TextEncoder, AbortSignal,
+    fetch: (path, options) => /\/attachments(?:\?|$)/.test(path) ? readHistory(path, options) : fetch(path, options),
     crypto: {subtle: webcrypto.subtle, randomUUID: () =>
       "20000000-0000-4000-8000-" + String(++nextAttachment).padStart(12, "0")},
     location: { href: 'http://127.0.0.1:8794/', protocol: 'http:', hash: '' },
@@ -223,4 +225,29 @@ test("reload resumes an ambiguous attachment with its original ID and rejects a 
   assert.deepEqual(writes, [writes[0], writes[0]]);
   assert.equal(stored.has(key), false);
   assert.match(reloaded.elements.get("attachment").children[0].textContent, /다운로드/);
+});
+
+test("attachment history is scoped to the current room and cleared on session revocation", async () => {
+  const requests = [];
+  const b = await browser(undefined, undefined, (path) => new Promise((resolve) => {
+    requests.push({ path, resolve });
+  }));
+  const response = (filename, next = null) => ({
+    ok: true, json: async () => ({items: [{filename, id: "synthetic-attachment"}], next_after: next}),
+  });
+  const rendered = () => b.elements.get("saved-attachments").children.map((li) => li.children[0].textContent);
+  await vm.runInContext('choose("first-room")', b.context);
+  await vm.runInContext('choose("second-room")', b.context);
+  requests[1].resolve(response("current confidential.txt", "synthetic-cursor"));
+  await turn();
+  requests[0].resolve(response("wrong room.txt"));
+  await turn();
+  assert.deepEqual(rendered(), ["current confidential.txt 다운로드"]);
+  b.elements.get("attachment-older").onclick();
+  assert.equal(requests[2].path, "/api/rooms/second-room/attachments?after=synthetic-cursor");
+  b.sockets.at(-1).onclose({code: 1008});
+  requests[2].resolve(response("previous page.txt"));
+  await turn();
+  assert.deepEqual(rendered(), []);
+  assert.equal(b.elements.get("attachment-older").hidden, true);
 });

@@ -167,11 +167,13 @@ async function choose(id) {
   messages.clear();
   $("messages").replaceChildren();
   $("attachment").replaceChildren();
+  clearAttachmentHistory();
   showAttachmentRetry(pendingAttachments.get(room));
   showAttachmentResume(room);
   $("room-title").textContent = "상담 " + id.slice(0, 8);
   $("summary-result").textContent = "";
   stream();
+  void loadAttachments();
 }
 async function load() {
   const user = await (await api("/api/me")).json();
@@ -220,6 +222,7 @@ function clearSession() {
   resetAttachments();
   messages.clear();
   outbox.clear();
+  clearAttachmentHistory();
   for (const id of ["messages", "rooms", "attachment"]) $(id).replaceChildren();
   for (const id of ["identity", "environment", "connection", "room-title", "summary-result"]) $(id).textContent = "";
   $("content").value = "";
@@ -305,25 +308,70 @@ function showAttachmentRetry(job) {
   $("attachment").append(retry);
 }
 
-function showDownload(job) {
+function downloadButton(filename, path) {
   const button = document.createElement("button");
-  button.textContent = job.file.name + " 다운로드";
+  button.type = "button";
+  button.textContent = filename + " 다운로드";
   button.onclick = async () => {
+    const selected = generation;
     try {
-      const response = await api(job.path);
-      const blob = await response.blob(),
-        url = URL.createObjectURL(blob),
+      const response = await api(path);
+      const blob = await response.blob();
+      if (selected !== generation) return;
+      const url = URL.createObjectURL(blob),
         link = document.createElement("a");
       link.href = url;
-      link.download = job.file.name;
+      link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      status(error.message);
+      if (selected === generation) status(error.message);
     }
   };
-  $("attachment").append(button);
+  return button;
 }
+
+let attachmentHistoryRequest = 0;
+
+function clearAttachmentHistory() {
+  attachmentHistoryRequest++;
+  $("saved-attachments").replaceChildren();
+  $("attachment-older").hidden = true;
+  $("attachment-older").onclick = null;
+  $("attachment-history-status").textContent = "";
+}
+
+async function loadAttachments(after = null) {
+  if (!room || !proof) return;
+  const selected = room;
+  const serial = ++attachmentHistoryRequest;
+  const path = `/api/rooms/${selected}/attachments`;
+  try {
+    const response = await api(after ? path + "?after=" + encodeURIComponent(after) : path);
+    const result = await response.json();
+    if (serial !== attachmentHistoryRequest) return;
+    const found = [];
+    for (const item of result.items) {
+      const row = document.createElement("li");
+      row.append(downloadButton(item.filename, path + "/" + encodeURIComponent(item.id)));
+      found.push(row);
+    }
+    $("saved-attachments").replaceChildren(...found);
+    $("attachment-older").hidden = !result.next_after;
+    $("attachment-older").onclick = result.next_after ? () => void loadAttachments(result.next_after) : null;
+    $("attachment-history-status").textContent = found.length ? "" : "저장된 첨부가 없습니다.";
+    return result.items.map(({ id }) => id);
+  } catch (error) {
+    if (serial !== attachmentHistoryRequest) return;
+    if (error.status === 403 || error.status === 401) {
+      clearAttachmentHistory();
+      $("attachment").replaceChildren();
+    }
+    $("attachment-history-status").textContent = "저장된 첨부를 불러오지 못했습니다.";
+  }
+}
+
+$("attachment-refresh").onclick = () => void loadAttachments();
 
 async function uploadAttachment(job) {
   if (job.busy || job.sessionProof !== proof) return;
@@ -351,8 +399,14 @@ async function uploadAttachment(job) {
         finishJob();
         job.retry?.remove();
         if (current()) {
-          showDownload(job);
+          const button = downloadButton(job.file.name, job.path);
+          $("attachment").append(button);
           status("첨부 저장·메타데이터 확인 완료");
+          // Keep the direct confirmation usable until the history can be reloaded.
+          void loadAttachments().then((visible) => {
+            if (current() && visible?.includes(job.id))
+              button.remove();
+          });
         }
         return;
       } catch (error) {
