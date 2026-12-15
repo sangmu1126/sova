@@ -13,6 +13,7 @@ from sova.domain.json_documents import json_document
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier
 from sova.domain.post_change_slo import check_policy as check_post_change_slo
 from sova.domain.retained_restore import check_policy as check_retained_restore
+from sova.domain.telemetry_window import POLICY_FIELD as TELEMETRY_WINDOW, check_policy as check_telemetry_window
 
 
 MAX_CONTRACT_BYTES = 65536
@@ -198,7 +199,7 @@ def _validate(data):
             "latency_budget_ref",
             "read_consistency_during_handoff",
         ),
-        ("min_fenced_intake_receipts", "post_change_slo"),
+        ("min_fenced_intake_receipts", "post_change_slo", TELEMETRY_WINDOW),
     )
     for key in ("max_write_admission_pause_ms", "max_client_completion_wait_ms"):
         _integer(availability[key])
@@ -220,6 +221,10 @@ def _validate(data):
         if security.get("program_gate_required") is not True:
             raise ContractError("Post-change SLO verification requires the independent migration program gate")
         check_post_change_slo(availability["post_change_slo"])
+    if TELEMETRY_WINDOW in availability:
+        if security.get("program_gate_required") is not True:
+            raise ContractError("Current telemetry verification requires the independent migration program gate")
+        check_telemetry_window(availability[TELEMETRY_WINDOW])
     if "protection_policies" in security:
         _protection_policies(security["protection_policies"])
     _object(spec["residency"], ("business_data", "backups", "audit", "ai_inputs"))

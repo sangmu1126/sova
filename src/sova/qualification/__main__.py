@@ -120,7 +120,7 @@ def read_retained_restore(args, *, now):
     return program, artifact, expiry
 
 
-def sign_program_artifact(args, program, artifact, *, channel, observed_at, expires, now):
+def sign_program_artifact(args, program, artifact, *, channel, observed_at, expires, now, result=None):
     from uuid import uuid4
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -145,8 +145,9 @@ def sign_program_artifact(args, program, artifact, *, channel, observed_at, expi
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_text(args.key_file, limit=128).strip()))
     signer = Ed25519EvidenceSigner(key, issuer_id=args.issuer, key_id=args.key_id)
     fingerprint = sha256(canonical_json(artifact, limit=65536).encode()).hexdigest()
+    result = VerificationResult.PASS if result is None else VerificationResult(result)
     record = EvidenceRecord("observation-" + uuid4().hex, obligation.obligation_id, obligation.scope, program.revisions,
-                            obligation.verifier_version, observed, valid_until, VerificationResult.PASS,
+                            obligation.verifier_version, observed, valid_until, result,
                             channel.METHOD, fingerprint)
     signed = {"envelope": signer.sign(record, issued_at=now).document, "artifact": artifact}
     with new_owned_output(args.output, label="Signed program observation") as output:
@@ -171,6 +172,71 @@ def sign_service_level(args, *, now):
                                  observed_at=artifact["observation"]["after"]["ended_at"], expires=program.valid_until, now=now)
 
 
+def capture_telemetry(args, *, now):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.adapters.local_output import new_owned_output
+    from sova.domain.contracts import ContractError, canonical_json
+    from sova.domain.json_documents import json_document
+    from sova.domain.telemetry_window import POLICY_FIELD
+    from sova.qualification.telemetry_window import capture, current_frame_window, reconcile
+
+    reference, contract, program = enrolled_program(args, now=now)
+    policy = contract.document["spec"]["availability"].get(POLICY_FIELD)
+    raw = private_text(args.metrics_backend, limit=8192)
+    fingerprint = sha256(raw.encode()).hexdigest()
+    if policy is None or fingerprint != policy["backend_sha256"]:
+        raise ContractError("A pinned backend registration for the enrolled program is required")
+    clock = lambda: datetime.now(UTC)  # noqa: E731
+    first, last = capture(program, policy, json_document(raw, 8192), clock=clock)
+    _, _, valid_until = current_frame_window(program, policy, first, last, clock=clock)
+    try:
+        observation, _, _ = reconcile(program, policy, first, last, clock=clock)
+    except ContractError:
+        observation = None
+    report = {"version": 1, "program_sha256": program.fingerprint, "contract_sha256": contract.fingerprint,
+              "run": reference.run, "backend_sha256": fingerprint, "first_frame": first, "last_frame": last}
+    encoded = canonical_json(report, limit=65536).encode()
+    with new_owned_output(args.output, label="Telemetry measurement") as target:
+        target.write(encoded)
+    return {"report_sha256": sha256(encoded).hexdigest(), "window": observation,
+            "valid_until": valid_until.isoformat(), "signed": False, "authorizes_execution": False}
+
+
+def sign_telemetry(args, *, now):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.domain import telemetry_window
+    from sova.domain.contracts import ContractError, digest
+    from sova.domain.json_documents import json_document
+    from sova.domain.migration_program import bind_program_observation
+    from sova.qualification.telemetry_window import current_frame_window, reconcile
+
+    reference, contract, program = enrolled_program(args, now=now)
+    policy = contract.document["spec"]["availability"].get(telemetry_window.POLICY_FIELD)
+    raw = private_text(args.telemetry_report, limit=65536)
+    if sha256(raw.encode()).hexdigest() != digest(args.telemetry_report_sha256):
+        raise ContractError("Telemetry report differs from its pinned digest")
+    report = json_document(raw, 65536)
+    if (policy is None or type(report) is not dict or set(report) != {
+        "version", "program_sha256", "contract_sha256", "run", "backend_sha256", "first_frame", "last_frame",
+    } or type(report["version"]) is not int or report["version"] != 1
+            or report["program_sha256"] != program.fingerprint or report["contract_sha256"] != contract.fingerprint
+            or report["run"] != reference.run or report["backend_sha256"] != policy["backend_sha256"]):
+        raise ContractError("Telemetry report must bind the same enrolled plan and backend")
+    first, last = report["first_frame"], report["last_frame"]
+    _, end, expiry = current_frame_window(program, policy, first, last, clock=lambda: now)
+    try:
+        observed, _, _ = reconcile(program, policy, first, last, clock=lambda: now)
+        verdict = "pass"
+    except ContractError:
+        observed = {"report_sha256": args.telemetry_report_sha256}
+        verdict = "unknown"
+    artifact = bind_program_observation(program, contract.fingerprint, telemetry_window.OBLIGATION,
+                                        observed, run=reference.run)
+    signed = sign_program_artifact(args, program, artifact, channel=telemetry_window,
+                                   observed_at=end.isoformat(), expires=expiry, now=now, result=verdict)
+    return signed | {"result": verdict}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Order-result measurement, not a production qualification")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -182,18 +248,24 @@ def main(argv=None):
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
     restore = sub.add_parser("retained-restore-observation", help="Prepare an unsigned observation for a pinned restore report")
     signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
+    telemetry = sub.add_parser("measure-telemetry-window", help="Capture a short registered two-environment metrics window")
+    signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
     for field in ("program", "contract", "run-binding"):
-        for input_parser in (slo, signed_slo, capture, restore, signed_restore):
+        for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo):
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
         signed_parser.add_argument("--valid-minutes", type=int, default=30)
         signed_parser.add_argument("--output", type=Path, required=True)
+    telemetry.add_argument("--metrics-backend", type=Path, required=True)
+    telemetry.add_argument("--output", type=Path, required=True)
+    signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
+    signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
     for slo_parser in (slo, signed_slo):
         for phase in ("source", "target"):
             slo_parser.add_argument("--" + phase + "-report", type=Path, required=True)
@@ -227,6 +299,14 @@ def main(argv=None):
         if args.command == "sign-post-change-slo":
             signed = sign_service_level(args, now=datetime.now(UTC))
             print(json.dumps(signed, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "measure-telemetry-window":
+            result = capture_telemetry(args, now=datetime.now(UTC))
+            print(json.dumps(result, sort_keys=True, allow_nan=False))
+            return 0 if result["window"] is not None else 3
+        if args.command == "sign-telemetry-window":
+            signed = sign_telemetry(args, now=datetime.now(UTC))
+            print(json.dumps(signed, sort_keys=True, allow_nan=False))
             return 0
         with args.observation.open("rb") as f:
             raw = f.read(1_048_577)

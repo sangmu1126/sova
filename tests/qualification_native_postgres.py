@@ -265,7 +265,7 @@ def main(argv=None):
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
                                  "program", "protection", "collector", "subscription", "cutover-budget",
-                                 "lifecycle-audit-export", "plan-evidence"),
+                                 "lifecycle-audit-export", "plan-evidence", "telemetry-window"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -431,10 +431,15 @@ def main(argv=None):
                     "or retry_near_intake_deadline")
         count, interval = INTAKE_LOAD_PROFILES[args.profile]
         suite_timeout = max(suite_timeout, int(count * interval) + 180)
-    elif args.suite == "intake-status":
-        tests = ("tests/integration/test_order_intake.py",)
-        selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
-                    "or pooled_intake_checks or gateway_readiness or queue_observer")
+    elif args.suite in ("intake-status", "telemetry-window"):
+        if args.suite == "telemetry-window":
+            tests, selector = ("tests/integration/test_telemetry_window_live.py",), None
+            if not args.alert_runtime:
+                parser.error("Telemetry window qualification requires the pinned local Prometheus image")
+        else:
+            tests = ("tests/integration/test_order_intake.py",)
+            selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
+                        "or pooled_intake_checks or gateway_readiness or queue_observer")
         if args.alert_runtime:
             binding = json.loads(args.alert_runtime.read_text())
             image = binding.get("prometheus", "") if type(binding) is dict else ""

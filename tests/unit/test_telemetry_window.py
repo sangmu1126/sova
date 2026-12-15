@@ -1,0 +1,79 @@
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from sova.domain import telemetry_window
+from sova.domain.contracts import ContractError, ResourceScope
+from sova.domain.evidence import EvidenceRecord, RevisionSet, VerificationResult
+from sova.domain.migration_program import six_area_program
+from sova.qualification.telemetry_window import reconcile
+
+
+@pytest.fixture
+def frames():
+    now = datetime(2026, 12, 15, tzinfo=UTC)
+    program = six_area_program(
+        ResourceScope("tenant", "orders", "source", "order-api"),
+        ResourceScope("tenant", "orders", "target", "order-api"),
+        RevisionSet(*("a" * 64,) * 4), issued_at=now - timedelta(seconds=60),
+        valid_until=now + timedelta(seconds=60),
+        run={"run_id": "trial", "cutover_operation_id": "cutover", "postcheck_operation_id": "check"},
+    )
+    policy = {"backend_sha256": "b" * 64, "window_seconds": 2, "minimum_successes": 2,
+              "environments": {scope.environment_id: {"deployment_digest": revision * 64, "health_route": "/health"}
+                               for scope, revision in ((program.source_scope, "c"), (program.target_scope, "d"))}}
+
+    def frame(at, count):
+        return {"source": "prometheus_sampled_http", "authorizes_execution": False,
+                "observed_at": at.isoformat(), "valid_until": (at + timedelta(seconds=15)).isoformat(),
+                "workloads": [{"environment_id": scope.environment_id, "resource_id": scope.resource_id,
+                               "deployment_digest": policy["environments"][scope.environment_id]["deployment_digest"],
+                               "status": "observed", "counts": [{"http_status": 200, "sampled_count": count}],
+                               "alerts": {"evaluation": "observed", "active": []}}
+                              for scope in (program.source_scope, program.target_scope)]}
+
+    return program, policy, frame(now - timedelta(seconds=3), 5), frame(now - timedelta(seconds=1), 7), now
+
+
+def test_window_binds_both_measurements_and_has_a_short_lifetime(frames):
+    program, policy, start, end, now = frames
+    record, measured, deadline = reconcile(program, policy, start, end, clock=lambda: now)
+    assert record["first_frame_sha256"] != record["last_frame_sha256"]
+    assert [row["successes"] for row in record["rows"]] == [2, 2]
+    assert deadline == measured + timedelta(seconds=15)
+    evidence = EvidenceRecord("sample", telemetry_window.OBLIGATION, program.target_scope, program.revisions,
+                              telemetry_window.VERIFIER, measured, deadline, VerificationResult.PASS,
+                              "independent-sample", "e" * 64)
+    availability = {telemetry_window.POLICY_FIELD: policy}
+    assert telemetry_window.applies(evidence, availability)
+    telemetry_window.require_bound_observation(evidence, program, availability, record, captured_after=None)
+    with pytest.raises(ContractError, match="measured again after"):
+        telemetry_window.require_bound_observation(evidence, program, availability, record,
+                                                    captured_after=measured - timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",
+                                  "no-traffic", "firing-alert", "no-alert-evaluation"])
+def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames, case):
+    program, policy, start, end, now = frames
+    latest = deepcopy(end)
+    workload = latest["workloads"][0]
+    if case == "empty":
+        latest["workloads"] = []
+    elif case == "failed":
+        workload["counts"].append({"http_status": 503, "sampled_count": 1})
+    elif case == "stale":
+        now += timedelta(seconds=16)
+    elif case in ("reset", "no-traffic"):
+        workload["counts"][0]["sampled_count"] = 4 if case == "reset" else 5
+    elif case == "moved-route":
+        workload["query_route"] = "fallback"
+    elif case == "wrong-image":
+        workload["deployment_digest"] = "f" * 64
+    elif case == "firing-alert":
+        workload["alerts"]["active"] = [{"name": "SovaSampledHealthErrors", "state": "firing"}]
+    else:
+        workload["alerts"]["evaluation"] = "unverified"
+    with pytest.raises(ContractError):
+        reconcile(program, policy, start, latest, clock=lambda: now)

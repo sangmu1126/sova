@@ -22,7 +22,7 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import post_change_slo, retained_restore
+from sova.domain import post_change_slo, retained_restore, telemetry_window
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
     six_area_catalog, write_admission_pause_bound_ms,
@@ -98,6 +98,9 @@ def _bound_artifact(record, obligation_id, artifact, spec, program, contract, *,
         if retained_restore.applies(record, operations):
             retained_restore.require_bound_observation(record, program, operations, document["observation"],
                                                        captured_after=captured_after)
+        if telemetry_window.applies(record, availability):
+            telemetry_window.require_bound_observation(record, program, availability, document["observation"],
+                                                        captured_after=captured_after)
     except ContractError:
         return None
     return document
@@ -163,6 +166,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
         typed_summary = (post_change_slo.applies(record, contract["availability"])
+                         or telemetry_window.applies(record, contract["availability"])
                          or retained_restore.applies(record, contract["operations"]))
         if not typed_summary and (
             item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
