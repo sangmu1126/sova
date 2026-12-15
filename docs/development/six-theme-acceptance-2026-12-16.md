@@ -96,3 +96,15 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 | HAProxy | `d8e915283e88f7d81c1d8966a5a0cf9ae18897588459cde67fcfc7ccae4d258b` | `d322af4c95c9fb1d6abd2afe680bf8014734aecaa903665121a14b484cd4cb0d` |
 
 원문은 `canary-image-matrix-requalified`의 환경·이미지별 `scan-summary.json`이다. 이번에 확인한 실행 범위는 바이너리와 패키지의 아키텍처 및 기동이다. 공급자별 연결과 업무 검증은 해당 이전 실행의 기록을 따른다.
+
+## HTTPS 업무 관측의 동시 요청 기준
+
+`ddd686a`의 실제 TLS PostgreSQL·업무 HTTPS·승인 API에서 동시 요청 한도 2건을 등록한 같은 이전 계획을 검증했다. 전환 전후 각각 10건이 예정 구간의 지연과 오류 기준을 충족했고, 관측값은 양쪽 최대 동시 요청 1건이었다. 검증자가 두 원문을 서명해 안정화 판정으로 이어 갔다. 별도 로컬 TLS 측정에서 서버 응답을 늦춰 실제 요청 2건이 겹친 경우를 확인했다. 응답 20건 중 다른 환경·본문 불일치·리다이렉트 3건은 오류로 기록했고 한도를 넘도록 수정한 원문은 거부했다.
+
+이전 프로그램 실제 DB 시험 10개, 독립 TLS 시험 2개, 콘솔 시험 176개가 통과했다. 전용 DB를 제거했다. `parallel-post-change-program/results/run.json`과 같은 폴더의 `independent-program-slo-observation.json`의 SHA-256은 `f67e543ec4e86d9f7ff24bb61dc6f38d3c74ec251f305a8a7b0d68fd05594164`, `d73fd60573aafd09e36a5c060aac6f788d01f1e57360d54c9821f10f80558d5d`다.
+
+## 복제 중 새 주문을 받는 경로
+
+`00b9387`의 로컬 브라우저 시험은 원본에 계속 쓰는 동안 세 주문을 TLS 논리 복제로 목적지에서 읽었다. 이전과 별도 승인 복귀를 마친 뒤 주문 7건을 대조했고 임시 발행·슬롯·구독과 전용 DB를 제거했다. `local-online-cdc-recheck/browser/run.json`의 SHA-256은 `92bf142158367860424d3e940beb3772f76bf62cced3eb84f8d152d12bcb54c6`이다.
+
+같은 흐름을 개인 AWS에서 시작한 `5c569b4`의 첫 시험은 EC2 콘솔의 초기 비ASCII 출력 처리에서 멈췄다. 앱 기동·클라이언트 시험 전에 멈췄으며, 전용 AWS 자원과 로컬 임시 키의 회수를 확인했다. `e99a1b5`는 초기에는 형식이 섞인 출력이 나올 수 있으므로 정확한 실행의 호스트 키와 패키지 준비 표식이 나올 때까지 기다리게 했다. 현재 실제 AWS 온라인 복제 결과는 미검증으로 남겨 둔다. `aws-online-source/aws-source/result.json`의 SHA-256은 `6d4eb1a012d0cc4d340182901e5386c2d1486518d258e93ea60d7bdbeac778e6`이다.
