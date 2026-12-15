@@ -25,6 +25,7 @@ transport. Every change is a JSON Patch that first tests the object's
 instead of overwritten.
 """
 
+import ipaddress
 import json
 import re
 import time
@@ -85,15 +86,18 @@ class KubernetesHandoffControls(KubernetesHTTPS):
                            [*operations, {"op": "replace", "path": "/spec/selector",
                                           "value": _selector(selector)}])
 
-    def endpoints(self, service):
-        """Every endpoint behind ``service``: (pod name or None, ready)."""
+    def _endpoint_slices(self, service):
         slices = self._get(self._ns("/apis/discovery.k8s.io/v1", "endpointslices"),
                            {"labelSelector": "kubernetes.io/service-name=" + _name(service),
                             "limit": "64"})
         if slices.get("metadata", {}).get("continue"):
             raise ContractError("Too many endpoint slices to decide")
+        return slices.get("items", ())
+
+    def endpoints(self, service):
+        """Every endpoint behind ``service``: (pod name or None, ready)."""
         found = []
-        for piece in slices.get("items", ()):
+        for piece in self._endpoint_slices(service):
             for endpoint in piece.get("endpoints") or ():
                 ref = endpoint.get("targetRef") or {}
                 pod = ref.get("name") if ref.get("kind") == "Pod" else None
@@ -101,13 +105,55 @@ class KubernetesHandoffControls(KubernetesHTTPS):
                 found.append((pod, ready))
         return found
 
-    def pods(self, selector):
+    def _selected_pods(self, selector):
         listed = self._get(self._ns("/api/v1", "pods"),
                            {"labelSelector": _query(selector), "limit": "256"})
         if listed.get("metadata", {}).get("continue"):
             raise ContractError("Too many pods to decide")
-        return {p["metadata"]["name"] for p in listed.get("items", ())
-                if not p["metadata"].get("deletionTimestamp")}
+        return [p for p in listed.get("items", ()) if not p["metadata"].get("deletionTimestamp")]
+
+    def pods(self, selector):
+        return {pod["metadata"]["name"] for pod in self._selected_pods(selector)}
+
+    def bound_endpoints(self, service, service_uid, selector):
+        """Check each endpoint against its service owner and the live Pod identity and address."""
+        namespace = self.registration.namespace
+        selected = {}
+        for pod in self._selected_pods(selector) if selector is not None else ():
+            metadata = pod["metadata"]
+            if metadata.get("namespace") == namespace and metadata.get("uid"):
+                status = pod.get("status", {})
+                addresses = [row["ip"] for row in status.get("podIPs") or ()]
+                if status.get("podIP"):
+                    addresses.append(status["podIP"])
+                selected[(metadata["name"], metadata["uid"])] = {ipaddress.ip_address(ip) for ip in addresses}
+
+        found = []
+        for piece in self._endpoint_slices(service):
+            metadata = piece.get("metadata", {})
+            labels = metadata.get("labels", {})
+            owner_matches = (metadata.get("namespace") == namespace and not metadata.get("deletionTimestamp")
+                and labels.get("kubernetes.io/service-name") == service
+                and labels.get("endpointslice.kubernetes.io/managed-by") == "endpointslice-controller.k8s.io"
+                and any((owner.get("apiVersion"), owner.get("kind"), owner.get("name"), owner.get("uid"),
+                         owner.get("controller")) == ("v1", "Service", service, service_uid, True)
+                        for owner in metadata.get("ownerReferences") or ()))
+            if not owner_matches or piece.get("addressType") not in {"IPv4", "IPv6"}:
+                found.append((None, False))
+                continue
+            version = 4 if piece["addressType"] == "IPv4" else 6
+            for endpoint in piece.get("endpoints") or ():
+                ref = endpoint.get("targetRef") or {}
+                addresses = {ipaddress.ip_address(ip) for ip in endpoint.get("addresses") or ()}
+                pod = selected.get((ref.get("name"), ref.get("uid")), set())
+                if (ref.get("kind") != "Pod" or ref.get("namespace", namespace) != namespace
+                        or not addresses or not addresses <= pod or any(ip.version != version for ip in addresses)):
+                    found.append((None, False))
+                    continue
+                conditions = endpoint.get("conditions") or {}
+                found.append((ref["name"], conditions.get("ready") is True
+                              and conditions.get("terminating") is not True))
+        return found
 
     def secret(self, name):
         """The Secret object; its values stay in memory, never in a message."""
@@ -188,6 +234,8 @@ class KubernetesServiceRoute:
         return current
 
     def _select(self, current, selector):
+        if (current.get("spec") or {}).get("selector") not in self.sides.values():
+            raise ContractError("The Service does not have a registered selector")
         if self.expected_service_uid is not None:
             self.controls.set_service_selector(self.service, current["metadata"]["resourceVersion"],
                                                selector, object_uid=self.expected_service_uid)
@@ -197,25 +245,31 @@ class KubernetesServiceRoute:
     def observe(self):
         """What traffic can reach now, and the side that alone is behind it."""
         current = self._service()
-        selector = (current.get("spec") or {}).get("selector")
+        spec = current.get("spec") or {}
+        selector = spec.get("selector")
         side = next((ref for ref, wanted in self.sides.items() if wanted == selector), None)
-        endpoints = self.controls.endpoints(self.service)
-        backing = self.controls.pods(self.sides[side]) if side is not None else set()
+        selected = self.sides[side] if side is not None else None
+        if self.expected_service_uid is not None:
+            endpoints = self.controls.bound_endpoints(self.service, self.expected_service_uid, selected)
+            backing = {pod for pod, _ in endpoints if pod is not None}
+        else:
+            endpoints = self.controls.endpoints(self.service)
+            backing = self.controls.pods(selected) if selected is not None else set()
         foreign = sorted({str(pod) for pod, _ in endpoints if pod not in backing})
-        ready = sorted(pod for pod, ok in endpoints if ok and pod in backing)
-        decided = side if side is not None and ready and not foreign else None
+        ready = sorted({pod for pod, ok in endpoints if ok and pod in backing})
+        decided = side if side is not None and ready and not foreign and not spec.get("publishNotReadyAddresses") else None
         observation = {"selector_side": side, "ready_endpoints": len(ready),
-                       "foreign_endpoints": foreign[:20], "route": decided}
+                       "endpoint_count": len(endpoints), "foreign_endpoints": foreign[:20], "route": decided}
         if self.http_observe is not None and decided is not None:
             answers = [self.http_observe() for _ in range(self.samples)]
             observation["http_sides"] = answers
             if any(answer != decided for answer in answers):
                 observation["route"] = None
-            if self.expected_service_uid is not None:
-                after = self._service()
-                if after["metadata"].get("resourceVersion") != current["metadata"].get("resourceVersion"):
-                    observation["route"] = None
-                    observation["service_changed_during_probe"] = True
+        if self.expected_service_uid is not None:
+            after = self._service()
+            if after["metadata"].get("resourceVersion") != current["metadata"].get("resourceVersion"):
+                observation["route"] = None
+                observation["service_changed_during_probe"] = True
         return observation
 
     def get(self):
@@ -245,12 +299,14 @@ class KubernetesServiceRoute:
     def paused(self, ref):
         """(paused, what traffic reaches): the paused side's selector, no endpoint."""
         seen = self.observe()
-        return (seen["selector_side"] == ref and seen["ready_endpoints"] == 0
-                and not seen["foreign_endpoints"]), seen
+        return (seen["selector_side"] == ref and seen["endpoint_count"] == 0
+                and not seen.get("service_changed_during_probe")), seen
 
     def left(self, ref):
         """The route no longer selects side ``ref`` (paused or moved on)."""
-        return self.observe()["selector_side"] not in (ref, None)
+        seen = self.observe()
+        return (seen["selector_side"] not in (ref, None) and not seen.get("service_changed_during_probe")
+                and (seen["route"] is not None or seen["endpoint_count"] == 0))
 
 
 def controller_paused(controls, cronjob):

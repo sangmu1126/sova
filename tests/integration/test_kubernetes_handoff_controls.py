@@ -82,7 +82,9 @@ def run(cluster, *args, stdin=None):
 def route(cluster):
     run(cluster, "patch", "service", "orders", "--type=merge", "-p",
         json.dumps({"spec": {"selector": SIDES["orders_src"]}}))
-    route = KubernetesServiceRoute(cluster["controls"](), "orders", SIDES)
+    controls = cluster["controls"]()
+    uid = controls.service("orders")["metadata"]["uid"]
+    route = KubernetesServiceRoute(controls, "orders", SIDES, expected_service_uid=uid)
     deadline = time.monotonic() + 30
     while route.get() != "orders_src" and time.monotonic() < deadline:
         time.sleep(0.25)

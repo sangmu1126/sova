@@ -76,10 +76,29 @@ class IdentifiedControls(Controls):
         from types import SimpleNamespace
         self.registration = SimpleNamespace(namespace="owned-trial")
         self.uid, self.revision, self.patches = "registered-service", "12", []
+        self.selector = {"side": "source"}
+        self.endpoint = {"targetRef": {"kind": "Pod", "name": "edge-source", "uid": "current-pod",
+                                       "namespace": "owned-trial"},
+                         "addresses": ["192.0.2.10"], "conditions": {"ready": True}}
+        self.piece = {"addressType": "IPv4", "metadata": {"namespace": "owned-trial",
+            "ownerReferences": [{"apiVersion": "v1", "kind": "Service", "name": "entry",
+                                 "uid": self.uid, "controller": True}],
+            "labels": {"kubernetes.io/service-name": "entry",
+                       "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io"}},
+            "endpoints": [self.endpoint]}
+        self.selected = [{"metadata": {"namespace": "owned-trial", "uid": "current-pod", "name": "edge-source"},
+                          "status": {"podIP": "192.0.2.10"}}]
 
     def service(self, name):
         return {"metadata": {"uid": self.uid, "resourceVersion": self.revision},
-                "spec": {"selector": {"side": "source"}}}
+                "spec": {"selector": self.selector}}
+
+    def _get(self, path, query=None):
+        if path.endswith("/pods"):
+            return {"items": self.selected}
+        if path.endswith("/endpointslices"):
+            return {"items": [self.piece]}
+        pytest.fail(f"Unexpected read path {path}")
 
     def _request(self, method, path, query, *, timeout, body=None, **kwargs):
         self.patches.append(body)
@@ -120,3 +139,41 @@ def test_http_samples_do_not_hide_service_change_during_observation():
 
     result = identified_route(controls, observe=http).observe()
     assert result["route"] is None and result["service_changed_during_probe"]
+
+
+@pytest.mark.parametrize("difference", ["owner", "manager", "address", "target-uid", "target-namespace"])
+def test_pinned_service_rejects_an_endpoint_without_exact_ownership_and_address(difference):
+    controls = IdentifiedControls()
+    route = identified_route(controls, observe=lambda: "source")
+    assert route.get() == "source"
+    if difference == "owner":
+        controls.piece["metadata"]["ownerReferences"][0]["uid"] = "old-service"
+    elif difference == "manager":
+        controls.piece["metadata"]["labels"]["endpointslice.kubernetes.io/managed-by"] = "custom"
+    elif difference == "address":
+        controls.endpoint["addresses"] = ["192.0.2.11"]
+    elif difference == "target-uid":
+        controls.endpoint["targetRef"]["uid"] = "old-pod"
+    else:
+        controls.endpoint["targetRef"]["namespace"] = "other"
+    observed = route.observe()
+    assert observed["route"] is None and observed["foreign_endpoints"]
+
+
+def test_a_retiring_endpoint_does_not_prove_pause_or_route_departure():
+    controls = IdentifiedControls()
+    controls.selector = {"side": "target"}
+    controls.endpoint["conditions"] = {"ready": False, "serving": True, "terminating": True}
+    route = identified_route(controls)
+    assert not route.paused("target")[0] and not route.left("source")
+    controls.piece["endpoints"] = []
+    assert route.paused("target")[0] and route.left("source")
+
+
+def test_an_unregistered_service_selector_is_never_changed():
+    controls = IdentifiedControls()
+    controls.selector = {"side": "unknown"}
+    route = identified_route(controls)
+    with pytest.raises(ContractError, match="registered selector"):
+        route.set("target")
+    assert controls.patches == []
