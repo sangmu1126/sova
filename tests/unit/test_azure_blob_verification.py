@@ -12,6 +12,7 @@ from qualification_postgres import certificates
 
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, BLOB_SCOPE, AzureArmBinding, AzureResourceKind
 from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, inventory_azure_blob
+from sova.adapters.azure_blob_prefix_verification import verify_azure_blob_prefix
 from sova.adapters.azure_blob_verification import AzureBlobReadBinding, verify_azure_blob
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 from sova.interfaces.cli import main
@@ -48,7 +49,7 @@ def registered_blob(now, tmp_path):
     return bound, ca_file
 
 
-def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True, listing=None):
+def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True, listing=None, source=None):
     binding, ca_file = registered_blob
     arm = binding.account
     reads, tokens, at = [], [], [now]
@@ -111,20 +112,23 @@ def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True, listi
     def verify():
         selected = binding if listing is None else AzureBlobInventoryBinding(binding.account, binding.container, "proof/", 4, binding.ca_sha256)
         observe = verify_azure_blob if listing is None else inventory_azure_blob
+        extra = ()
+        if source is not None:
+            observe, extra = verify_azure_blob_prefix, source
         return observe(
-            "auditor", selected, ca_file=ca_file, authorize=authorize, clock=lambda: at[0],
+            "auditor", selected, *extra, ca_file=ca_file, authorize=authorize, clock=lambda: at[0],
             arm_credential=credential(ARM_SCOPE, "a"), blob_credential=credential(BLOB_SCOPE, "b"),
             inventory_transport=httpx.MockTransport(read_arm), blob_transport=httpx.MockTransport(read_blob),
         )
     return verify, reads, tokens
 
 
-def _version_page(marker, next_marker, length, *, name="proof/object.txt", current=True, version="2026-12-14T01:02:03.0000000Z"):
+def _version_page(marker, next_marker, length, *, name="proof/object.txt", current=True, version="2026-12-14T01:02:03.0000000Z", size=12):
     return (f'<EnumerationResults ServiceEndpoint="https://sovaproof.blob.core.windows.net/" ContainerName="archive">'
             f'<Prefix>proof/</Prefix><Marker>{marker}</Marker><MaxResults>{length}</MaxResults><Blobs>'
             f'<Blob><Name>{name}</Name><VersionId>{version}</VersionId>'
             f'<IsCurrentVersion>{str(current).lower()}</IsCurrentVersion><Properties><Etag>0xBEEF</Etag>'
-            f'<Content-Length>12</Content-Length><BlobType>BlockBlob</BlobType></Properties></Blob></Blobs>'
+            f'<Content-Length>{size}</Content-Length><BlobType>BlockBlob</BlobType></Properties></Blob></Blobs>'
             f'<NextMarker>{next_marker}</NextMarker></EnumerationResults>').encode()
 
 
@@ -148,7 +152,7 @@ def test_private_blob_inventory_walks_the_same_prefix_and_preserves_old_versions
     assert pages == ["", "m+=/"] and reads.count("blob") == 2 and tokens == [ARM_SCOPE, BLOB_SCOPE]
     assert [row["current"] for row in manifest["versions"]] == [False, True]
     assert manifest["versions"][0]["etag"] == '"0xBEEF"'
-    assert manifest["versions_sha256"] == sha256(canonical_json(manifest["versions"]).encode()).hexdigest()
+    assert manifest["versions_sha256"] == sha256(canonical_json({"versions": manifest["versions"]}).encode()).hexdigest()
     assert manifest["authorizes_execution"] is False
 
 
@@ -177,6 +181,43 @@ def test_blob_inventory_fails_closed_for_partial_or_unbound_pages(registered_blo
     with pytest.raises(ContractError):
         verify()
     assert len(pages) == (1 if scenario == "lost-authorization" else 2)
+
+
+@pytest.mark.parametrize("scenario", ["verified", "unmatched", "wrong-content", "changed-during-check", "wrong-pin"])
+def test_prefix_bytes_require_matching_source_set_and_repeat_readback(registered_blob, now, scenario):
+    content = b"correct bytes"
+    version = "2026-12-14T01:02:03.0000000Z"
+    scope = {"version": 1, "tenant_id": "tenant", "application_id": "app", "environment_id": "source", "prefix": "proof/",
+             "objects": [{"blob": "proof/object.txt", "size": len(content), "content_sha256": sha256(content).hexdigest()}]}
+    fingerprint = "a" * 64 if scenario == "wrong-pin" else sha256(canonical_json(scope).encode()).hexdigest()
+    requests = []
+
+    def reply(request):
+        requests.append(request.url.path)
+        if request.url.path == "/archive":
+            changed = scenario == "changed-during-check" and len(requests) > 1
+            body = _version_page("", "", 5,
+                                 name="proof/foreign.txt" if scenario == "unmatched" else "proof/object.txt",
+                                 version="2026-12-15T01:02:03.0000000Z" if changed else version, size=len(content))
+            return httpx.Response(200, stream=Chunks(body))
+        assert request.url.path == "/archive/proof/object.txt"
+        assert request.url.params["versionid"] == version and request.headers["if-match"] == '"0xBEEF"'
+        data = b"x" * len(content) if scenario == "wrong-content" else content
+        return httpx.Response(200, headers={"x-ms-version-id": version, "etag": '"0xBEEF"',
+                              "content-length": str(len(content)), "x-ms-blob-type": "BlockBlob"}, stream=Chunks(data))
+
+    verify, reads, _ = collect(registered_blob, now, listing=reply, source=(scope, fingerprint))
+    if scenario == "verified":
+        proved = verify()
+        assert proved["objects_verified"] == 1 and proved["bytes_verified"] == len(content)
+        assert proved["source_manifest_sha256"] == fingerprint and proved["authorizes_execution"] is False
+        assert "proof/object.txt" not in json.dumps(proved)
+    else:
+        with pytest.raises(ContractError):
+            verify()
+    assert len(requests) == {"wrong-pin": 0, "unmatched": 1, "wrong-content": 2}.get(scenario, 3)
+    if scenario == "wrong-pin":
+        assert reads == []
 
 
 def test_private_version_evidence_proves_bytes_and_uses_separate_credentials(registered_blob, now):

@@ -114,6 +114,9 @@ def main(argv=None):
     blob_inventory = commands.add_parser("inventory-azure-blob-versions", help="Write a private manifest for a registered Azure Blob prefix")
     for option in ("registration", "registration-sha256", "arm-token-file", "blob-token-file", "ca-file", "output"):
         blob_inventory.add_argument("--" + option, required=True)
+    blob_prefix = commands.add_parser("compare-azure-blob-prefix", help="Compare a registered prefix with an independent source manifest")
+    for option in ("registration", "registration-sha256", "arm-token-file", "blob-token-file", "ca-file", "source-manifest"):
+        blob_prefix.add_argument("--" + option, required=True)
     vault = commands.add_parser("observe-azure-vault-secret", help="Compare one registered Key Vault version without returning its value")
     for option in ("registration", "registration-sha256", "arm-token-file", "vault-token-file", "ca-file", "comparison-key-file"):
         vault.add_argument("--" + option, required=True)
@@ -224,6 +227,13 @@ def main(argv=None):
 
             result = inventory_registered_blob(args.registration, args.registration_sha256, args.arm_token_file,
                                                args.blob_token_file, args.ca_file, args.output)
+            print(json.dumps(result, sort_keys=True))
+            return 0
+        if args.command == "compare-azure-blob-prefix":
+            from sova.interfaces.azure_blob_inventory import compare_registered_blob_prefix
+
+            result = compare_registered_blob_prefix(args.registration, args.registration_sha256, args.arm_token_file,
+                                                    args.blob_token_file, args.ca_file, args.source_manifest)
             print(json.dumps(result, sort_keys=True))
             return 0
         if args.command == "observe-azure-vault-secret":
