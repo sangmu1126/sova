@@ -11,7 +11,7 @@ from sova.domain.post_change_slo import METHOD, check_policy
 
 
 REPORT_MAX_BYTES = 2_000_000
-_MAX_REQUESTS = 10_000
+MAX_REPORT_REQUESTS = 10_000
 _MAX_LAUNCH_DELAY_NS = 100_000_000
 
 
@@ -39,7 +39,7 @@ def summarize_request_window(raw, report_sha256, reference, scope, policy):
         raise ContractError("Private request report window is invalid") from error
     rows, requests = source["samples"], source["scheduled_requests"]
     if (type(rows) is not list or type(requests) is not int or len(rows) != requests
-            or not policy["minimum_requests"] <= requests <= _MAX_REQUESTS
+            or not policy["minimum_requests"] <= requests <= MAX_REPORT_REQUESTS
             or end - start != timedelta(seconds=policy["window_seconds"])):
         raise ContractError("Private request report is incomplete")
     duration = policy["window_seconds"] * 1_000_000_000
@@ -71,7 +71,7 @@ def measure_request_window(reference, scope, policy, *, requests, probe):
     """
     check_policy(policy)
     if (not isinstance(reference, MigrationProgramReference) or not isinstance(scope, ResourceScope)
-            or type(requests) is not int or not policy["minimum_requests"] <= requests <= _MAX_REQUESTS or not callable(probe)):
+            or type(requests) is not int or not policy["minimum_requests"] <= requests <= MAX_REPORT_REQUESTS or not callable(probe)):
         raise ContractError("A scoped, bounded verifier request schedule is required")
     duration = policy["window_seconds"] * 1_000_000_000
     started_at, started = datetime.now(UTC), monotonic_ns()
