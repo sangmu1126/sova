@@ -223,6 +223,8 @@ SDK 계측을 포함한 중계 실행 중 앱의 Transit 인증서를 40회 교�
 
 `29e5f43`의 고정 체크아웃에서 직접 TLS 시험을 같은 90분 길이로 다시 실행했다. 첨부 쓰기·읽기 4,975회가 성공했고 응답 불가는 0회였다. 최장 표본 간격은 1.712초였다. 자격 파일 변경 126회, 애플리케이션 Transit 클라이언트 인증서 교체 82회, 마지막 Transit 키 버전 332를 기록했다. 전용 저장소 컨테이너와 볼륨도 제거했다. 앞선 실패는 이번 실행에서 재현되지 않았으며 원인은 미확정이다. 원문 `local-dev-records/sova-dec15-production-BxRjzDff/attachment-exact.WIFK4R/attachment-direct`의 상태 및 JUnit SHA-256은 `0a380b237605be77113c3fa080d945b558693f4c9acb332f0b0bfb92e15bc0e0`, `143b91b4de18133fe6c3eb353900a4205a5df3eb70e0ab7c9a56eb8df67d9131`이다.
 
+같은 `29e5f43`에서 TLS 중계 경로도 별도 90분 동안 다시 시험했다. 첨부 쓰기·읽기 4,930회에 응답 불가가 없었고 최장 표본 간격은 1.772초였다. 자격 파일을 126회, Transit 클라이언트 인증서를 82회 바꿨고 마지막 Transit 키 버전은 329였다. TLS 중계와 기본 암호화 시험 2개가 통과했고 전용 컨테이너와 볼륨을 회수했다. 실행 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/attachment-exact.WIFK4R/attachment-relay`에 있다. 상태 및 JUnit SHA-256은 `76fbf1bd083e3d99d817464facca8126dbb46b8c27fa5b9a6dd60d1d5c5dc630`, `be5beeb9b357111daa6c49b0a3fc0abcf40daa7b23abb3a0dd65afe971df79d3`이다. 이 반복에서는 앞선 직접 경로의 실패 원인을 확정하지 않았다.
+
 #### 직접 TLS 암호화 저장소를 사용하는 상담 브라우저
 
 `e3be1e9`에서 실제 Chromium과 TLS PostgreSQL, OpenBao Transit, 직접 HTTPS Versity를 연결했다. 앱이 첫 PUT을 처리한 뒤 시험 서버가 응답만 HTTP 503으로 바꿨다. 새로고침 뒤 내용이 다른 파일은 브라우저에서 차단됐고 기존 파일은 같은 첨부 ID로 HTTP 200을 받았다. 다운로드 바이트가 원문과 일치했으며 다른 상담방의 계정에는 같은 요청이 HTTP 403이었다. 버킷의 암호화 객체, PostgreSQL의 완료 행과 감사 기록은 각각 한 건이었다. 전용 DB와 저장소 컨테이너·볼륨을 정리했다.
