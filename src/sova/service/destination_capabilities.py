@@ -32,11 +32,13 @@ def check_capability_registration(spec):
     if _exact(spec, ("file", "run_id")):
         identifier(spec["run_id"])
         return
-    if not _exact(spec, ("file", "run_id", "direction", "assessment_scope")):
+    if type(spec) is not dict or spec.keys() - {"record_sha256"} != {"file", "run_id", "direction", "assessment_scope"}:
         raise ContractError("Exact capability report registration required")
     identifier(spec["run_id"])
     if spec["assessment_scope"] not in ASSESSMENT_SCOPES:
         raise ContractError("Known destination assessment scope required")
+    if "record_sha256" in spec:
+        digest(spec["record_sha256"])
     pair = spec["direction"]
     if not _exact(pair, SIDES):
         raise ContractError("Exact source and target registrations required")
@@ -81,6 +83,9 @@ def _comparison(row):
 
 
 def _read_comparison(raw, record_digest, spec, scope, now):
+    pin = spec.get("record_sha256")
+    if pin != record_digest and (pin is not None or spec["assessment_scope"] == "registered_runtime"):
+        raise ContractError("Destination comparison does not match the registered evidence hash")
     if (not _exact(raw, ("version", "scope", "tenant_id", "application_id", "run_id",
                          "observed_at", "direction", "controls", "options", "cleanup_verified",
                          "assessment_scope"))

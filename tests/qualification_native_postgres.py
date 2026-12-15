@@ -36,6 +36,7 @@ CORE_TESTS = (
     "tests/integration/test_postgres_probe_views.py",
     "tests/integration/test_restore_snapshot_concurrency.py",
     "tests/integration/test_postgres_migration_programs.py",
+    "tests/integration/test_service_control_plane.py",
     "tests/integration/test_external_change_observers.py",
     "tests/integration/test_postgres_change_feed.py",
     "tests/integration/test_migration_phase_runner.py",

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 import json
 
+from psycopg import Error as PostgresError
 from sova_security.adapters.protection_codec import decode_protection_policy
 from sova_security.domain.protection_profiles import production_protection_profile
 
@@ -250,7 +251,8 @@ class ControlPlane:
     def operational_observations(self, principal, application_id, reader):
         tenant = self._require(principal, Role.AUDITOR)
         identifier(application_id, "application_id")
-        contract = self._registrations(tenant).current("service_contract", application_id)
+        registrations = self._registrations(tenant)
+        contract = registrations.current("service_contract", application_id)
         if contract is None:
             raise NotFound("Register this application's contract before reading observations")
         if reader is None:
@@ -258,6 +260,20 @@ class ControlPlane:
             reader = OperationalReadModels([{"tenant_id": tenant,
                 "application_id": application_id, "health": None, "cost": None}], clock=self.clock)
         details = reader.read(tenant, application_id)
+        comparison = details.get("destination_capabilities")
+        if comparison and comparison.get("assessment_scope") == "registered_runtime":
+            from sova.service.destination_capabilities import COMPARISON_SCOPE, UNAVAILABLE
+
+            try:
+                source, target = (comparison["direction"][side] for side in ("source", "target"))
+                profiles = registrations.current_environment_pair(source["environment_id"], target["environment_id"])
+                for expected in (source, target):
+                    profile = profiles[expected["environment_id"]]
+                    if (profile.digest, profile.document["provider"], profile.document["compute_backend"]) != (
+                            expected["profile_sha256"], expected["provider"], expected["backend"]):
+                        raise ContractError("Destination comparison uses a superseded profile")
+            except (ContractError, KeyError, PostgresError):
+                details["destination_capabilities"] = UNAVAILABLE | {"scope": COMPARISON_SCOPE}
         registered_placement = getattr(reader, "cost_placement_registration", None)
         placement = registered_placement(tenant, application_id) if registered_placement is not None else None
         if placement is not None:

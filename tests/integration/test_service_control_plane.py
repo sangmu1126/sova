@@ -81,6 +81,59 @@ def register_everything(s):
         plane.attest(s["people"][Role.ATTESTOR], w["sign"](subject).document)
 
 
+def test_registered_destination_comparison_tracks_registry_heads(service, tmp_path):
+    import hashlib
+    import json
+
+    from fastapi.testclient import TestClient
+    from oidc_fixture import AUDIENCE, ISSUER, Issuer
+    from sova.service.api import create_app
+    from sova.service.auth import BearerAuthenticator
+    from sova.service.destination_capabilities import COMPARISON_SCOPE, CONTROL_IDS, OPTIONS, OPTION_CHECKS
+    from sova.service.operational_reads import OperationalReadModels
+
+    plane, tenant, application, world = (service[key] for key in ("plane", "tenant", "app", "world"))
+    register_everything(service)
+    pair = {side: {"environment_id": world[side].profile_id, "provider": world[side].provider,
+                   "backend": world[side].compute_backend, "profile_sha256": world[side].fingerprint}
+            for side in ("source", "target")}
+    seen = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    measured = {"status": "verified", "observed_at": seen, "evidence_sha256": "a" * 64}
+    unknown = {"status": "unverified", "observed_at": None, "evidence_sha256": None}
+    report = {"version": 2, "scope": COMPARISON_SCOPE, "assessment_scope": "registered_runtime",
+              "tenant_id": tenant, "application_id": application, "run_id": "controlled-pair",
+              "observed_at": seen, "direction": pair, "cleanup_verified": True,
+              "controls": {control: dict.fromkeys(pair, measured) for control in CONTROL_IDS},
+              "options": {name: {"profile_sha256": None, "checks": dict.fromkeys(OPTION_CHECKS, unknown)}
+                          for name in OPTIONS}}
+    path = tmp_path / "comparison.json"
+    path.touch(mode=0o600)
+    raw = json.dumps(report)
+    path.write_text(raw)
+    binding = {"file": str(path), "record_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+               "run_id": report["run_id"], "direction": pair, "assessment_scope": "registered_runtime"}
+    entry = {"tenant_id": tenant, "application_id": application, "health": None, "cost": None}
+    model = OperationalReadModels([entry | {"destination_capabilities": binding}])
+    issuer = Issuer()
+    authenticator = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    with TestClient(create_app(plane, authenticator, operational_reads=model)) as client:
+        url = f"/v1/tenants/{tenant}/applications/{application}/operational-observations"
+
+        def read():
+            response = client.get(url, headers=issuer.token(tenant, "auditor"))
+            assert response.status_code == 200
+            return response.json()["destination_capabilities"]
+
+        assert read()["controls"]["backup-restore-and-integrity"]["comparison"] == "maintained"
+        path.write_text(json.dumps(report | {"cleanup_verified": False}))
+        assert read()["state"] == "unavailable"
+        path.write_text(raw)
+        updated = replace(world["target"], revision=2, network_topology="controlled-change")
+        plane.register(service["people"][Role.REGISTRAR], "environment_profile", updated.profile_id,
+                       codecs.encode(updated), expected_revision=1)
+        assert read()["state"] == "unavailable"
+
+
 def request_of(w):
     return PlanRequest(w["contract"].service_id, w["snapshot"].snapshot_id,
                        w["source"].profile_id, w["target"].profile_id,
