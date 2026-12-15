@@ -207,6 +207,7 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                         "--telemetry-report-sha256", sha256(negative_report.read_bytes()).hexdigest(),
                         "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--key-file", str(key_path),
                         "--output", str(negative_signed)]) == 0
+                    capsys.readouterr()
                     unknown = json.loads(negative_signed.read_text())
                     assert unknown["envelope"]["evidence"]["result"] == "unknown"
                     checked = read(unknown)
