@@ -550,7 +550,7 @@ def main(argv=None):
         "case": args.journey_case,
         "runtime": "two independent PostgreSQL processes sharing one host" if consultation_replication else
         "three independent PostgreSQL processes sharing one host" if args.suite in (
-            "intake", "program", "authority", "journey", "subscription"
+            "intake", "program", "authority", "journey", "service-runtime", "subscription"
         )
         else "one PostgreSQL server with isolated fixture databases on the host",
         "architecture": platform.machine(),
@@ -760,6 +760,7 @@ def main(argv=None):
             sides = {
                 "intake": ("control", "source", "target"),
                 "program": ("control", "source", "target"),
+                "service-runtime": ("control", "source", "target"),
                 "subscription": ("control", "source", "target"),
                 "journey": ("control", "source", "target"),
                 "consultation-transition": ("control", "consultation-target"),
@@ -815,7 +816,7 @@ def main(argv=None):
             } | suite_env
             if args.suite == "core":
                 local["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"] = servers["control"]
-            if args.suite in ("journey", "program", "subscription"):
+            if args.suite in ("journey", "program", "service-runtime", "subscription"):
                 local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
                              SOVA_TEST_PROGRAM_INDEPENDENT="1",
                              SOVA_TEST_ORDER_INDEPENDENT_SOURCE_DSN=servers["source"],

@@ -12,12 +12,12 @@ pytestmark = pytest.mark.postgres
 
 
 def test_runtime_api_restart_preserves_forward_and_failback_approvals(
-        postgres_database, http_business, tmp_path, monkeypatch):
+        postgres_database, tmp_path, request, monkeypatch):
     # Reuse the same business and safety assertions rather than an easier
     # runtime-only script. RuntimeJourney restarts the API after each approval.
     monkeypatch.setattr(journey, "service_journey", runtime_service_journey)
     journey.test_service_orders_survive_target_writes_and_separately_approved_failback(
-        postgres_database, http_business, tmp_path)
+        postgres_database, tmp_path, request, independent=True)
 
 
 def test_untrusted_jwks_ca_denies_new_identity_until_runtime_configuration_is_fixed(
