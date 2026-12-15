@@ -19,6 +19,11 @@ export interface ReadinessRequirement {
       completion_budget_ms: number;
       write_admission_pause_ms: number;
       write_pause_budget_ms: number;
+      fenced_intake?: {
+        confirmed: number;
+        fenced_at: string;
+        observed_at: string;
+      };
     };
   };
 }
@@ -127,13 +132,16 @@ function areas(value: unknown): value is ReadinessArea[] {
 const clientCompletionVerifier = "resource-client-completion-budget-v1";
 
 function clientCompletion(proof: unknown) {
-  if (!object(proof) || Object.keys(proof).length !== 5) return false;
+  if (!object(proof)) return false;
+  const fenced = Object.hasOwn(proof, "fenced_intake");
+  if (Object.keys(proof).length !== (fenced ? 6 : 5)) return false;
   const {
     requests,
     maximum_completion_ms,
     completion_budget_ms,
     write_admission_pause_ms,
     write_pause_budget_ms,
+    fenced_intake,
   } = proof;
   return (
     [
@@ -149,7 +157,18 @@ function clientCompletion(proof: unknown) {
     Number(requests) >= 1 &&
     Number(requests) <= 1_000_000 &&
     Number(maximum_completion_ms) <= Number(completion_budget_ms) &&
-    Number(write_admission_pause_ms) <= Number(write_pause_budget_ms)
+    Number(write_admission_pause_ms) <= Number(write_pause_budget_ms) &&
+    (!fenced ||
+      (object(fenced_intake) &&
+        Object.keys(fenced_intake).length === 3 &&
+        typeof fenced_intake.confirmed === "number" &&
+        Number.isSafeInteger(fenced_intake.confirmed) &&
+        fenced_intake.confirmed > 0 &&
+        fenced_intake.confirmed <= Number(requests) &&
+        typeof fenced_intake.fenced_at === "string" &&
+        typeof fenced_intake.observed_at === "string" &&
+        Date.parse(fenced_intake.fenced_at) <
+          Date.parse(fenced_intake.observed_at)))
   );
 }
 

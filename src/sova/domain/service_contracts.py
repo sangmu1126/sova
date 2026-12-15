@@ -196,16 +196,24 @@ def _validate(data):
             "latency_budget_ref",
             "read_consistency_during_handoff",
         ),
+        ("min_fenced_intake_receipts",),
     )
     for key in ("max_write_admission_pause_ms", "max_client_completion_wait_ms"):
         _integer(availability[key])
     _text(availability["latency_budget_ref"])
     _text(availability["read_consistency_during_handoff"])
+    if "min_fenced_intake_receipts" in availability:
+        minimum = availability["min_fenced_intake_receipts"]
+        _integer(minimum, minimum=1)
+        if minimum > 10000:
+            raise ContractError("Fenced intake sample requirement exceeds the supported workload bound")
     security = spec["security"]
     _object(security, ("required_controls",), ("protection_policies", "program_gate_required"))
     _texts(security["required_controls"])
     if "program_gate_required" in security:
         _boolean(security["program_gate_required"])
+    if "min_fenced_intake_receipts" in availability and security.get("program_gate_required") is not True:
+        raise ContractError("Fenced intake verification requires the independent migration program gate")
     if "protection_policies" in security:
         _protection_policies(security["protection_policies"])
     _object(spec["residency"], ("business_data", "backups", "audit", "ai_inputs"))

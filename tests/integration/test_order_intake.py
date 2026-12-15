@@ -56,14 +56,14 @@ def intake_roles(postgres_database, tmp_path):
         install_order_intake(admin)
 
     def create(tenant, run, *, dispatch=False, capacity=50, window=120, pool_connections=0,
-               status_pool_connections=0, role_prefix="intake_"):
+               status_pool_connections=0, role_prefix="intake_", observe_only=False):
         role = role_prefix + uuid4().hex
         password = uuid4().hex
         with psycopg.connect(dsn, autocommit=True) as admin:
             admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)))
             registered.append((role, tenant, run))
-            bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch)
+            bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch, observe_only=observe_only)
         path = tmp_path / role
         path.touch(mode=0o600)
         parameters = conninfo_to_dict(dsn, user=role, password=password)

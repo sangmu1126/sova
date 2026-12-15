@@ -31,6 +31,7 @@ from sova.domain.evidence import (
 
 CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
 CLIENT_COMPLETION_METHOD = "reconciled_client_receipts_v2"
+FENCED_INTAKE_COMPLETION_METHOD = "reconciled_fenced_intake_receipts_v3"
 
 
 class MigrationArea(StrEnum):
@@ -527,12 +528,18 @@ def matches_program_observation(document, program_sha256, contract_sha256, oblig
 
 def _within_client_completion_budget(observation, availability):
     """A trusted verifier signs a bounded summary of independent client and database readbacks."""
-    if type(availability) is not dict or set(observation) != {
+    if type(availability) is not dict or type(observation) is not dict:
+        return False
+    fields = {
         "method", "latency_budget_ref", "report_sha256", "scheduled", "first_attempt_accepted",
         "client_confirmed", "database_reconciled", "maximum_completion_ms", "write_admission_pause_ms",
-    }:
-        return False
-    if (observation["method"] != CLIENT_COMPLETION_METHOD
+    }
+    minimum = availability.get("min_fenced_intake_receipts")
+    method = CLIENT_COMPLETION_METHOD
+    if minimum is not None:
+        fields.add("fenced_intake")
+        method = FENCED_INTAKE_COMPLETION_METHOD
+    if (set(observation) != fields or observation["method"] != method
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
         return False
@@ -544,6 +551,18 @@ def _within_client_completion_budget(observation, availability):
     counts = (observation[key] for key in ("first_attempt_accepted", "client_confirmed", "database_reconciled"))
     if type(total) is not int or not 1 <= total <= 1_000_000:
         return False
+    if minimum is not None:
+        witness = observation["fenced_intake"]
+        if type(witness) is not dict or set(witness) != {"confirmed", "fenced_at", "observed_at"}:
+            return False
+        confirmed = witness["confirmed"]
+        if type(confirmed) is not int or type(minimum) is not int or not 1 <= minimum <= confirmed <= total:
+            return False
+        try:
+            if not utc(datetime.fromisoformat(witness["fenced_at"])) < utc(datetime.fromisoformat(witness["observed_at"])):
+                return False
+        except (ContractError, ValueError, TypeError):
+            return False
     if not all(type(count) is int and count == total for count in counts):
         return False
     for measurement, budget in (("maximum_completion_ms", "max_client_completion_wait_ms"),

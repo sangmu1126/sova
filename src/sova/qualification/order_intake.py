@@ -114,11 +114,12 @@ def install_order_intake(conn):
         conn.execute(migration_sql("postgres_order_intake_v2.sql"))
 
 
-def bind_order_intake_role(conn, role, *, tenant, run, dispatch):
-    """Use existing dedicated login roles, separately for ingestion and dispatch."""
+def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):
+    """Use dedicated roles for ingestion, dispatch or independent observation."""
     who = sql.Identifier(identifier(role))
     binding = identifier(tenant), identifier(run), dispatch
-    if len(role.encode()) > 63 or type(dispatch) is not bool:
+    if (len(role.encode()) > 63 or type(dispatch) is not bool or type(observe_only) is not bool
+            or (dispatch and observe_only)):
         raise ContractError("Dedicated intake login and explicit permission required")
     with conn.transaction():
         conn.execute(_LOCK_INTAKE_REGISTRATION)
@@ -144,7 +145,7 @@ def bind_order_intake_role(conn, role, *, tenant, run, dispatch):
         if dispatch:
             conn.execute(sql.SQL("GRANT UPDATE (state,attempts,lease_token,lease_until,ready_at,receipt,served_by) "
                                  "ON sova_order_intake.orders TO {}").format(who))
-        else:
+        elif not observe_only:
             conn.execute(sql.SQL("GRANT INSERT (tenant_id,run_id,customer,idempotency_key,amount,expires_at) "
                                  "ON sova_order_intake.orders TO {}").format(who))
 

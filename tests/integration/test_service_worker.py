@@ -25,6 +25,7 @@ from qualification_fixture_placement import FixturePlacement
 from qualification_fixture_clock import observed_database_time
 from postgres_business import PROBE_INSERT, SCHEMA, TABLES, Route
 import psycopg
+from psycopg import sql
 import pytest
 from sova_security.domain.protection_parity import Availability, ProtectionEndpoint, ProtectionPolicy, ProtectionRequirement
 from sova_security.domain.protection_profiles import production_protection_profile
@@ -94,6 +95,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["security"]["program_gate_required"] = True
         data["spec"]["availability"]["max_write_admission_pause_ms"] = 60000
         data["spec"]["availability"]["max_client_completion_wait_ms"] = 60000
+        data["spec"]["availability"]["min_fenced_intake_receipts"] = 1
     if pause_budget_ms is not None:
         data["spec"]["availability"]["max_write_admission_pause_ms"] = pause_budget_ms
     policy = None
@@ -257,7 +259,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
     from sova.domain.governance import HoldRelease
     from sova.domain.migration_program import write_admission_pause_bound_ms
-    from sova.qualification.client_completion import build_completion_report
+    from sova.qualification.client_completion import build_completion_report, read_fenced_intake_witness
     from sova.qualification.http_orders import OrderHttpClient
     from sova.qualification.order_gateway import order_gateway
     from sova.qualification.order_intake_worker import OrderIntakeDispatcher
@@ -309,6 +311,16 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     client = OrderHttpClient(origin, bearer_token=client_token, journal=client_journal, client=secure)
     intake, _ = intake_roles(h["tenant"], reference.run_id)
     dispatch, _ = intake_roles(h["tenant"], reference.run_id, dispatch=True)
+    observer, observer_role = intake_roles(h["tenant"], reference.run_id, observe_only=True)
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        who = sql.Identifier(observer_role)
+        for grant in (
+            "GRANT USAGE ON SCHEMA sova_control TO {}",
+            "GRANT SELECT(tenant_id,application_id,plan_digest,document) ON sova_control.handoff_authority TO {}",
+            "GRANT SELECT(tenant_id,application_id,idempotency_key,operation_id,command_document,fingerprint,status,revision,observation_document) ON sova_control.effects TO {}",
+            "GRANT SELECT(tenant_id,application_id,idempotency_key,recorded_at,status,revision,observation_document) ON sova_control.effect_events TO {}",
+        ):
+            admin.execute(sql.SQL(grant).format(who))
     edge_token = uuid4().hex
     gateway = order_gateway(origin, ca_file=str(tls / "ca.pem"), bearer_token=client_token,
                             tenant=h["tenant"], run=reference.run_id, client_token=edge_token, intake=intake)
@@ -351,10 +363,17 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     assert durable.submit(during) == 202
     assert durable.lookup(during) == 200
     assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "accepted"
+    with pytest.raises(ContractError, match="independent read-only intake role"):
+        read_fenced_intake_witness(intake.connect, reference=reference, plan=h["plan"])
+    fenced_intake = read_fenced_intake_witness(observer.connect, reference=reference, plan=h["plan"])
+    assert len(fenced_intake["admissions"]) == 1
+    assert fenced_intake["admissions"][0]["idempotency_key"] == during.idempotency_key
     publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
     assert h["route"].get() == business["names"]["tgt"]
+    with pytest.raises(ContractError, match="before destination activation"):
+        read_fenced_intake_witness(observer.connect, reference=reference, plan=h["plan"])
 
     async def dispatch_order():
         async with httpx.AsyncClient(verify=ssl.create_default_context(cafile=str(tls / "ca.pem")), trust_env=False) as transport:
@@ -379,11 +398,14 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     receipts = dict(reference=reference, plan=plan, workload_profile_digest=workload, scheduled=2,
                     journal=client_journal.snapshot(), database_readback=final_readback,
                     authority_effects=tuple(by_action[role] for role in roles),
-                    admission_window=admission_window,
+                    admission_window=admission_window, fenced_intake=fenced_intake,
                     availability=h["world"]["contract"].document["spec"]["availability"])
     real_receipt, verdict, private_report = build_completion_report(**receipts)
     assert verdict == VerificationResult.PASS and real_receipt["scheduled"] == 2
+    assert real_receipt["fenced_intake"]["confirmed"] == 1
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
+    unobserved, unavailable, _ = build_completion_report(**(receipts | {"fenced_intake": None}))
+    assert unavailable == VerificationResult.UNKNOWN and set(unobserved) == {"report_sha256"}
     bound = write_admission_pause_bound_ms(admission_window)
     assert bound == real_receipt["write_admission_pause_ms"] > 0
     failed_budget = dict(receipts["availability"], max_write_admission_pause_ms=bound - 1)
@@ -399,6 +421,12 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
     publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(shortened, VerificationResult.PASS))
+    with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
+        drive()
+    stamp = datetime.fromisoformat(real_receipt["fenced_intake"]["fenced_at"]) + timedelta(microseconds=1)
+    mismatched_fence = real_receipt | {"fenced_intake": real_receipt["fenced_intake"] | {"fenced_at": stamp.isoformat()}}
+    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+                           client_observation=(mismatched_fence, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
     profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,

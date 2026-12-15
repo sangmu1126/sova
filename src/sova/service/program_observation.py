@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
-from sova.adapters.postgres_effects import read_handoff_admission_window
+from sova.adapters.postgres_effects import read_handoff_admission_window, read_handoff_source_fence
 from sova.adapters.postgres_governance import PostgresSecurityHolds, lock_security_hold_set
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_operations import PostgresOperationRepository
@@ -100,7 +100,23 @@ def _public_client_completion(artifact, availability):
         "completion_budget_ms": availability["max_client_completion_wait_ms"],
         "write_admission_pause_ms": observed["write_admission_pause_ms"],
         "write_pause_budget_ms": availability["max_write_admission_pause_ms"],
+        **({"fenced_intake": observed["fenced_intake"]} if "fenced_intake" in observed else {}),
     }
+
+
+def _completion_matches_window(conn, plan, completions):
+    window = read_handoff_admission_window(conn, plan)
+    bound = write_admission_pause_bound_ms(window)
+    for completion in completions:
+        if completion.get("write_admission_pause_ms") != bound:
+            continue
+        witness = completion.get("fenced_intake")
+        if witness is None:
+            return True
+        fence, captured = (utc(datetime.fromisoformat(witness[key])) for key in ("fenced_at", "observed_at"))
+        if read_handoff_source_fence(conn, plan) == fence and window[0] <= fence < captured <= window[1]:
+            return True
+    return False
 
 
 def publish_program_observation(lifecycle, registrations, application, spec, envelope, artifact, actor):
@@ -284,10 +300,8 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                 raise ContractError("Required program observations have not passed")
             if gate == Gate.POSTFLIGHT:
                 plan = lifecycle._get_plan(conn, application, operation)
-                bound = write_admission_pause_bound_ms(read_handoff_admission_window(conn, plan))
-                if not any(record.evidence_id in completions
-                           and completions[record.evidence_id]["write_admission_pause_ms"] == bound
-                           for record in evidence):
+                if not _completion_matches_window(conn, plan,
+                        (completions.get(record.evidence_id, {}) for record in evidence)):
                     raise ContractError("Independent client receipts must match the durable write window")
     except (RecordNotFound, PostgresError):
         raise ContractError("The current program evidence could not be verified") from None
@@ -357,10 +371,11 @@ def _handoff_run_receipts(lifecycle, authority_for, application, program, run, o
         plan = lifecycle._get_plan(conn, application, plan_id)
         if plan.fingerprint != plan_digest:
             return "postcheck_unverified", None, None
-        bound = write_admission_pause_bound_ms(read_handoff_admission_window(conn, plan))
-        if not any((row.get("proof", {}).get("client_completion") or {}).get("write_admission_pause_ms") == bound
-                   for area in report["areas"] if area["id"] == MigrationArea.MIGRATION
-                   for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT):
+        if not _completion_matches_window(conn, plan, (
+            row.get("proof", {}).get("client_completion", {})
+            for area in report["areas"] if area["id"] == MigrationArea.MIGRATION
+            for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT
+        )):
             return "postcheck_unverified", None, None
         return None, {
             "cutover": sha256(canonical_json({"command_sha256": fingerprint, "observation": observation}, limit=131072).encode()).hexdigest(),
@@ -394,6 +409,9 @@ def _run_verification(programs, lifecycle, application, program, run, report, ob
         if reason:
             return dict(result, reason=reason), None
         return dict(result, status="verified", reason=None, phase_receipts=receipts), subject
+    if any(row.get("proof", {}).get("client_completion", {}).get("fenced_intake") is not None
+           for row in migration["requirements"]):
+        return dict(result, reason="postcheck_unverified"), None
     operations = PostgresOperationRepository(lifecycle)
     receipts = {}
     expected_run = program_run_digest(run)

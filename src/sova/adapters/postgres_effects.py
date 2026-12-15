@@ -40,7 +40,7 @@ def _handoff_admission_times(conn, plan, bounds):
         WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
           AND e.status='confirmed_applied' AND e.command_document->>'step_id'=ANY(%s::text[])
           AND ((e.command_document->>'action'='pause_admission' AND a.status='in_flight' AND a.revision=2)
-            OR (e.command_document->>'action'='commit_route' AND a.status='confirmed_applied'
+            OR (e.command_document->>'action' IN ('fence_source_writes','commit_route') AND a.status='confirmed_applied'
               AND a.revision=e.revision AND a.observation_document=e.observation_document))
         LIMIT 3""",
         (plan.tenant_id, plan.application_id, plan.plan_id, list(steps)),
@@ -60,6 +60,10 @@ def _handoff_admission_times(conn, plan, bounds):
 def read_handoff_pause_start(conn, plan):
     """The DB dispatch timestamp of the confirmed pause, even before routing."""
     return _handoff_admission_times(conn, plan, {"pause_admission"})["pause_admission"]
+
+
+def read_handoff_source_fence(conn, plan):
+    return _handoff_admission_times(conn, plan, {"fence_source_writes"})["fence_source_writes"]
 
 
 def read_handoff_admission_window(conn, plan):

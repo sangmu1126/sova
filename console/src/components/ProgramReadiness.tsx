@@ -211,6 +211,17 @@ export function ProgramReadiness({
                             /{" "}
                             {req.proof.client_completion.write_pause_budget_ms}
                             ms
+                            {req.proof.client_completion.fenced_intake && (
+                              <>
+                                <br />
+                                쓰기 차단 중 접수·확정{" "}
+                                {
+                                  req.proof.client_completion.fenced_intake
+                                    .confirmed
+                                }
+                                건
+                              </>
+                            )}
                           </small>
                         )}
                       </span>

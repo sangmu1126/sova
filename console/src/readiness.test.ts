@@ -190,6 +190,28 @@ it("shows only current measured client completions within the registered budgets
   };
   Object.assign(req, { proof: { ...proof, client_completion } });
   expect(() => readiness(f, now)).not.toThrow();
+  const fenced_intake = {
+    confirmed: 8,
+    fenced_at: new Date(now - 3000).toISOString(),
+    observed_at: new Date(now - 2000).toISOString(),
+  };
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: { ...client_completion, fenced_intake },
+    },
+  });
+  expect(() => readiness(f, now)).not.toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: {
+        ...client_completion,
+        fenced_intake: { ...fenced_intake, confirmed: 121 },
+      },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
   Object.assign(req, {
     proof: {
       ...proof,
