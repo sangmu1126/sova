@@ -196,8 +196,36 @@ GCP URL map은 같은 프로젝트의 등록된 backend와 지문을 HTTP 확인
 
 양쪽 전용 클라우드 자원과 임시 SSH 키를 제거했다. `current-aws-gcp-round-trip/aws-to-gcp`의 `result.json`, `monitoring.json` SHA-256은 각각 `26121fafd5b57382006670815348ccaba9640d770b15c8ac3d51f9c077d4b6fc`, `aa96f530838c800707748c25cbba7770324e99b18033703a855f96c2418a5130`다.
 
+GCP GCE가 출발지인 별도 실행도 단계 15개, DB·권한 검사 7개, 업무 요청 5개를 통과했다. AWS에서 새로 쓴 주문을 GCP 복귀 후 읽었다. 쓰기 정지 관측 구간은 순방향 11.16초, 복귀 9.51초였다. 전환에 사용한 네트워크와 시간이 이전 실행과 달라 두 결과의 시간 차이를 소스 방향 하나의 영향으로 해석하지 않는다. 양쪽 전용 자원과 키를 제거했다. `current-aws-gcp-round-trip/gcp-to-aws`의 `result.json`, `monitoring.json` SHA-256은 각각 `4d2e0ecce4f5fa9d5f593b1e25c3f800fbf66798c12c9a7b9e353a7cde02b82d`, `17f2043c8511e14701297c108a9bdd4f30d9e81262d716e0ed9ad4403c0bfa70`이다.
+
+6개 테마의 비용 기록에도 같은 두 실행을 연결했다. 현재 AWS 공개 요율을 조회하고 각 시험의 시작부터 정리 완료까지 EC2 `t3.small`, 12GiB `gp3`, 공용 IPv4 한 개를 사용했다고 가정해 AWS 쪽 구성 비용을 추정했다. AWS 출발 시험은 803초에 `USD 0.00725378`, GCP 출발 시험은 670초에 `USD 0.00605234`였다. 이 값은 GCP 사용료·데이터 전송·세금·할인·크레딧을 포함하지 않는다. 실제 청구 금액은 미확인이다. `aws-cross-cloud-rate-estimates`의 두 보고서 SHA-256은 각각 `e3993b53793a92d63b415aab24549b000a93a177ed4860875d8ae2be6b39671f`, `aff6eb611ec547e42fc4459349b07f96b20aebbc1d880dcb6ce912ab20a70e21`이다. [AWS 공개 Price List 안내](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html)
+
 ## 인증된 콘솔에서 현재 근거 만료와 이전 기록 보존
 
 `4bd055f`의 실제 Chromium·Keycloak·Prometheus·TLS PostgreSQL 시험에서 선택한 계획의 프로그램과 실행 ID를 대조했다. 화면 시험에서 브라우저 벽시계를 고정하고 단조 시계만 진행시키자 현재 근거가 숨겨졌고 이전에 사용한 영수증은 조회할 수 있었다. 인증은 PKCE를 사용했고 응답은 실행 권한을 부여하지 않았다. 두 통합 시험과 콘솔 시험 178개, 빌드·포맷을 통과했다. 시험 DB와 인증 컨테이너를 제거했다. `readiness-clock-browser/results/run.json`의 SHA-256은 `00481915f41e5d0c7550ea1caaf0160883896ab614cb8c1714264d19a6566118`이며 브라우저 보고서의 SHA-256은 `61cbf62b47a6b309f66b0a16c396d67508943c917bcde934deec0c95f51b5119`다.
 
 별도로 `d94b3ad`의 핵심 TLS PostgreSQL 시험 323개가 통과했다. 별도 조건이 필요한 5개는 제외했고 전용 DB를 제거했다. `core-native-current/results/run.json`의 SHA-256은 `98d82c47ebc111fe0c291ef656916c46792725d58be38e566b55c445c106aec4`다.
+
+## 실제 Gateway와 Service의 전환 관측
+
+`4bd055f`의 실제 kind·Envoy에서 HTTPRoute가 등록한 부모·포트를 수락했는지, 대상 응답이 있는지, 관측 전후 동일한 UID와 리소스 버전이 유지됐는지 확인했다. 기존 WebSocket 세션의 동작을 포함해 실제 시험 5개가 통과했다. `e58b6d4`의 별도 kind 시험에서는 등록한 Service와 관리되는 EndpointSlice의 소유 UID, Pod의 UID·주소·준비 상태를 대조했다. 7개가 통과했고 별도 PostgreSQL이 필요한 시험 1개는 업무 시험에서 제외했다. 두 전용 클러스터의 삭제를 확인했다. `gateway-readback-latest/results.xml`, `service-uid-live/results.xml`의 SHA-256은 각각 `df7b8fce3ea5bdaede555a7d12119faca243c6fcec3541795e33579cd4c617b5`, `e9db6faa4a0369e809e859341e45c2a0403478479257f2566d07028125de1b45`다.
+
+## Azure 읽기 전후의 보호 설정 대조
+
+`f74425e`부터 Blob과 Key Vault에서 등록한 자료를 읽은 후 사설 연결과 공개 접근 설정을 다시 조회한다. Blob 바이트나 Key Vault 값이 일치했더라도 관측 도중 공개 접근이나 보호 설정이 달라지면 해당 증거를 거부한다. 실제 로컬 TLS PostgreSQL과 통제된 Azure 응답을 사용한 프로그램 시험 11개가 통과했고 시험 DB를 제거했다. `azure-protection-program/results/run.json`의 SHA-256은 `80eb7341fd4db9706f004125194974a347ea3b8e030893d9eced8d15fee96c9c`다. [Azure Storage 사설 접속](https://learn.microsoft.com/en-us/troubleshoot/azure/azure-storage/blobs/networking/storage-network-security-faq) · [Azure Key Vault 사설 접속](https://learn.microsoft.com/en-us/azure/key-vault/general/how-to-azure-key-vault-network-security)
+
+`7c39cea`에서는 Azure 모델 응답을 받은 뒤 공개 접근이 열리거나 배포 설정이 달라지면 결과를 반환하지 않았다. 같은 요청 ID를 다시 넣어도 두 번째 공급자 요청은 발생하지 않았다. 합성 Azure 응답을 사용했고 실제 TLS PostgreSQL과 로컬 HTTPS를 포함한 모델 경로 시험 37개가 통과했다. 관리형 모델의 새 호출과 Azure 자원 생성은 없었다. `azure-ai-inference-recheck/results/run.json`의 SHA-256은 `44e883caabc58885a8b2a88985f84881d030dd22ecfb4f19eb72c2edf669363e`다.
+
+## PostgreSQL 대조의 왕복 단축
+
+`cb492b6`은 작은 테이블들의 지문 질의를 한꺼번에 전송한다. 테이블별 행 수, 직렬화, 정렬, SHA-256은 이전과 같다. 물리 크기 또는 직렬화 크기가 서버 계산 한도를 넘는 테이블은 파이프라인을 닫은 뒤 기존 바이너리 COPY로 해시를 계산한다. 실제 TLS PostgreSQL에서 핵심 시험 324개가 통과했고 별도 조건 시험 5개를 제외했다. 없는 테이블은 오류로 처리했고 같은 세션에서 다음 정상 질의를 수행할 수 있었다. [Psycopg 파이프라인](https://www.psycopg.org/psycopg3/docs/advanced/pipeline.html)
+
+같은 TLS DB에서 테이블 3개와 테이블당 20,000행을 준비했다. 매 조건에서 네 번씩 단건과 일괄을 번갈아 실행했고 해시는 모두 같았다. 인위적 지연을 로컬 TCP 중계의 읽기마다 주었고 전체 클라우드 이전 시간을 측정하지 않았다.
+
+| 중계 읽기당 추가 지연 | 단건 중앙값 | 일괄 중앙값 |
+| ---: | ---: | ---: |
+| 0ms | 97.84ms | 99.44ms |
+| 15ms | 662.48ms | 287.94ms |
+| 40ms | 1,483.86ms | 561.47ms |
+
+두 시험에서 전용 DB와 파일을 제거했다. `postgres-batched-digest-core/results/run.json`, `postgres-digest-relay-comparison/results/result.json`의 SHA-256은 각각 `43679e296d73bd48ad3a5bed9b0ae93e2025b311bb77f0a45d64f7c18724b50c`, `ff742b980d20493863d38d3790319eb66fd735eb6e43442793b5b134d3ba7128`이다.
