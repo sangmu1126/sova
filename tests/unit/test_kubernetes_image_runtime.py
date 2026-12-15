@@ -30,6 +30,7 @@ def runtime_bundle(now):
                     "name": "api-rs",
                     "namespace": "owned",
                     "uid": "rs-one",
+                    "resourceVersion": "11",
                     "labels": labels,
                     "ownerReferences": [
                         {
@@ -53,6 +54,7 @@ def runtime_bundle(now):
                     "name": "api-pod",
                     "namespace": "owned",
                     "uid": "pod-one",
+                    "resourceVersion": "12",
                     "labels": labels,
                     "ownerReferences": [
                         {
@@ -216,5 +218,22 @@ def test_authority_or_resource_change_during_collection_cannot_return_ready(now,
 
     state["after_children"] = change
     with pytest.raises(ContractError):
+        collector.collect(command)
+    assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize("kind", ["pods", "replicasets"])
+def test_rollout_children_must_still_match_after_the_first_observation(now, kind):
+    _, command, collector, state = runtime_bundle(now)
+    reads = 0
+
+    def change():
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            state[kind]["items"][0]["metadata"]["resourceVersion"] = "13"
+
+    state["after_children"] = change
+    with pytest.raises(ContractError, match="Rollout children changed"):
         collector.collect(command)
     assert len(state["calls"]) == 1

@@ -16,7 +16,7 @@ from sova_security.domain.assessment import Document
 
 
 class KubernetesRuntimeChanged(ContractError):
-    """A fresh read is needed because the Deployment changed during observation."""
+    """A fresh read is needed because rollout resources changed during observation."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +114,20 @@ def _controller(value):
     if len(controllers) != 1:
         return None
     return controllers[0]
+
+
+def _child_versions(items):
+    versions = {}
+    for item in items:
+        metadata = item.get("metadata")
+        if type(metadata) is not dict:
+            raise ContractError("Versioned rollout child metadata is required")
+        uid, version = metadata.get("uid"), metadata.get("resourceVersion")
+        if (type(uid) is not str or not uid or uid in versions
+                or type(version) is not str or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", version)):
+            raise ContractError("A unique version for each rollout child is required")
+        versions[uid] = version
+    return versions
 
 
 # These fields can change at Pod admission independently of the Deployment.
@@ -332,6 +346,11 @@ class KubernetesRuntimeCollector:
             else:
                 observed_images.append(image_match.group(1))
         reader._authority(command, "security:read-image-patch")
+        if not reasons:
+            for kind, api_kind, inspected in (("replicasets", "ReplicaSet", replica_sets), ("pods", "Pod", pods)):
+                current = _items(reader.transport.children(kind), api_kind)
+                if _child_versions(current) != _child_versions(inspected):
+                    raise KubernetesRuntimeChanged("Rollout children changed during runtime collection")
         # Re-read the registered object after observing its children. A recreated
         # or concurrently changed Deployment cannot borrow the earlier pod proof.
         final_deployment = reader._deployment(command)
