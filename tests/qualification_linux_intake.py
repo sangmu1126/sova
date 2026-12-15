@@ -55,25 +55,42 @@ def clock_domains(ready_files):
     return len({sample["clock_domain"] for sample in samples})
 
 
+def _clock_sample(directory, shard, phase, index, phase_deadline):
+    request = directory / f"clock-{shard}-{phase}-{index}.request"
+    response = request.with_suffix(".response")
+    sent = time.monotonic_ns()
+    deadline = min(sent + 1_000_000_000, phase_deadline)
+    if sent >= deadline:
+        raise RuntimeError("The Linux clock calibration window expired")
+    request.touch(exist_ok=False)
+    while not response.exists():
+        if time.monotonic_ns() >= deadline:
+            raise RuntimeError("The independent Linux client did not answer a clock probe")
+        time.sleep(.001)
+    received = time.monotonic_ns()
+    if received >= deadline:
+        raise RuntimeError("The independent Linux clock response arrived outside its probe window")
+    sample = response.read_text()
+    if not re.fullmatch(r"[0-9]{1,20}", sample):
+        raise RuntimeError("The independent Linux client returned an invalid clock reading")
+    observed = int(sample)
+    return observed - received, observed - sent
+
+
 def client_clock_offsets(directory, client_count, phase):
     offsets = []
+    phase_deadline = time.monotonic_ns() + 15_000_000_000
     for shard in range(client_count):
         samples = []
-        for probe in range(5):
-            request = directory / f"clock-{shard}-{phase}-{probe}.request"
-            response = request.with_suffix(".response")
-            sent = time.monotonic_ns()
-            request.touch(exist_ok=False)
-            while not response.exists():
-                if time.monotonic_ns() - sent > 1_000_000_000:
-                    raise RuntimeError("The independent Linux client did not answer a clock probe")
-                time.sleep(.001)
-            received = time.monotonic_ns()
-            observed = int(response.read_text())
-            samples.append((observed - received, observed - sent))
-        lower = max(before for before, _ in samples)
-        upper = min(after for _, after in samples)
-        if not 0 <= upper - lower <= 30_000_000:
+        for probe in range(12):
+            samples.append(_clock_sample(directory, shard, phase, probe, phase_deadline))
+            lower = max(before for before, _ in samples)
+            upper = min(after for _, after in samples)
+            if upper < lower:
+                raise RuntimeError("The independent Linux clock readings have no common offset")
+            if len(samples) >= 5 and upper - lower <= 30_000_000:
+                break
+        else:
             raise RuntimeError("The measured Linux scheduling clock uncertainty exceeds 30 ms")
         offsets.append((lower, upper))
     return offsets

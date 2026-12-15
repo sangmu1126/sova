@@ -4,6 +4,8 @@ import asyncio
 import json
 
 import httpx
+import pytest
+import qualification_linux_intake as linux_intake
 
 from qualification_intake_client import launch_offered_slots, linux_cpu_counters, poll_status_batches
 
@@ -20,6 +22,27 @@ def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
     thread.write_text("malformed counters\n")
     group.write_text("usage_usec -1213\nnr_throttled 3\nthrottled_usec unknown\n")
     assert linux_cpu_counters(thread=thread, group=group) == {"cgroup_throttled_periods": 3}
+
+
+@pytest.mark.parametrize("last, message", [((5, 40_000), None), ((70_000_000, 80_000_000), "no common offset"),
+                                          ((0, 40_000_000), "uncertainty exceeds 30 ms")])
+def test_linux_clock_calibration_keeps_all_samples_and_never_expands_the_bound(tmp_path, monkeypatch, last, message):
+    requested = []
+
+    def sample(directory, shard, phase, probe, phase_deadline):
+        assert directory == tmp_path and (shard, phase) == (0, "before")
+        assert phase_deadline > linux_intake.time.monotonic_ns()
+        requested.append(probe)
+        return (0, 40_000_000) if probe < 5 else last
+
+    monkeypatch.setattr(linux_intake, "_clock_sample", sample)
+    if message:
+        with pytest.raises(RuntimeError, match=message):
+            linux_intake.client_clock_offsets(tmp_path, 1, "before")
+        assert len(requested) == (6 if message == "no common offset" else 12)
+    else:
+        assert linux_intake.client_clock_offsets(tmp_path, 1, "before") == [last]
+        assert requested == list(range(6))
 
 
 def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending():
