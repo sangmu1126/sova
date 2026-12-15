@@ -7,8 +7,11 @@ from hashlib import file_digest, sha256
 import os
 import re
 
+from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
+
 from sova.adapters.kubernetes.https import private_file
 from sova.adapters.local_output import new_owned_output
+from sova.adapters.s3_inventory import inventory_identifier, inventory_pages
 from sova.domain.contracts import ContractError, digest, identifier, utc
 
 _MAX_BYTES = 5 * 1024**3
@@ -60,6 +63,21 @@ class S3RecoveryArchive:
             raise ContractError("A separately registered recovery backup ID is required")
         return self.prefix + backup_id + ".age"
 
+    def _published_version(self, key):
+        known = None
+        try:
+            for versions, markers in inventory_pages(self.reader, self.bucket, "list_object_versions",
+                                                      "Versions", "DeleteMarkers", prefix=key):
+                if markers:
+                    raise ContractError("A delete marker obscures the backup publication")
+                for item in versions:
+                    if known is not None or inventory_identifier(item, "Key") != key or item.get("IsLatest") is not True:
+                        raise ContractError("The backup publication does not have one current version")
+                    known = _version(inventory_identifier(item, "VersionId"))
+        except (BotoCoreError, ClientError) as error:
+            raise ContractError("The backup publication inventory could not be confirmed") from error
+        return known
+
     def _copy_version(self, receipt, output=None):
         response = self.reader.get_object(Bucket=self.bucket, Key=receipt.key, VersionId=receipt.version)
         content = response["Body"]
@@ -93,8 +111,6 @@ class S3RecoveryArchive:
             raise ContractError("This recovery connection has no publishing identity")
         key, expected = self._key(backup_id), digest(sha256_pin)
         until = utc(retain_until).replace(microsecond=0)
-        if until < utc(self.clock()).replace(microsecond=0) + timedelta(hours=1):
-            raise ContractError("An explicit backup retention of at least one hour is required")
         with private_file(sealed) as source:
             size = _bytes(os.fstat(source.fileno()).st_size)
             if source.read(len(_AGE_HEADER)) != _AGE_HEADER:
@@ -103,13 +119,34 @@ class S3RecoveryArchive:
             if file_digest(source, "sha256").hexdigest() != expected:
                 raise ContractError("The sealed backup input differs from its registered digest")
             source.seek(0)
+            version = self._published_version(key)
+            if version is None:
+                if until < utc(self.clock()).replace(microsecond=0) + timedelta(hours=1):
+                    raise ContractError("An explicit backup retention of at least one hour is required")
+                version = self._put_or_reconcile(key, source, size, expected, until)
+        receipt = RetainedRecoveryObject(key, version, expected, size, until)
+        self._copy_version(receipt)
+        if self._published_version(key) != version:
+            raise ContractError("The backup publication changed during readback")
+        return receipt
+
+    def _put_or_reconcile(self, key, source, size, expected, until):
+        try:
             put = self.writer.put_object(Bucket=self.bucket, Key=key, Body=source, ContentLength=size,
                                          IfNoneMatch="*", ObjectLockMode="COMPLIANCE",
                                          ObjectLockRetainUntilDate=until,
                                          ChecksumSHA256=b64encode(bytes.fromhex(expected)).decode())
-        receipt = RetainedRecoveryObject(key, _version(put.get("VersionId")), expected, size, until)
-        self._copy_version(receipt)
-        return receipt
+        except ClientError as error:
+            if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") not in {409, 412, 500, 502, 503, 504}:
+                raise ContractError("Backup publication was refused") from error
+        except (ConnectionClosedError, ReadTimeoutError):
+            pass
+        else:
+            return _version(put.get("VersionId"))
+        version = self._published_version(key)
+        if version is None:
+            raise ContractError("Backup publication outcome could not be confirmed")
+        return version
 
     def restore(self, backup_id, receipt, destination):
         """Atomically make the verified encrypted file available for separate decryption."""

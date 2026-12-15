@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 
 from sova.adapters.s3_recovery_archive import S3RecoveryArchive
 from sova.domain.contracts import ContractError
@@ -89,6 +89,17 @@ def _restart_checkpoint(directory):
     raise RuntimeError("Owned store restart was not independently confirmed")
 
 
+class LostPublicationResponse:
+    def __init__(self, writer):
+        self.writer = writer
+        self.completed = 0
+
+    def put_object(self, **arguments):
+        self.writer.put_object(**arguments)
+        self.completed += 1
+        raise ConnectionClosedError(endpoint_url="owned recovery store")
+
+
 def exchange(root, age, keygen, env, out, restart=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
@@ -100,9 +111,13 @@ def exchange(root, age, keygen, env, out, restart=None):
     admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps({
         "Version": "2012-10-17", "Statement": [
             {"Effect": "Allow", "Principal": {"AWS": access}, "Action": actions, "Resource": resource}
-            for access, actions in permission]}))
+            for access, actions in permission] + [{
+                "Effect": "Allow", "Principal": {"AWS": recovery}, "Action": ["s3:ListBucketVersions"],
+                "Resource": f"arn:aws:s3:::{bucket}", "Condition": {"StringLike": {"s3:prefix": f"{_PREFIX}/*"}},
+            }]}))
+    detach = LostPublicationResponse(writer)
     archive = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
-                                environment="source-local", writer=writer)
+                                environment="source-local", writer=detach)
     identifier = uuid4().hex
     bundle, sealed, recovered_sealed = (root / name for name in ("base.tar.gz", "base.age", "restore.age"))
     recipient, identity, wrong = (root / name for name in ("recipient", "offline-identity", "wrong-identity"))
@@ -119,8 +134,16 @@ def exchange(root, age, keygen, env, out, restart=None):
                 pack.add(root / name, arcname=name)
         run(age, "-R", recipient, "-o", sealed, bundle)
         expected_bundle = _pin(bundle)
-        receipt = archive.publish(identifier, sealed, sha256_pin=_pin(sealed),
-                                  retain_until=datetime.now(UTC) + timedelta(hours=2))
+        expected_sealed = _pin(sealed)
+        until = datetime.now(UTC) + timedelta(hours=2)
+        receipt = archive.publish(identifier, sealed, sha256_pin=expected_sealed, retain_until=until)
+        if archive.publish(identifier, sealed, sha256_pin=expected_sealed, retain_until=until) != receipt or detach.completed != 1:
+            raise RuntimeError("An uncertain publication or repeat produced another retained version")
+        listing = reader.list_object_versions(Bucket=bucket, Prefix=receipt.key)
+        if [row["VersionId"] for row in listing.get("Versions", [])] != [receipt.version] or listing.get("DeleteMarkers"):
+            raise RuntimeError("Exactly one retained backup version must exist after retry")
+        _denied(lambda: reader.list_object_versions(Bucket=bucket, Prefix="unregistered/"))
+        _denied(lambda: writer.list_object_versions(Bucket=bucket, Prefix=receipt.key))
         version = {"Bucket": bucket, "Key": receipt.key, "VersionId": receipt.version}
         _denied(lambda: writer.get_object(**version))
         _denied(lambda: reader.delete_object(**version))
@@ -162,6 +185,8 @@ def exchange(root, age, keygen, env, out, restart=None):
         "store_tls": True, "retention": "COMPLIANCE", "separate_store_identities": owner != publisher != recovery,
         "delete_retained_version_denied": True, "shorten_retention_denied": True,
         "scope_digest_and_expiry_refused": True, "unrelated_key_denied": True,
+        "lost_publication_response_reconciled": True, "single_version_after_repeat": True,
+        "publication_inventory_scope_enforced": True,
         "original_data_and_backup_removed_before_readback": True,
         "store_restart_checkpoint_confirmed": restart is not None,
     }

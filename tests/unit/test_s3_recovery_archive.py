@@ -6,6 +6,7 @@ from io import BytesIO
 from stat import S_IMODE
 from unittest.mock import Mock
 
+from botocore.exceptions import ConnectionClosedError
 import pytest
 
 from sova.adapters.s3_recovery_archive import RetainedRecoveryObject, S3RecoveryArchive
@@ -91,3 +92,54 @@ def test_restore_does_not_replace_an_output_created_during_download(retained):
         archive.restore(backup_id, receipt, destination)
     assert destination.read_bytes() == b"already installed"
     assert list(directory.iterdir()) == [destination]
+
+
+def publication_fixture(retained):
+    directory, blob, backup_id, receipt, response, reader, archive = retained
+    staged = directory / "input.age"
+    staged.write_bytes(blob)
+    staged.chmod(0o600)
+    pages = reader.get_paginator.return_value.paginate
+    empty = {"Name": archive.bucket, "Prefix": receipt.key, "IsTruncated": False}
+    row = {"Key": receipt.key, "VersionId": receipt.version, "IsLatest": True}
+    stored = empty | {"Versions": [row]}
+    archive.writer = Mock()
+    archive.writer.put_object.return_value = {"VersionId": receipt.version}
+    reader.get_object.side_effect = lambda **_: response | {"Body": BytesIO(blob)}
+
+    def publish():
+        return archive.publish(backup_id, staged, sha256_pin=receipt.sealed_sha256, retain_until=receipt.retained_until)
+
+    return publish, receipt, archive.writer, pages, empty, stored
+
+
+def test_lost_publication_response_and_retry_read_the_same_retained_object(retained):
+    publish, receipt, writer, pages, empty, stored = publication_fixture(retained)
+    pages.side_effect = [[empty], [stored], [stored], [stored], [stored]]
+    writer.put_object.side_effect = ConnectionClosedError(endpoint_url="owned fixture")
+    assert publish() == publish() == receipt
+    assert writer.put_object.call_count == 1
+    assert writer.put_object.call_args.kwargs["IfNoneMatch"] == "*"
+
+
+@pytest.mark.parametrize("invalid", ["delete-marker", "partial", "duplicate"])
+def test_backup_publication_refuses_ambiguous_history_before_writing(retained, invalid):
+    publish, receipt, writer, pages, empty, stored = publication_fixture(retained)
+    if invalid == "delete-marker":
+        pages.return_value = [empty | {"DeleteMarkers": [{"Key": receipt.key, "IsLatest": True}]}]
+    elif invalid == "partial":
+        pages.return_value = [empty | {"IsTruncated": True}]
+    else:
+        pages.return_value = [stored | {"Versions": stored["Versions"] * 2}]
+    with pytest.raises(ContractError):
+        publish()
+    writer.put_object.assert_not_called()
+
+
+def test_uncertain_backup_write_is_not_retried_when_no_version_can_be_confirmed(retained):
+    publish, _, writer, pages, empty, _ = publication_fixture(retained)
+    pages.return_value = [empty]
+    writer.put_object.side_effect = ConnectionClosedError(endpoint_url="owned fixture")
+    with pytest.raises(ContractError, match="outcome could not be confirmed"):
+        publish()
+    writer.put_object.assert_called_once()

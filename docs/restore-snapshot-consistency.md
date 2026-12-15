@@ -68,3 +68,9 @@ PostgreSQL의 [Repeatable Read](https://www.postgresql.org/docs/17/transaction-i
 `5e7e733`에서 복구 파일·스캐너 출력·청구 집계의 공통 파일 발행 경로를 보완했다. 최종 링크를 만든 뒤에도 원래 디렉터리와 권한이 유지됐는지 확인한다. 디렉터리가 이동하거나 읽기 권한이 넓어지면 이번에 생성한 파일만 회수한다. 기존 파일과 새 디렉터리의 별도 파일은 보존됐다. 실패와 수정 시험 SHA-256은 `ab3a2aef31a666af6b774640b961c07c9f6bc130722fb0c8c0da1740c2fab3c0`, `fb15338361afeee47c95e6015a7a76795927295ebbdc1a200b8c9e056308690c`이며 관련 시험 122개가 통과했다.
 
 같은 리비전에서 전용 HTTPS 저장소를 재기동하고 암호화된 백업으로 PostgreSQL 지정 시점 복원을 실행했다. 원본을 중지한 상태에서 시점에 포함된 주문 2건을 복원하고 이후 주문 1건을 제외했다. 변조한 WAL 거부, `pg_verifybackup` 통과, 복원본 읽기 전용과 시험 DB·저장소 회수를 확인했다. 복원이 읽기 전용 멈춤 상태까지 걸린 로컬 시험 시간은 약 0.8초다. 실행 보고서 SHA-256은 `f7922b0e67bb6d5762ae65e1c1250e2771189363c339fa8fda7cf8b87a17adbd`다.
+
+### 응답을 받지 못한 백업 발행의 재확인
+
+발행과 재확인에 같은 백업 ID, 암호화 파일의 SHA-256, 보존 기한을 사용한다. 쓰기 전후에 해당 키의 버전 목록을 끝까지 확인한다. 보존 설정과 암호화 파일의 크기·해시가 일치하는 현재 버전이 하나 있으면 기존 영수증을 반환한다. 쓰기 응답을 받지 못한 경우에도 같은 확인을 한다. 삭제 표식, 중복 버전, 목록 누락 또는 내용 차이가 있으면 영수증을 발행하지 않는다. 확인되지 않은 쓰기를 자동 반복하지 않는다. 복원은 승인된 영수증의 정확한 버전만 읽는다. [S3 조건부 쓰기](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) · [S3 버전별 보존 확인](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
+
+복구 읽기 자격에는 기존 `s3:GetObjectVersion`과 `s3:GetObjectRetention`에 더해 등록한 백업 접두사로 제한한 `s3:ListBucketVersions`를 부여한다. 발행 자격에는 버전 목록 권한을 추가하지 않는다. 두 자격에 삭제·보존 단축 권한을 부여하지 않으며, 운영 버킷에는 백업 범위의 삭제 표식을 만드는 수명 정책도 두지 않는다. [S3 버킷 조건 키](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html)
