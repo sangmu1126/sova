@@ -237,6 +237,26 @@ def sign_telemetry(args, *, now):
     return signed | {"result": verdict}
 
 
+def deliver_telemetry(args, *, capture_window):
+    from sova.adapters.kubernetes.https import private_text
+    from sova.domain.json_documents import json_document
+    from sova.qualification.telemetry_delivery import publish_telemetry, read_delivery
+
+    reference, _, program = enrolled_program(args, now=datetime.now(UTC))
+    delivery = read_delivery(args.publication_profile, args.publication_profile_sha256, program)
+    if capture_window:
+        raw_args = argparse.Namespace(**(vars(args) | {"output": args.report_output}))
+        observed = capture_telemetry(raw_args, now=datetime.now(UTC))
+        signing_args = argparse.Namespace(**(vars(args) | {"telemetry_report": args.report_output,
+                                                           "telemetry_report_sha256": observed["report_sha256"]}))
+        sign_telemetry(signing_args, now=datetime.now(UTC))
+        sealed_file = args.output
+    else:
+        sealed_file = args.signed_file
+    signed = json_document(private_text(sealed_file, limit=131072), 131072)
+    return publish_telemetry(delivery, program, reference.run, signed, clock=lambda: datetime.now(UTC))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Order-result measurement, not a production qualification")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -250,13 +270,16 @@ def main(argv=None):
     signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
     telemetry = sub.add_parser("measure-telemetry-window", help="Capture a short registered two-environment metrics window")
     signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
+    fresh_delivery = sub.add_parser("measure-publish-telemetry-window", help="Measure, sign and submit one fresh window")
+    sealed_delivery = sub.add_parser("publish-telemetry-window", help="Submit the exact unexpired, sealed window")
     for field in ("program", "contract", "run-binding"):
-        for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry):
+        for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
+                             fresh_delivery, sealed_delivery):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo, signed_telemetry):
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
@@ -266,6 +289,12 @@ def main(argv=None):
     telemetry.add_argument("--output", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
+    for publisher in (fresh_delivery, sealed_delivery):
+        publisher.add_argument("--publication-profile", type=Path, required=True)
+        publisher.add_argument("--publication-profile-sha256", required=True)
+    fresh_delivery.add_argument("--metrics-backend", type=Path, required=True)
+    fresh_delivery.add_argument("--report-output", type=Path, required=True)
+    sealed_delivery.add_argument("--signed-file", type=Path, required=True)
     for slo_parser in (slo, signed_slo):
         for phase in ("source", "target"):
             slo_parser.add_argument("--" + phase + "-report", type=Path, required=True)
@@ -308,6 +337,10 @@ def main(argv=None):
             signed = sign_telemetry(args, now=datetime.now(UTC))
             print(json.dumps(signed, sort_keys=True, allow_nan=False))
             return 0
+        if args.command in ("measure-publish-telemetry-window", "publish-telemetry-window"):
+            receipt = deliver_telemetry(args, capture_window=args.command == "measure-publish-telemetry-window")
+            print(json.dumps(receipt, sort_keys=True, allow_nan=False))
+            return 0 if receipt["result"] == "pass" else 3
         with args.observation.open("rb") as f:
             raw = f.read(1_048_577)
         if len(raw) > 1_048_576:

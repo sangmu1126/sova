@@ -17,6 +17,7 @@ import pytest
 
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
 from order_prometheus_scrape import queue_prometheus
+from qualification_orders import serve
 from qualification_postgres import certificates
 from qualification_private_files import private_file
 from test_service_control_plane import service as service
@@ -170,7 +171,8 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                 config = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
                           "migration_program": {"program_sha256": program.fingerprint,
                                                 "contract_sha256": contract.fingerprint, "issuers": issuers, "run": run}}
-                with TestClient(create_app(plane, auth, operational_reads=OperationalReadModels([config]))) as client:
+                api = create_app(plane, auth, operational_reads=OperationalReadModels([config]))
+                with TestClient(api) as client:
                     path = f"/v1/tenants/{tenant}/applications/{app}"
 
                     def read(submission):
@@ -239,6 +241,36 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                     sampled = final_target["counter_history"][0]["sampled_counts"]
                     assert sampled[0] == previous_target_count and 1 in sampled[1:-1]
                     assert sampled[-1] == previous_target_count + 20
+
+                    pause_target.clear()
+                    with serve(api, certificate=tls_dir / "server/server.pem", key=tls_dir / "server/server-key.pem") as api_origin:
+                        token_file = private_file(tmp_path / "publication.token", oidc.token(tenant, "attestor")["authorization"][7:])
+                        publication_profile = private_file(tmp_path / "publication-profile.json", canonical_json({
+                            "origin": api_origin, "network_address": "127.0.0.1", "program_sha256": program.fingerprint,
+                            "ca_file": str(tls_dir / "ca.pem"), "ca_sha256": sha256((tls_dir / "ca.pem").read_bytes()).hexdigest(),
+                            "bearer_token_file": str(token_file),
+                        }))
+                        named_api = ["--publication-profile", str(publication_profile), "--publication-profile-sha256"]
+                        pin = sha256(publication_profile.read_bytes()).hexdigest()
+                        automatic_report = tmp_path / "private-automatic-report.json"
+                        sealed = tmp_path / "signed-automatic-report.json"
+                        publish_now = ["measure-publish-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                       "--report-output", str(automatic_report), "--output", str(sealed), "--issuer", signer.issuer_id,
+                                       "--key-id", signer.key_id, "--key-file", str(key_path), *named_api]
+                        assert qualification(publish_now + ["0" * 64]) == 2
+                        assert not automatic_report.exists() and not sealed.exists()
+                        capsys.readouterr()
+                        assert qualification(publish_now + [pin]) == 0
+                        receipt = json.loads(capsys.readouterr().out)
+                        assert receipt["published"] is True and receipt["authorizes_execution"] is False
+                        assert receipt["result"] == "pass" and receipt["program_sha256"] == program.fingerprint
+                        assert automatic_report.stat().st_mode & 0o777 == sealed.stat().st_mode & 0o777 == 0o600
+                        resend = ["publish-telemetry-window", *inputs, "--signed-file", str(sealed), *named_api, pin]
+                        assert qualification(resend) == 0
+                        assert json.loads(capsys.readouterr().out) == receipt
+                        token_file.write_text(oidc.token(tenant, "auditor")["authorization"][7:])
+                        assert qualification(resend) == 2
+                        assert capsys.readouterr().out == ""
         finally:
             stop.set()
             emitter.join(timeout=4)
