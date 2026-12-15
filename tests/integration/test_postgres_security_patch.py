@@ -533,7 +533,7 @@ def test_harbor_patch_requires_verified_candidate_through_the_existing_executor(
         for record in previous:
             observed_at = record.observed_at + timedelta(milliseconds=100)
             latest = replace(record, evidence_id=record.evidence_id + "-alternate", observed_at=observed_at,
-                             revisions=replace(record.revisions, artifact_digest=artifact.fingerprint))
+                             revisions=replace(record.revisions, configuration=artifact.fingerprint))
             records.save_envelope(signer.sign(latest, issued_at=observed_at))
     if change:
         expected = {"withdrawn": "withdrawn", "digest-changed": "blocked"}.get(change, "unavailable")
