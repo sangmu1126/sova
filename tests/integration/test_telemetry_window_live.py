@@ -10,12 +10,14 @@ import os
 import ssl
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
+from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from contract_world import profiles
 from fastapi.testclient import TestClient
 import httpx
 import psycopg
+from psycopg import sql
 import pytest
 
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
@@ -40,6 +42,7 @@ from sova.domain.migration_program import six_area_program
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
+from sova.interfaces.lifecycle_audit import capture_snapshot
 from sova.qualification import telemetry_window as telemetry_capture
 from sova.qualification.__main__ import main as qualification
 from sova.service.api import create_app
@@ -47,6 +50,7 @@ from sova.service.auth import BearerAuthenticator
 from sova.service.control_plane import Role
 from sova.service.operational_reads import OperationalReadModels
 from sova.service.prometheus_samples import ALERT_EVALUATION_METRIC, SAMPLED_HEALTH_METRIC, label_matchers, sampled_health_labels
+from sova.service.schema import grant_lifecycle_audit_export
 
 pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 
@@ -379,6 +383,24 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         summary, = detail()["recorded_gate_checks"]
         assert len(summary["receipt_sha256"]) == 64 and summary["phase"] == "before_activation"
         assert summary["evidence_count"] == len(recorded["evidence"])
+        archive_role = "receipt_auditor_" + uuid4().hex
+        with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+            cutoff, = admin.execute("SELECT clock_timestamp()").fetchone()
+            admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT").format(sql.Identifier(archive_role)))
+            grant_lifecycle_audit_export(admin, archive_role, tenant_id=h["tenant"], application_id=h["app"],
+                                        expires_at=cutoff + timedelta(minutes=3))
+        scope = {"tenant_id": h["tenant"], "application_id": h["app"], "stream_id": "gate-receipt-archive",
+                 "window_start": (now - timedelta(minutes=1)).isoformat(), "window_end": cutoff.isoformat()}
+
+        def archive_connection():
+            return psycopg.connect(postgres_database[0], user=archive_role)
+
+        archived = capture_snapshot(archive_connection, scope, max_rows=4096)
+        archived_gate, = [event for event in archived["events"] if event["action"] == "program_gate_confirmed"]
+        assert archived_gate["record_id"] == summary["receipt_sha256"]
+        assert archived_gate["revision"] == summary["authority_revision"]
+        with archive_connection() as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT program_gate_receipt FROM sova_control.handoff_authority_events LIMIT 1")
         with pytest.raises(psycopg.errors.InsufficientPrivilege), lifecycle.transaction() as conn:
             conn.execute("""UPDATE sova_control.handoff_authority_events SET program_gate_receipt=NULL
                 WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s""",

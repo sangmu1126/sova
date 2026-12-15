@@ -19,6 +19,7 @@ from sova.domain.handoff_authority import (
     AuthorityRecord,
     AuthorityRollbackDetected,
     HandoffState,
+    program_gate_receipt_sha256,
     record_from_document,
     recover_incarnation,
 )
@@ -117,14 +118,19 @@ class PostgresHandoffAuthority:
             raise RepositoryConflict("Plan is not admitted or its claims were released")
 
     def _event(self, conn, record, action, actor_id, *, program_gate_receipt=None):
-        conn.execute(
+        result = conn.execute(
             """INSERT INTO sova_control.handoff_authority_events
             (tenant_id,application_id,unit_digest,plan_digest,revision,action,actor_id,document,program_gate_receipt)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING recorded_at""",
             (self.tenant_id, record.application_id, record.unit_digest,
              record.plan_digest, record.revision, action, actor_id,
              Jsonb(record.document), Jsonb(program_gate_receipt) if program_gate_receipt is not None else None),
         )
+        if program_gate_receipt is not None:
+            recorded_at, = result.fetchone()
+            fingerprint = program_gate_receipt_sha256(record.document, recorded_at, program_gate_receipt)
+            PostgresLifecycleRepository.audit(conn, self.tenant_id, record.application_id, fingerprint,
+                                              "program_gate_confirmed", actor_id, record.revision)
 
     def _require_failback_allowed(self, conn, record):
         """A failback continues a forward handoff in FAILBACK_REQUIRED: its epoch

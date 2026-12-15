@@ -14,10 +14,16 @@ effect outcomes from authenticated observations, never from a client claim.
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from hashlib import sha256
 import json
 
-from sova.domain.contracts import ContractError, digest, identifier
+from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 from sova.domain.plan_compiler import PlanRevision
+
+
+def program_gate_receipt_sha256(authority, recorded_at, receipt):
+    payload = {"authority": authority, "recorded_at": utc(recorded_at).isoformat(), "program_gate": receipt}
+    return sha256(canonical_json(payload, limit=524288).encode()).hexdigest()
 
 
 class HandoffState(StrEnum):

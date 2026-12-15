@@ -1,11 +1,10 @@
 """Summarize the independent proofs recorded with an authority transition."""
 
 from datetime import datetime
-from hashlib import sha256
 
-from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
+from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.evidence import Gate
-from sova.domain.handoff_authority import HandoffState, record_from_document
+from sova.domain.handoff_authority import HandoffState, program_gate_receipt_sha256, record_from_document
 
 
 _PHASES = {
@@ -49,8 +48,7 @@ def _summary(row, plan, compiled, compiled_digest):
                        < utc(datetime.fromisoformat(item["valid_until"]))):
             raise ContractError("Gate receipt did not use current evidence")
         obligations.add(obligation)
-    fingerprint = sha256(canonical_json({"authority": authority, "recorded_at": utc(event_time).isoformat(),
-                                         "program_gate": receipt}, limit=524288).encode()).hexdigest()
+    fingerprint = program_gate_receipt_sha256(authority, event_time, receipt)
     return {"phase": phase, "authority_revision": revision, "verified_at": checked.isoformat(),
             "evidence_count": len(evidence), "receipt_sha256": fingerprint}
 
