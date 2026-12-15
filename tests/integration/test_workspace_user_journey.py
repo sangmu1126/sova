@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import time
 
+import psycopg
 import pytest
 from contract_world import build_world
 from qualification_fixture_clock import observed_database_time
@@ -57,6 +58,15 @@ def confirm_cloud_app(client, edge, cloud, side, profile, report):
     report[f"physical_{side}_profile"] = {
         "provider": profile.provider, "backend": profile.compute_backend, "architecture": profile.architecture,
     }
+
+
+def confirm_cloud_writer_credential(business, app, opposite):
+    database, role = app["database"], app["role"]
+    with business["connect_as"](database, role) as conn:
+        assert conn.execute("SELECT current_user").fetchone() == (role,)
+    with pytest.raises(psycopg.OperationalError, match="password authentication failed"):
+        psycopg.connect(business["admin_dsns"][database], dbname=database, user=role,
+                        password=opposite["password"]).close()
 
 
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
@@ -195,6 +205,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         report["stable_haproxy_edge"]["verified_restarts"].append("target")
                     if cloud_target:
                         confirm_cloud_app(client, edge, cloud_target, "target", w["target"], report)
+                        confirm_cloud_writer_credential(business, cloud_target, cloud)
+                        report["target_rejected_original_database_credentials"] = True
                     if linux:
                         began = time.time_ns()
                         probe = client.client.get(edge.origin + "/healthz")
@@ -269,7 +281,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         report["stable_haproxy_edge"]["verified_restarts"].append("source")
                     if cloud_target:
                         confirm_cloud_app(client, edge, cloud, "source", w["source"], report)
+                        confirm_cloud_writer_credential(business, cloud, cloud_target)
                         report["original_cloud_app_verified_after_failback"] = True
+                        report["original_rejected_target_database_credentials"] = True
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()

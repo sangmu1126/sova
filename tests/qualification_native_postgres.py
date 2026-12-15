@@ -974,11 +974,14 @@ def main(argv=None):
                         browser_verified = (browser_verified and report[verified] and report[profile] == {
                             "provider": provider, "backend": expected_backend, "architecture": "amd64",
                         })
-                    if "target" in clouds and args.journey_case == "failback":
-                        report["original_cloud_app_verified_after_failback"] = (
-                            journey.get("original_cloud_app_verified_after_failback") is True
-                        )
-                        browser_verified &= report["original_cloud_app_verified_after_failback"]
+                    if "target" in clouds:
+                        checks = ["target_rejected_original_database_credentials"]
+                        if args.journey_case == "failback":
+                            checks.extend(("original_cloud_app_verified_after_failback",
+                                           "original_rejected_target_database_credentials"))
+                        for check in checks:
+                            report[check] = journey.get(check) is True
+                            browser_verified &= report[check]
                     if linux_app:
                         report["linux_target_app_verified"] = journey.get("linux_target_app_verified") is True
                         browser_verified = browser_verified and (
