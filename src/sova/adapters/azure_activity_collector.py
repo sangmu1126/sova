@@ -14,6 +14,7 @@ from sova.domain.json_documents import json_document
 
 VERSION = "2015-04-01"
 _GUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)", re.ASCII)
 _FIELDS = "eventDataId,eventTimestamp,resourceId,subscriptionId,operationName,status"
 _MAX_BODY = 262144
 _MAX_EVENTS = 2000
@@ -48,18 +49,23 @@ def _next_page(value, path, query):
     params = dict(pairs)
     token = params.get("$skiptoken")
     if (len(params) != len(pairs) or not params.keys() <= {*query, "$skiptoken"}
-            or params.get("api-version") != VERSION
             or not token or not token.isascii() or not token.isprintable() or len(token) > 8192
             or any(params.get(key, expected) != expected for key, expected in query.items())):
         raise ContractError("Azure Activity Log continuation changed the registered query")
-    return params
+    # Azure may provide only a skip token. Retain the fixed API version and limited selection.
+    return query | {"$skiptoken": token}
 
 
 def _timestamp(value):
-    if type(value) is not str or not re.fullmatch(
-            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", value):
+    match = _TIMESTAMP.fullmatch(value) if type(value) is str else None
+    if match is None:
         raise ContractError("Azure Activity Log timestamp is missing or malformed")
-    return utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    try:
+        micros = utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        raise ContractError("Azure Activity Log timestamp is missing or malformed") from None
+    remaining_nanos = int((match[1] or "").ljust(9, "0")[6:])
+    return micros, remaining_nanos
 
 
 def _kind(operation):
@@ -101,8 +107,8 @@ class AzureActivityCollector:
         if (type(row) is not dict or type(row.get("resourceId")) is not str or row["resourceId"].lower() != resource
                 or type(row.get("subscriptionId")) is not str or row["subscriptionId"].lower() != self.subscription_id):
             raise ContractError("Azure returned activity outside the registered resource")
-        when = _timestamp(row.get("eventTimestamp"))
-        if not first <= when <= last:
+        when, nanos = _timestamp(row.get("eventTimestamp"))
+        if not (first, 0) <= (when, nanos) <= (last, 0):
             raise ContractError("Azure returned activity outside the registered time window")
         status = row.get("status")
         if type(status) is not dict or type(status.get("value")) is not str:
@@ -120,7 +126,7 @@ class AzureActivityCollector:
         key = sha256(canonical_json(identity).encode()).hexdigest()
         event = ChangeEvent(f"{self.collector_id}:azure-activity-v1:{key}", self.tenant_id,
                             self.application_id, _kind(operation), environment, uid, None, when)
-        return event, operation.lower()
+        return event, operation.lower(), nanos
 
     async def _read(self, token, start, cutoff):
         import httpx
@@ -171,7 +177,7 @@ class AzureActivityCollector:
                         cursors.add(cursor)
                     else:
                         raise ContractError("Azure Activity Log page limit exceeded")
-        return tuple(event for event, _ in seen.values())
+        return tuple(event for event, _, _ in seen.values())
 
     def poll(self):
         import httpx

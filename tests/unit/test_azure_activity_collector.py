@@ -57,10 +57,10 @@ def test_registered_scope_records_normalized_events_from_all_pages_and_deduplica
         assert request.method == "GET" and str(request.url.copy_with(query=None)) == URL
         assert request.headers["authorization"] == "Bearer " + "x" * 64
         assert request.url.params["api-version"] == VERSION
+        assert request.url.params["$filter"].endswith(f"resourceUri eq '{RESOURCE}'")
+        assert "claims" not in request.url.params["$select"]
         if "$skiptoken" not in request.url.params:
-            assert request.url.params["$filter"].endswith(f"resourceUri eq '{RESOURCE}'")
-            assert "claims" not in request.url.params["$select"]
-            return response([event(), event(2, status="Failed")], next_link=URL + "?api-version=" + VERSION + "&$skiptoken=two")
+            return response([event(), event(2, status="Failed")], next_link=URL + "?$skiptoken=two")
         assert request.url.params["$skiptoken"] == "two"
         return response([event(), event(3, operation="Microsoft.Authorization/roleAssignments/write")])
 
@@ -73,7 +73,10 @@ def test_registered_scope_records_normalized_events_from_all_pages_and_deduplica
                and RESOURCE not in repr(e) and "never retained" not in repr(e) for e in appended)
 
 
-@pytest.mark.parametrize("bad_page", ("foreign-host", "foreign-scope", "repeated", "foreign-entity", "collision", "late"))
+@pytest.mark.parametrize("bad_page", (
+    "foreign-host", "foreign-scope", "wrong-version", "wrong-filter", "repeated", "foreign-entity", "collision",
+    "fraction-collision", "late", "fraction-late", "invalid-time",
+))
 def test_incomplete_or_out_of_scope_windows_append_no_records(bad_page):
     calls, writes = [], []
     link = URL + "?api-version=" + VERSION + "&$skiptoken=two"
@@ -86,6 +89,10 @@ def test_incomplete_or_out_of_scope_windows_append_no_records(bad_page):
                 cursor = cursor.replace("management.azure.com", "other.example")
             if bad_page == "foreign-scope":
                 cursor = cursor.replace(ACCOUNT, "12345678-1234-4234-8234-abcdef123456")
+            if bad_page == "wrong-version":
+                cursor = cursor.replace(VERSION, "2025-04-01")
+            if bad_page == "wrong-filter":
+                cursor += "&$filter=other"
             return response([event()], next_link=cursor)
         item = event()
         if bad_page == "repeated":
@@ -94,13 +101,20 @@ def test_incomplete_or_out_of_scope_windows_append_no_records(bad_page):
             item["resourceId"] += "-other"
         elif bad_page == "collision":
             item["operationName"] = {"value": "Microsoft.Compute/virtualMachines/delete"}
+        elif bad_page == "fraction-collision":
+            item["eventTimestamp"] = "2026-12-14T23:59:31.1234568Z"
+        elif bad_page == "fraction-late":
+            item["eventTimestamp"] = "2026-12-15T00:00:00.0000001Z"
+        elif bad_page == "invalid-time":
+            item["eventTimestamp"] = "2026-12-15T00:61:00Z"
         else:
             item["eventTimestamp"] = "2026-12-15T00:01:15Z"
         return response([item])
 
     with pytest.raises(ContractError):
         collector(handler, feed=SimpleNamespace(record=lambda e, **_: writes.append(e))).poll()
-    assert not writes and calls == ["management.azure.com"] * (1 if bad_page.startswith("foreign-") and bad_page != "foreign-entity" else 2)
+    rejected_on_first_page = bad_page in {"foreign-host", "foreign-scope", "wrong-version", "wrong-filter"}
+    assert not writes and calls == ["management.azure.com"] * (1 if rejected_on_first_page else 2)
 
 
 def test_azure_registration_rejects_resource_aliases_and_other_subscriptions(tmp_path):
