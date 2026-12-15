@@ -189,3 +189,11 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 결과는 공급자가 보고한 리비전의 활성 여부, 복제본 수, 트래픽 비중과 상태를 담는다. 비어 있거나 잘못된 상태는 미확인으로 표시한다. 템플릿의 환경 변수·시크릿과 사설 주소는 결과에서 제외한다. 실제 실행 이미지와 사용자 요청 경로는 별도 검증 항목이다.
 
 `f82a115`에서 Azure ARM·Blob·Key Vault 합성 응답 시험 101개가 통과했다. 등록 리비전의 재생성, 이미지 변경·태그 단독·초기화 컨테이너 누락, 경로 변경, 권한 회수를 포함한다. 첫 시험에서는 기존 CLI의 시험 입력 생성기가 비어 있는 선택 필드를 추가해 기존 계약 검증에서 실패했다. 선택 필드를 생략한 기존 입력을 복구한 뒤 통과했다. Azure 계정 접속과 자원 생성은 없었다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-container-revision-retry/results.xml`의 SHA-256은 `fbc17f91926076396b2a6d97de8c2c72830fb7678c4bc45c44626f71469cc800`이다.
+
+### 등록한 Cloud SQL for PostgreSQL의 보호 설정 조사
+
+`sova discover-gcp-cloud-sql --registration <파일> --registration-sha256 <해시>`는 한 프로젝트·리전·인스턴스의 설정을 읽는다. 비공개 JSON에는 `version: 1`, 네 식별자로 이뤄진 `scope`, `project`, `instance`, `region`, `private_network`, `valid_until`을 등록한다. `private_network`는 Private Services Access에서 사용하는 VPC 경로이며 Private Service Connect만 사용할 경우 null로 둔다. SHA-256은 정규화 JSON의 지문이다. 단기 Google Cloud 자격에 지정 인스턴스의 읽기 권한을 부여한다. [Cloud SQL 인스턴스 조회](https://docs.cloud.google.com/sql/docs/postgres/admin-api/rest/v1/instances/get)
+
+공개 IPv4 선언, 사설 VPC 일치, Private Service Connect, TLS·CA·커넥터 요구를 표시한다. 고가용성 유형, 백업·시점 복원 정책, 삭제 보호, 저장소 키 결속, 논리 디코딩 선언도 읽는다. 응답은 설정의 관측이며, 실제 접속 거부·장애 복구·논리 복제 시험은 각각 별도다. 필드가 빠지면 미확인으로 남긴다. 동일 요청 중 등록이 바뀌거나 다른 인스턴스가 오면 결과를 반환하지 않는다. [Cloud SQL 설정 필드](https://docs.cloud.google.com/sql/docs/postgres/admin-api/rest/v1/instances)
+
+`d9699c9`에서는 합성 API를 사용한 Cloud SQL·기존 GCP 회귀 62개가 통과했다. 개인 환경의 실제 공급자 조회에서는 Cloud SQL 관련 API가 이미 활성화되어 있고 AWS 서울에서 PostgreSQL 17 소형 RDS VPC 프로필을 제공하는 것을 확인했다. 이 준비 확인에서는 유료 인스턴스를 만들지 않았다.
