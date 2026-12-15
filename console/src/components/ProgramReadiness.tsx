@@ -242,7 +242,9 @@ export function ProgramReadiness({
                               req.proof.retained_restore.recovery_ms
                             } / {req.proof.retained_restore.maximum_recovery_ms}
                             ms · 기준 시점 차이{" "}
-                            {req.proof.retained_restore.recovery_point_gap_ms} /{" "}
+                            {
+                              req.proof.retained_restore.recovery_point_gap_ms
+                            } /{" "}
                             {
                               req.proof.retained_restore
                                 .maximum_recovery_point_gap_ms
