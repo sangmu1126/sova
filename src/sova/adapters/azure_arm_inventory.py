@@ -66,12 +66,13 @@ ARM_ORIGIN = "https://management.azure.com"
 ARM_SCOPE = ARM_ORIGIN + "/.default"
 OPENAI_SCOPE = "https://cognitiveservices.azure.com/.default"
 BLOB_SCOPE = "https://storage.azure.com/.default"
+VAULT_SCOPE = "https://vault.azure.net/.default"
 _MAX_BODY = 262144
 
 
 class AzureFileCredential:
     def __init__(self, path, required_scope):
-        if required_scope not in (ARM_SCOPE, OPENAI_SCOPE, BLOB_SCOPE):
+        if required_scope not in (ARM_SCOPE, OPENAI_SCOPE, BLOB_SCOPE, VAULT_SCOPE):
             raise ContractError("Explicit Azure credential audience required")
         self.path, self.required_scope = path, required_scope
 
@@ -128,7 +129,8 @@ class AzureArmBinding:
         if self.scope.resource_id != self.resource_id:
             raise ContractError("Azure scope resource ID must match its registered ARM path")
         if self.private_endpoint_id is not None or self.private_endpoint_address is not None:
-            if (self.kind not in (AzureResourceKind.FOUNDRY_DEPLOYMENT, AzureResourceKind.STORAGE_ACCOUNT)
+            if (self.kind not in (AzureResourceKind.FOUNDRY_DEPLOYMENT, AzureResourceKind.STORAGE_ACCOUNT,
+                                  AzureResourceKind.KEY_VAULT)
                     or type(self.private_endpoint_id) is not str
                     or not re.fullmatch(_PRIVATE_ENDPOINT_ID, self.private_endpoint_id, re.I | re.ASCII)
                     or type(self.private_endpoint_address) is not str):
@@ -161,6 +163,8 @@ class AzureArmBinding:
     def private_link_host(self):
         if self.kind is AzureResourceKind.STORAGE_ACCOUNT:
             return self.name + ".blob.core.windows.net"
+        if self.kind is AzureResourceKind.KEY_VAULT:
+            return self.name + ".vault.azure.net"
         return self.account.lower() + ".openai.azure.com"
 
 
@@ -216,7 +220,8 @@ def _verify_private_endpoint(binding, properties):
     """Match the approved service connection and the exact registered address."""
     foundry = binding.kind is AzureResourceKind.FOUNDRY_DEPLOYMENT
     account_id = binding.account_id if foundry else binding.resource_id
-    group = "account" if foundry else "blob"
+    group = {AzureResourceKind.FOUNDRY_DEPLOYMENT: "account", AzureResourceKind.STORAGE_ACCOUNT: "blob",
+             AzureResourceKind.KEY_VAULT: "vault"}[binding.kind]
     links = properties.get("privateLinkServiceConnections", [])
     manual = properties.get("manualPrivateLinkServiceConnections", [])
     dns = properties.get("customDnsConfigs")
@@ -233,7 +238,8 @@ def _verify_private_endpoint(binding, properties):
         raise ContractError("Private Link is not approved for this Azure service")
     host_name = binding.private_link_host
     account, domain = host_name.split(".", 1)
-    hosts = {host_name, account + ".privatelink." + domain}
+    private_domain = "vaultcore.azure.net" if binding.kind is AzureResourceKind.KEY_VAULT else domain
+    hosts = {host_name, account + ".privatelink." + private_domain}
     matched = set()
     for config in dns:
         if type(config) is not dict or type(config.get("fqdn")) is not str:

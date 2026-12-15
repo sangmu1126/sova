@@ -37,7 +37,8 @@ def decode_azure_arm_registration(value):
     elif value.get("kind") == AzureResourceKind.STORAGE_ACCOUNT and "inspect_blob_service" in value:
         required |= {"inspect_blob_service"}
     private_link = {"private_endpoint_id", "private_endpoint_address"}
-    if (value.get("kind") in (AzureResourceKind.FOUNDRY_DEPLOYMENT, AzureResourceKind.STORAGE_ACCOUNT)
+    if (value.get("kind") in (AzureResourceKind.FOUNDRY_DEPLOYMENT, AzureResourceKind.STORAGE_ACCOUNT,
+                              AzureResourceKind.KEY_VAULT)
             and value.keys() & private_link):
         required |= private_link
         if any(type(value.get(field)) is not str for field in private_link):
