@@ -3,6 +3,7 @@
 from datetime import datetime
 import hashlib
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, DIAGNOSTIC_RESOURCES, AzureArmBinding, AzureArmInventory, AzureFileCredential, AzureResourceKind
+from sova.adapters.azure_container_revision import AzureContainerRevision
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, digest
 from sova.domain.json_documents import json_document
@@ -36,6 +37,8 @@ def decode_azure_arm_registration(value):
         required |= {"diagnostics"}
     elif value.get("kind") == AzureResourceKind.STORAGE_ACCOUNT and "inspect_blob_service" in value:
         required |= {"inspect_blob_service"}
+    elif value.get("kind") == AzureResourceKind.CONTAINER_APP and "container_revision" in value:
+        required |= {"container_revision"}
     private_link = {"private_endpoint_id", "private_endpoint_address"}
     if (value.get("kind") in (AzureResourceKind.FOUNDRY_DEPLOYMENT, AzureResourceKind.STORAGE_ACCOUNT,
                               AzureResourceKind.KEY_VAULT)
@@ -52,10 +55,12 @@ def decode_azure_arm_registration(value):
     if "diagnostics" in value and (type(diagnostics) is not dict or set(diagnostics) != {"name", "workspace_resource_id"}
                                    or any(type(item) is not str for item in diagnostics.values())):
         raise ContractError("Exact Azure diagnostics registration required")
+    revision = AzureContainerRevision.from_document(value["container_revision"]) if "container_revision" in value else None
     return AzureArmBinding(ResourceScope(**value["scope"]), value["subscription"], value["resource_group"],
                             AzureResourceKind(value["kind"]), value["name"], value["region"],
                             datetime.fromisoformat(value["valid_until"]), account=value.get("account"),
                             diagnostic_name=diagnostics.get("name"), diagnostic_workspace_id=diagnostics.get("workspace_resource_id"),
                             inspect_blob_service=value.get("inspect_blob_service", False),
                             private_endpoint_id=value.get("private_endpoint_id"),
-                            private_endpoint_address=value.get("private_endpoint_address"))
+                            private_endpoint_address=value.get("private_endpoint_address"),
+                            container_revision=revision)

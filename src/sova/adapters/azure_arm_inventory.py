@@ -9,6 +9,7 @@ from ipaddress import ip_address
 import re
 from types import SimpleNamespace
 
+from sova.adapters.azure_container_revision import AzureContainerRevision, REVISION_KIND, container_app_route_snapshot, revision_facts
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.private_https import checked_private_address
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, utc
@@ -101,6 +102,7 @@ class AzureArmBinding:
     inspect_blob_service: bool = False
     private_endpoint_id: str | None = None
     private_endpoint_address: str | None = None
+    container_revision: AzureContainerRevision | None = None
 
     def __post_init__(self):
         if (not isinstance(self.scope, ResourceScope) or not isinstance(self.kind, AzureResourceKind)
@@ -126,6 +128,12 @@ class AzureArmBinding:
         if (type(self.inspect_blob_service) is not bool
                 or (self.inspect_blob_service and self.kind is not AzureResourceKind.STORAGE_ACCOUNT)):
             raise ContractError("Blob service inspection is available only for a registered Storage Account")
+        if self.container_revision is not None and (
+            self.kind is not AzureResourceKind.CONTAINER_APP
+            or not isinstance(self.container_revision, AzureContainerRevision)
+            or not self.container_revision.name.startswith(self.name + "-")
+        ):
+            raise ContractError("Container revision must belong to this registered Container App")
         if self.scope.resource_id != self.resource_id:
             raise ContractError("Azure scope resource ID must match its registered ARM path")
         if self.private_endpoint_id is not None or self.private_endpoint_address is not None:
@@ -497,6 +505,19 @@ class AzureArmInventory:
                     reauthorize()
                 response = await get(client, binding.resource_id)
                 child_properties = None
+                if binding.container_revision is not None:
+                    app = _resource_properties(response, identity=binding.resource_id, kind=binding.kind, region=binding.region)
+                    route = container_app_route_snapshot(app)
+                    identity = binding.resource_id + "/revisions/" + binding.container_revision.name
+                    reauthorize()
+                    revision = await get(client, identity)
+                    properties = _resource_properties(revision, identity=identity, kind=REVISION_KIND)
+                    child_properties = revision_facts(binding.container_revision, revision, properties, reauthorize())
+                    observed_again = await get(client, binding.resource_id)
+                    latest = _resource_properties(observed_again, identity=binding.resource_id, kind=binding.kind, region=binding.region)
+                    if container_app_route_snapshot(latest) != route:
+                        raise ContractError("Azure Container Apps routing changed during revision collection")
+                    response = observed_again
                 if binding.private_endpoint_id is not None:
                     _resource_properties(response, identity=binding.resource_id, kind=binding.kind,
                                          region=None if account is not None else binding.region)
@@ -563,7 +584,9 @@ class AzureArmInventory:
         if binding.private_endpoint_id is not None:
             result["declarations"]["private_link_configuration_matches"] = True
         if child is not None:
-            if binding.inspect_blob_service:
+            if binding.container_revision is not None:
+                result["declarations"]["container_revision"] = child
+            elif binding.inspect_blob_service:
                 result["declarations"]["blob_service"] = _blob_service_facts(child, response)
             else:
                 result["declarations"]["diagnostics"] = _diagnostic_facts(child, binding)

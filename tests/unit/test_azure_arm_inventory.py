@@ -13,6 +13,7 @@ from sova.adapters.azure_arm_inventory import (
     API_VERSION, ARM_SCOPE, BLOB_SERVICE_KIND, DIAGNOSTIC_API_VERSION, DIAGNOSTIC_KIND, FOUNDRY_ACCOUNT_KIND,
     AzureArmBinding, AzureArmInventory, AzureResourceKind,
 )
+from sova.adapters.azure_container_revision import REVISION_KIND, AzureContainerRevision
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 
 SUBSCRIPTION = "e7b524b1-a8e8-43c2-996b-f8f8c44728f5"
@@ -448,6 +449,7 @@ def test_azure_cli_reads_only_the_pinned_private_registration(azure_scope, found
         endpoint = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/network/providers/Microsoft.Network/privateEndpoints/sova-ai"
         binding = replace(binding, private_endpoint_id=endpoint, private_endpoint_address="10.10.20.10")
     doc = {"version": 1, **asdict(binding), "kind": str(binding.kind), "valid_until": binding.valid_until.isoformat()}
+    del doc["container_revision"]
     if kind != AzureResourceKind.FOUNDRY_DEPLOYMENT:
         for field in ("account", "private_endpoint_id", "private_endpoint_address"):
             del doc[field]
@@ -485,3 +487,81 @@ def test_optional_blob_inspection_is_a_typed_storage_account_setting(azure_scope
         replace(azure_scope(AzureResourceKind.KEY_VAULT), inspect_blob_service=True)
     with pytest.raises(ContractError, match="Blob service inspection"):
         replace(azure_scope(AzureResourceKind.STORAGE_ACCOUNT), inspect_blob_service=1)
+
+
+@pytest.mark.parametrize("mode", ["observed", "omitted-status", "wrong-child", "recreated", "image-drift", "tag-only",
+                                  "sidecar-drift", "duplicate", "routing-drift", "revoked", "wrong-container-set"])
+def test_container_revision_reads_exact_template_without_publishing_secrets(azure_scope, now, mode):
+    from sova.interfaces.azure_inventory import decode_azure_arm_registration
+
+    app = azure_scope(AzureResourceKind.CONTAINER_APP)
+    name = app.name + "--canary"
+    created = now - timedelta(minutes=1)
+    revision_doc = {"name": name, "created_at": created.isoformat(), "containers": {"orders": "a" * 64},
+                    "init_containers": {"prepare": "b" * 64}}
+    registration = {"version": 1, "scope": asdict(app.scope), "subscription": app.subscription,
+                    "resource_group": app.resource_group, "kind": str(app.kind), "name": app.name,
+                    "region": app.region, "valid_until": app.valid_until.isoformat(), "container_revision": revision_doc}
+    binding = decode_azure_arm_registration(registration)
+    assert binding.container_revision == AzureContainerRevision(name, created, (("orders", "a" * 64),), (("prepare", "b" * 64),))
+    child = app.resource_id + "/revisions/" + name
+    requests, checks = [], []
+
+    def authorize(*_):
+        checks.append(True)
+        return mode != "revoked" or len(checks) < 4
+
+    async def get(request):
+        assert request.method == "GET" and request.url.host == "management.azure.com"
+        assert tuple(request.url.params.multi_items()) == (("api-version", API_VERSION[binding.kind]),)
+        assert request.headers["authorization"] == "Bearer " + "s" * 32
+        requests.append(request.url.path)
+        if request.url.path == app.resource_id:
+            weight = 50 if mode == "routing-drift" and len(requests) == 3 else 100
+            document = {"id": app.resource_id, "type": str(app.kind), "location": "East US", "properties": {
+                "configuration": {"activeRevisionsMode": "Multiple", "secrets": [{"name": "private-parent-secret"}],
+                                  "ingress": {"external": False, "allowInsecure": False,
+                                              "traffic": [{"revisionName": name, "weight": weight}]}},
+                "latestRevisionName": name, "latestReadyRevisionName": name}}
+        else:
+            assert request.url.path == child
+            orders = {"name": "orders", "image": "registry.example/orders@sha256:" + "a" * 64,
+                      "env": [{"name": "PASSWORD", "value": "private-child-value"}]}
+            init = {"name": "prepare", "image": "registry.example/init@sha256:" + "b" * 64}
+            document = {"id": child.replace(GROUP, "other-group") if mode == "wrong-child" else child,
+                        "name": name, "type": REVISION_KIND, "properties": {
+                            "active": True, "createdTime": (created + timedelta(seconds=int(mode == "recreated"))).isoformat(),
+                            "replicas": 2, "trafficWeight": 100, "runningState": "Running", "healthState": "Healthy",
+                            "provisioningState": "Provisioned", "fqdn": "private-child-host.example",
+                            "template": {"containers": [orders], "initContainers": [init]}}}
+            props = document["properties"]
+            if mode == "omitted-status":
+                del props["replicas"]
+                props["healthState"] = True
+            elif mode == "image-drift":
+                orders["image"] = "registry.example/orders@sha256:" + "c" * 64
+            elif mode == "tag-only":
+                orders["image"] = "registry.example/orders:current"
+            elif mode == "sidecar-drift":
+                init["image"] = "registry.example/init@sha256:" + "c" * 64
+            elif mode == "duplicate":
+                props["template"]["containers"].append(orders)
+            elif mode == "wrong-container-set":
+                props["template"]["initContainers"].clear()
+        return httpx.Response(200, stream=Body(json.dumps(document).encode()))
+
+    credential = SimpleNamespace(get_token=lambda _: SimpleNamespace(token="s" * 32, expires_on=int(now.timestamp()) + 600))
+    reader = AzureArmInventory(credential=credential, authorize=authorize, clock=lambda: now, transport=httpx.MockTransport(get))
+    if mode not in {"observed", "omitted-status"}:
+        with pytest.raises(ContractError):
+            reader.collect("auditor", binding)
+        assert requests == [app.resource_id, child, app.resource_id][:3 if mode == "routing-drift" else 2]
+        return
+    report = reader.collect("auditor", binding)
+    assert requests == [app.resource_id, child, app.resource_id]
+    facts = report["declarations"]["container_revision"]
+    assert facts["name"] == name and facts["declared_image_digests_match"] is True
+    assert facts["replicas"] == (2 if mode == "observed" else None)
+    assert facts["health_state"] == ("Healthy" if mode == "observed" else None)
+    assert facts["runtime_images_verified"] is facts["request_path_verified"] is report["authorizes_execution"] is False
+    assert "private-child" not in repr(report) and "private-parent" not in repr(report) and "registry.example" not in repr(report)
