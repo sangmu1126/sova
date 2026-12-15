@@ -83,3 +83,13 @@ AWS CloudTrail과 Google Cloud Admin Activity에서 등록한 자원의 관리 �
 12월 15일 `f8a6ae6`의 AWS 실제 조회에서는 이미 회수한 전용 버킷의 관리 이벤트 4건을 읽었다. 자원 변경 2건과 미분류 2건이었고 조회용 클라우드 자원을 생성하지 않았다. `f8ce803`의 GCP 실제 조회에서는 IAM 정책 변경 1건과 자원 변경 3건을 확인했다. TLS PostgreSQL 재조회, 다른 테넌트에서의 조회 결과 0건, 새 수집기로 다시 조회했을 때 추가 기록 0건, 완전성 기준을 쓰지 않은 것을 확인했다. GCP 조회 원장의 임시 DB도 제거했다.
 
 원문은 `local-dev-records/sova-dec15-production-BxRjzDff` 아래 `aws-cloudtrail-bounded.kKKIWh/report.json`과 `gcp-admin-audit-store.1vZfXw/report.json`에 있다. SHA-256은 각각 `a09ecaf66f6bd32d50e8fc37d620bc9568943a6308bebb35bbb84527ec496ece`, `505676eb3910ec230cf444d515d3026bc9d2e959dc9bbc0a1a09fb02e02e3f08`이다.
+
+### 운영자 수집 명령
+
+`sova collect-cloud-audit --registration <등록 JSON> --registration-sha256 <원문 SHA-256> --dsn-file <전용 DB 접속 파일>`은 한 번 조회한다. 실행 환경의 AWS 역할 또는 `--aws-profile`에 지정한 기존 프로필과 등록 계정을 대조한다. Google Cloud는 등록 프로젝트와 실행 환경의 Application Default Credentials를 사용한다. 등록 파일과 DB 접속 파일은 실행 사용자 소유의 `0600` 파일이다. 인증 정보는 등록 JSON에 포함하지 않는다.
+
+등록 JSON은 `provider`, `tenant_id`, `application_id`, `collector_id`, `lookback_minutes`, `resources`를 받는다. `resources`의 키는 공급자가 로그에 기록하는 자원 경로다. 각 값은 `[환경 ID, 자원 UID]` 순서다. AWS는 `account_id`와 `region`, Google Cloud는 `project`를 추가한다. DSN은 호스트명과 인증서를 검증하는 `sslmode=verify-full`과 신뢰할 CA 파일을 지정한다.
+
+DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 `grant_external_change_observer`로 전용 로그인에 테넌트·앱·환경·자원·수집기·공급자·만료를 등록한다. 수집 전에 모든 등록 권한을 확인한다. 전용 로그인은 바인딩과 원장이 있는 테이블을 직접 조회하거나 수정할 수 없고, 허용된 `resource`·`policy`·`unclassified` 기록만 추가한다. 바인딩은 최대 30일이다. 운영자는 종료 시 해당 바인딩과 로그인 접근을 회수한다. 프로그램·승인·실행 상태·완전성 기준 변경 권한은 이 로그인에 주지 않는다.
+
+`0e46f67`에서 이 명령으로 실제 개인 AWS·GCP 감사 이력 8건을 독립 TLS PostgreSQL에 적재했다. 기존 서비스 조회로 양쪽 기록을 확인했고, 다른 테넌트·앱은 0건이었다. 다른 테넌트로 등록을 바꾼 명령은 실행을 거부했고 같은 설정으로 다시 실행하면 두 공급자 모두 추가 0건이었다. 운영 계획·승인·실행 효과·완전성 기준 행은 생성되지 않았다. 클라우드 자원을 추가하지 않았고 로컬 시험 DB를 지웠다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/cloud-audit-cli-actual.3pXJ84/report.json`, SHA-256은 `1a55e2767d7438838f9a06099eeffeed295839c3bffb1b3a8f42d311a158a934`다.
