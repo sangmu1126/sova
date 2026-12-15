@@ -88,6 +88,8 @@ AWS CloudTrail과 Google Cloud Admin Activity에서 등록한 자원의 관리 �
 
 `sova collect-cloud-audit --registration <등록 JSON> --registration-sha256 <원문 SHA-256> --dsn-file <전용 DB 접속 파일>`은 한 번 조회한다. 실행 환경의 AWS 역할 또는 `--aws-profile`에 지정한 기존 프로필과 등록 계정을 대조한다. Google Cloud는 등록 프로젝트와 실행 환경의 Application Default Credentials를 사용한다. 등록 파일과 DB 접속 파일은 실행 사용자 소유의 `0600` 파일이다. 인증 정보는 등록 JSON에 포함하지 않는다.
 
+수집 명령의 실행 환경은 `uv sync --locked --no-dev --extra postgres --extra aws --extra gcp`로 준비할 수 있다. 한 공급자만 조회하면 해당 공급자 extra와 `postgres`를 설치한다. 현재 공용 제어 서비스 이미지는 `gcp` extra를 포함하지 않는다. Google Cloud 수집기는 이 의존성을 포함한 전용 실행 환경에서 호출한다. 클라우드에는 관리 활동 조회 권한, DB에는 아래 전용 쓰기 바인딩을 각각 부여한다.
+
 등록 JSON은 `provider`, `tenant_id`, `application_id`, `collector_id`, `lookback_minutes`, `resources`를 받는다. `resources`의 키는 공급자가 로그에 기록하는 자원 경로다. 각 값은 `[환경 ID, 자원 UID]` 순서다. AWS는 `account_id`와 `region`, Google Cloud는 `project`를 추가한다. DSN은 호스트명과 인증서를 검증하는 `sslmode=verify-full`과 신뢰할 CA 파일을 지정한다.
 
 DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 `grant_external_change_observer`로 전용 로그인에 테넌트·앱·환경·자원·수집기·공급자·만료를 등록한다. 수집 전에 모든 등록 권한을 확인한다. 전용 로그인은 바인딩과 원장이 있는 테이블을 직접 조회하거나 수정할 수 없고, 허용된 `resource`·`policy`·`unclassified` 기록만 추가한다. 바인딩은 최대 30일이다. 운영자는 종료 시 해당 바인딩과 로그인 접근을 회수한다. 프로그램·승인·실행 상태·완전성 기준 변경 권한은 이 로그인에 주지 않는다.
