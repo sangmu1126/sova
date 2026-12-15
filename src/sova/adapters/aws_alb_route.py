@@ -5,12 +5,10 @@ A data adapter's ``commit_route`` writes to a route store (``get``/``set``).
 traffic to the target group of one side, and answers ``get`` from both the
 configuration and what the load balancer really serves:
 
-* ``set`` reads the listener, refuses if its default action is anything but a
-  plain forward to one of the registered sides (someone else's rule is never
-  overwritten by a switch), and replaces it with a forward to the wanted side.
-  ELBv2 offers no conditional write, so an edit by someone else between the
-  read and the write can be lost; the readback then sees the configuration
-  and the answers disagree with the plan and reports no side;
+* ``set`` checks the listener and its rules and requires a single forward
+  to a registered side. ELBv2 offers no conditional listener write, so this
+  action requires the listener to have a single authorized writer outside
+  this adapter. Readback repeats the rule check and verifies served traffic;
 * ``get`` returns a side only if the listener forwards 100% of the traffic to
   that side's target group and every one of ``samples`` requests through the
   load balancer was answered by that side (``observe`` is the caller's probe
@@ -52,26 +50,43 @@ class AlbListenerRoute:
 
     def _listener(self):
         found = self.elb.describe_listeners(ListenerArns=[self.listener])["Listeners"]
-        if len(found) != 1:
+        if len(found) != 1 or found[0].get("ListenerArn") != self.listener:
             raise ContractError("Registered listener not found")
         return found[0]
 
-    def _configured(self, listener):
-        """The side the default action forwards everything to, or None."""
-        actions = listener.get("DefaultActions", ())
+    def _target(self, actions):
         if len(actions) != 1 or actions[0].get("Type") != "forward":
-            return None, actions
+            return None
         action = actions[0]
-        groups = [g for g in (action.get("ForwardConfig") or {}).get("TargetGroups", ())
-                  if g.get("Weight", 1) > 0]
-        arns = ([g["TargetGroupArn"] for g in groups] if groups
-                else [action.get("TargetGroupArn")])
-        if len(arns) != 1:
-            return None, actions
-        return next((ref for ref, arn in self.sides.items() if arn == arns[0]), None), actions
+        forward = action.get("ForwardConfig")
+        direct = action.get("TargetGroupArn")
+        if forward is None:
+            return direct
+        groups = forward.get("TargetGroups", ())
+        if ((forward.get("TargetGroupStickinessConfig") or {}).get("Enabled")
+                or len(groups) != 1 or type(groups[0].get("Weight", 1)) is not int
+                or groups[0].get("Weight", 1) <= 0):
+            return None
+        group = groups[0].get("TargetGroupArn")
+        return group if direct is None or direct == group else None
+
+    def _configured(self):
+        """Read both representations of the single listener default rule."""
+        target = self._target(self._listener().get("DefaultActions", ()))
+        if target not in self.sides.values():
+            return None
+        page = self.elb.describe_rules(ListenerArn=self.listener, PageSize=2)
+        rules = page.get("Rules", ())
+        if page.get("NextMarker") or len(rules) != 1:
+            return None
+        rule = rules[0]
+        if (rule.get("IsDefault") is not True or rule.get("Conditions") or rule.get("Transforms")
+                or self._target(rule.get("Actions", ())) != target):
+            return None
+        return next(ref for ref, arn in self.sides.items() if arn == target)
 
     def observe(self):
-        configured, _ = self._configured(self._listener())
+        configured = self._configured()
         answers = []
         for _ in range(self.samples):
             try:
@@ -88,9 +103,8 @@ class AlbListenerRoute:
     def set(self, ref):
         if ref not in self.sides:
             raise ContractError("Unknown route side")
-        listener = self._listener()
-        configured, actions = self._configured(listener)
-        if configured is None and actions:
+        configured = self._configured()
+        if configured is None:
             raise ContractError("The listener does something else; route not switched")
         if configured != ref:
             self.elb.modify_listener(ListenerArn=self.listener, DefaultActions=[{

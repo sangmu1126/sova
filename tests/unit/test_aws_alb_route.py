@@ -1,0 +1,73 @@
+from copy import deepcopy
+
+import pytest
+
+from sova.adapters.aws_alb_route import AlbListenerRoute
+from sova.domain.contracts import ContractError
+
+
+PREFIX = "arn:aws:elasticloadbalancing:us-east-1:000000000000:"
+LISTENER = PREFIX + "listener/app/test/example/one"
+SIDES = {side: PREFIX + f"targetgroup/{side}/one" for side in ("source", "target")}
+
+
+class LoadBalancer:
+    def __init__(self):
+        self.actions = [{"Type": "forward", "TargetGroupArn": SIDES["source"]}]
+        self.rules = [{"IsDefault": True, "Actions": deepcopy(self.actions), "Conditions": []}]
+        self.marker = None
+        self.changes = []
+
+    def describe_listeners(self, *, ListenerArns):
+        assert ListenerArns == [LISTENER]
+        return {"Listeners": [{"ListenerArn": LISTENER, "DefaultActions": self.actions}]}
+
+    def describe_rules(self, *, ListenerArn, PageSize):
+        assert (ListenerArn, PageSize) == (LISTENER, 2)
+        return {"Rules": self.rules, "NextMarker": self.marker}
+
+    def modify_listener(self, *, ListenerArn, DefaultActions):
+        assert ListenerArn == LISTENER
+        self.changes.append(DefaultActions)
+        self.actions = DefaultActions
+        self.rules[0]["Actions"] = deepcopy(DefaultActions)
+
+
+def route(world, *, observe=lambda: "source"):
+    return AlbListenerRoute(world, listener_arn=LISTENER, sides=SIDES, observe=observe, sync_wait_seconds=0)
+
+
+def test_a_single_registered_forward_can_switch_even_during_a_backend_failure():
+    world = LoadBalancer()
+    assert route(world).get() == "source"
+    assert route(world, observe=lambda: None).get() is None
+    route(world, observe=lambda: None).set("target")
+    assert route(world, observe=lambda: "target").get() == "target"
+    route(world, observe=lambda: "target").set("target")
+    assert len(world.changes) == 1
+
+
+@pytest.mark.parametrize("kind", ["additional-rule", "additional-page", "missing-default", "rule-action-mismatch",
+                                 "weighted-standby", "sticky-forward"])
+def test_unowned_rule_and_action_shapes_neither_qualify_nor_change(kind):
+    world = LoadBalancer()
+    if kind == "additional-rule":
+        world.rules.append({"IsDefault": False, "Actions": deepcopy(world.actions)})
+    elif kind == "additional-page":
+        world.marker = "more"
+    elif kind == "missing-default":
+        world.rules = []
+    elif kind == "rule-action-mismatch":
+        world.rules[0]["Actions"][0]["TargetGroupArn"] = SIDES["target"]
+    else:
+        forward = {"TargetGroups": [{"TargetGroupArn": SIDES["source"], "Weight": 1}]}
+        if kind == "weighted-standby":
+            forward["TargetGroups"].append({"TargetGroupArn": SIDES["target"], "Weight": 0})
+        else:
+            forward["TargetGroupStickinessConfig"] = {"Enabled": True, "DurationSeconds": 60}
+        world.actions = [{"Type": "forward", "ForwardConfig": forward}]
+        world.rules[0]["Actions"] = deepcopy(world.actions)
+    assert route(world).get() is None
+    with pytest.raises(ContractError, match="listener does something else"):
+        route(world).set("target")
+    assert world.changes == []
