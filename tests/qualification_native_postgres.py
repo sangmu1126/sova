@@ -1104,7 +1104,7 @@ def main(argv=None):
                 report["passed"] = (result.get("backend_image") == suite_env["SOVA_TEST_INTAKE_PROMETHEUS_IMAGE"]
                                     and all(result.get(key) is True for key in (
                                         "registered_queue_scraped", "revocation_marked_unavailable_and_old_samples_hidden",
-                                        "rebound_role_scraped", "observer_stopped", "container_removed",
+                                        "rebound_role_scraped", "scoped_queue_readback", "observer_stopped", "container_removed",
                                     )))
             else:
                 report["passed"] = False

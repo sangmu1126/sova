@@ -13,7 +13,7 @@ import ssl
 from sova.adapters.kubernetes.https import private_file, private_text
 from sova.adapters.otel_collector import _require_backend
 from sova.adapters.private_https import address_origin, checked_private_address
-from sova.domain.contracts import ContractError, digest, utc
+from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.json_documents import json_document
 from sova.domain.telemetry import DEFAULT_HEALTH_ROUTE, registered_health_route
 
@@ -30,6 +30,11 @@ _LIMIT = 32768
 _TIME_LABEL = "sova_observation_timestamp_for"
 _SAMPLE_WINDOWS = {SAMPLED_HEALTH_METRIC: _WINDOW_SECONDS,
                    ALERT_EVALUATION_METRIC: _ALERT_WINDOW_SECONDS, "ALERTS": _ALERT_WINDOW_SECONDS}
+_QUEUE_VALUES = {"sova_order_intake_" + name: name for name in (
+    "observed_timestamp_seconds", "accepted_orders", "review_orders", "confirmed_orders", "oldest_accepted_seconds",
+)}
+_QUEUE_METRICS = {"up", *_QUEUE_VALUES}
+_QUEUE_SCRAPE_SECONDS = 15
 
 
 def check_metrics_backend(spec):
@@ -60,6 +65,15 @@ def _context(spec):
     return context
 
 
+def _endpoint(spec):
+    origin = spec["origin"]
+    if "network_address" in spec:
+        registered = _require_backend(origin)
+        address = checked_private_address(registered.hostname, spec["network_address"])
+        return address_origin(registered, address), registered.netloc, registered.hostname
+    return origin, None, None
+
+
 def sampled_health_labels(scope, revision, health_route=DEFAULT_HEALTH_ROUTE):
     return dict(zip(_LABELS, (scope.tenant_id, scope.application_id, scope.environment_id, scope.resource_id, revision),
                     strict=True)) | {"http_route": registered_health_route(health_route)}
@@ -69,9 +83,8 @@ def label_matchers(labels):
     return ",".join(key + "=" + json.dumps(value, ensure_ascii=False) for key, value in labels.items())
 
 
-def _currently_sampled(selected, metric):
+def _currently_sampled(selected, metric, window):
     timestamp = f"timestamp({selected})"
-    window = _SAMPLE_WINDOWS[metric]
     age_allowed = f"((time() - {timestamp} < {window}) and ({timestamp} <= time()))"
     sample = f"({selected} and {age_allowed})"
     observation = f'label_replace(({timestamp} and {age_allowed}), "{_TIME_LABEL}", "{metric}", "__name__", ".*")'
@@ -83,9 +96,11 @@ def _query(labels):
     alerts = 'ALERTS{' + scoped + ',alertname=~"' + "|".join(HEALTH_ALERTS) + '"}'
     attachment = labels | {"http_route": ATTACHMENT_ROUTE}
     attachment_alert = 'ALERTS{' + label_matchers(attachment) + ',alertname="' + ATTACHMENT_ALERT + '"}'
-    return " or ".join((_currently_sampled(SAMPLED_HEALTH_METRIC + "{" + scoped + "}", SAMPLED_HEALTH_METRIC),
-                        _currently_sampled(ALERT_EVALUATION_METRIC + "{" + scoped + "}", ALERT_EVALUATION_METRIC),
-                        _currently_sampled(alerts, "ALERTS"), _currently_sampled(attachment_alert, "ALERTS")))
+    return " or ".join(_currently_sampled(selector, name, _SAMPLE_WINDOWS[name]) for selector, name in (
+        (SAMPLED_HEALTH_METRIC + "{" + scoped + "}", SAMPLED_HEALTH_METRIC),
+        (ALERT_EVALUATION_METRIC + "{" + scoped + "}", ALERT_EVALUATION_METRIC),
+        (alerts, "ALERTS"), (attachment_alert, "ALERTS"),
+    ))
 
 
 async def _read(client, url, query, timestamp, timeout, *, host=None, tls_name=None):
@@ -203,11 +218,7 @@ async def _collect(spec, context, bindings, started, clock, transport):
     budget = started + timedelta(seconds=8)
     timestamp = started.timestamp()
     slots = asyncio.Semaphore(4)
-    origin, host, tls_name = (spec["origin"] if context is not None else None), None, None
-    if context is not None and "network_address" in spec:
-        registered = _require_backend(origin)
-        address = checked_private_address(registered.hostname, spec["network_address"])
-        origin, host, tls_name = address_origin(registered, address), registered.netloc, registered.hostname
+    origin, host, tls_name = _endpoint(spec) if context is not None else (None, None, None)
 
     async def inspect(client, scope, revision, deadline, health_route=DEFAULT_HEALTH_ROUTE):
         row = {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
@@ -262,3 +273,84 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None):
     return {"source": "prometheus_sampled_http", "authorizes_execution": False,
             "observed_at": started.isoformat(), "valid_until": expires.isoformat(),
             "workloads": workloads}
+
+
+def check_order_queue(spec):
+    if type(spec) is not dict or set(spec) != {"environment_id", "run_id", "valid_until", "max_age_seconds"}:
+        raise ContractError("Exact queue observability registration required")
+    for field in ("environment_id", "run_id"):
+        identifier(spec[field], field, limit=128)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", spec[field]):
+            raise ContractError("Exact order observability label required")
+    if type(spec["valid_until"]) is not str or type(spec["max_age_seconds"]) is not int or not 2 <= spec["max_age_seconds"] <= 120:
+        raise ContractError("Expected a valid queue observation time bound")
+    return utc(datetime.fromisoformat(spec["valid_until"]))
+
+
+def _queue_values(raw, labels, started, max_age):
+    values, scrape_times, instances = {}, {}, set()
+    for row in _rows(raw):
+        metric, value = _row_sample(row, labels, started.timestamp())
+        name_field = _TIME_LABEL if _TIME_LABEL in metric else "__name__"
+        name, instance = metric.get(name_field), metric.get("instance")
+        entries = scrape_times if name_field == _TIME_LABEL else values
+        if (type(name) is not str or name not in _QUEUE_METRICS or name in entries
+                or type(instance) is not str or not 1 <= len(instance) <= 256
+                or set(metric) != {*labels, "instance", name_field}
+                or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", value)):
+            raise ContractError("Unexpected or ambiguous queue metric")
+        entries[name] = Decimal(value)
+        instances.add(instance)
+    if (set(values) != _QUEUE_METRICS or set(scrape_times) != _QUEUE_METRICS or len(instances) != 1
+            or len(set(scrape_times.values())) != 1 or values["up"] != 1):
+        raise ContractError("Fresh metrics from one available registered queue required")
+    scope = {_QUEUE_VALUES[key]: value for key, value in values.items() if key != "up"}
+    sampled_at = datetime.fromtimestamp(float(scope.pop("observed_timestamp_seconds")), UTC)
+    scraped_at = datetime.fromtimestamp(float(scrape_times["up"]), UTC)
+    expiry = min(sampled_at + timedelta(seconds=max_age), scraped_at + timedelta(seconds=_QUEUE_SCRAPE_SECONDS))
+    if not scraped_at <= started < expiry or not sampled_at <= started:
+        raise ContractError("Current queue database sample is unavailable")
+    counts = {key: scope[key] for key in ("accepted_orders", "review_orders", "confirmed_orders")}
+    oldest = scope["oldest_accepted_seconds"]
+    if (any(value != value.to_integral_value() for value in counts.values()) or sum(counts.values()) > 4096
+            or oldest > 3600 or (counts["accepted_orders"] == 0 and oldest != 0)):
+        raise ContractError("Invalid queue sample population")
+    return {**{key: int(value) for key, value in counts.items()}, "oldest_accepted_seconds": float(oldest)}, sampled_at, expiry
+
+
+def read_order_queue(spec, queue, key, *, clock, transport=None):
+    import httpx
+
+    started = utc(clock())
+    cutoff = check_order_queue(queue)
+    basic = {"source": "prometheus_order_intake", "environment_id": queue["environment_id"], "authorizes_execution": False}
+    if started >= cutoff:
+        return basic | {"state": "expired"}
+    labels = {"job": "sova-order-intake", "sova_tenant_id": key[0], "sova_application_id": key[1],
+              "sova_environment_id": queue["environment_id"], "sova_order_run_id": queue["run_id"]}
+    scoped = "{" + label_matchers(labels) + "}"
+    query = " or ".join(_currently_sampled(name + scoped, name, _QUEUE_SCRAPE_SECONDS) for name in sorted(_QUEUE_METRICS))
+
+    async def collect():
+        check_metrics_backend(spec)
+        context = _context(spec)
+        origin, host, tls_name = _endpoint(spec)
+        if "network_address" not in spec:
+            checked_private_address(_require_backend(origin).hostname, None)
+        budget = min(4.0, (cutoff - utc(clock())).total_seconds())
+        if budget <= 0:
+            raise ContractError("Queue registration expired before the metrics query")
+        async with httpx.AsyncClient(verify=context, transport=transport, trust_env=False, follow_redirects=False) as client:
+            return await _read(client, origin + "/api/v1/query", query, started.timestamp(), budget,
+                               host=host, tls_name=tls_name)
+
+    try:
+        raw = asyncio.run(collect())
+        data, measured, sample_expiry = _queue_values(raw, labels, started, queue["max_age_seconds"])
+        finished = utc(clock())
+        valid = min(cutoff, sample_expiry, started + timedelta(seconds=20))
+        if started <= finished < valid:
+            return basic | {"state": "observed", "observed_at": measured.isoformat(), "valid_until": valid.isoformat(), **data}
+    except (ContractError, httpx.HTTPError, OverflowError, OSError, ValueError):
+        pass
+    return basic | {"state": "unavailable"}

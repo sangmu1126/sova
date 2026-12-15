@@ -28,7 +28,7 @@ from sova.service.cost_comparison import check_cost_comparison_registration, rea
 from sova.service.focus_billing import check_focus_billing_registration, read_focus_billing
 from sova.service.onprem_cost import read_onprem_cost
 from sova.service.program_observation import check_program_observation_registration
-from sova.service.prometheus_samples import check_metrics_backend, read_prometheus_samples
+from sova.service.prometheus_samples import check_metrics_backend, check_order_queue, read_order_queue, read_prometheus_samples
 
 
 class OperationalReadModels:
@@ -46,7 +46,7 @@ class OperationalReadModels:
             required = {"tenant_id", "application_id", "health", "cost"}
             if type(row) is not dict or set(row) - {"cross_cloud", "destination_capabilities", "onprem_tco",
                                                     "cost_comparison", "workload_health", "migration_program",
-                                                    "prometheus_backend", "focus_billing"} != required:
+                                                    "prometheus_backend", "focus_billing", "order_intake"} != required:
                 raise ContractError("Exact read-model registration fields required")
             key = tuple(identifier(row[k], k) for k in ("tenant_id", "application_id"))
             if key in self.entries:
@@ -116,8 +116,12 @@ class OperationalReadModels:
                 self.telemetry[key] = self._health_bindings(key, row["workload_health"])
             if row.get("migration_program") is not None:
                 check_program_observation_registration(row["migration_program"])
+            if row.get("order_intake") is not None:
+                check_order_queue(row["order_intake"])
+                if row.get("prometheus_backend") is None:
+                    raise ContractError("Order queue observability requires the registered metrics backend")
             if row.get("prometheus_backend") is not None:
-                if key not in self.telemetry:
+                if key not in self.telemetry and row.get("order_intake") is None:
                     raise ContractError("Prometheus requires explicitly registered workloads")
                 check_metrics_backend(row["prometheus_backend"])
             self.entries[key] = row
@@ -374,4 +378,6 @@ class OperationalReadModels:
             out["workload_health"] = self._read_workload_health(key, now)
             if entry.get("prometheus_backend") is not None:
                 out["prometheus_samples"] = read_prometheus_samples(entry["prometheus_backend"], self.telemetry[key], clock=self.clock)
+        if entry is not None and entry.get("order_intake") is not None:
+            out["order_intake"] = read_order_queue(entry["prometheus_backend"], entry["order_intake"], key, clock=self.clock)
         return out
