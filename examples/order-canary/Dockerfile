@@ -1,5 +1,5 @@
 # Build ONLY with the allowlisted context from build_canary.py, never repo root.
-FROM python:3.12.16-alpine3.24@sha256:218ad6ba54faeb7f1089f391c597a80c9d69ca88e561f71ebd77fb452d39249b
+FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 AWS_EC2_METADATA_DISABLED=true
 WORKDIR /app
 # Pin the vendor's patched versions and verify packages through apk's signed index.

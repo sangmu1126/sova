@@ -21,6 +21,8 @@
 
 `infra/personal-journey/build_canary.py --output <새 비공개 폴더>`가 허용한 소스 파일과 해시 고정 dependency lock만 임시 context로 복사해 Docker Buildx OCI 산출물을 만든다. 저장소 전체나 `.env`, AWS 설정, Git 정보는 context에 넣지 않는다. 기본 대상은 Linux ARM64이며 `--platform linux/amd64`로 Linux AMD64 산출물을 만들 수 있다. OCI manifest와 config의 OS·아키텍처, 이미지의 비루트 실행 사용자, 모든 layer와 archive 해시를 대조해 `image.json`에 기록한다. 실제 배포는 각 환경에서 선택한 manifest만 고정해 별도로 검증한다. [Docker Buildx의 대상 플랫폼](https://docs.docker.com/reference/cli/docker/buildx/build/#platform)
 
+주문 앱·PostgreSQL·HAProxy의 공식 기반 이미지는 두 플랫폼을 포함하는 OCI 인덱스의 해시를 고정한다. Buildx가 대상과 다른 기반 이미지를 선택하는 등 빌드 검사를 위반하면 산출물을 승인하지 않는다. [Docker 빌드 검사](https://docs.docker.com/build/checks/)
+
 OCI manifest digest와 런타임이 보고하는 image/config ID를 혼동하지 않는다. 실제 반입 뒤 같은 manifest와 config를 읽어 확인해야 같은 산출물 배포라고 판정한다. 빌드 성공은 취약점 정책·실제 배포·이전 성공이 아니다.
 
 소스·목적지 DB의 writer 비밀번호는 서로 다르게 생성한다. 네이티브 worker 설정에는 PostgreSQL의 `database_role_password_files`를 사용해 모든 등록 DB와 writer의 파일을 지정한다. legacy 공통 `role_password_files`와 혼용하지 않는다. 누락·미등록 writer는 네트워크 요청 전 거부하고, 새 연결 때 파일을 다시 읽는다. 런타임 권한 회전과 실제 양쪽 DB 인수는 별도 시험한다.

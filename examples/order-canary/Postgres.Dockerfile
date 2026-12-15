@@ -1,5 +1,5 @@
 # Same PG major/minor as the local regression; actual artifact requalified.
-FROM postgres:17.12-alpine3.24@sha256:e5f8ac607c7d44a0da3a42712a3e978b75fb1757e9f3e1488cd0cca4dbec76e9
+FROM postgres:17.12-alpine3.24@sha256:df4939fd88f9ee26401fafed5288c170bd5898da6bf640aa904192aed8f18c1c
 # The upstream root-to-postgres helper contains an old Go runtime. This
 # deployment never starts PostgreSQL as root, so remove the unused helper.
 # Data/config ownership MUST be prepared separately before a non-root start.

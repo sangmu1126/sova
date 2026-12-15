@@ -53,6 +53,7 @@ def main():
     archive = out / "canary.oci.tar"
     with (out / "build.log").open("x") as log:
         result = subprocess.run(["docker", "buildx", "build", "--platform", args.platform,
+            "--build-arg", "BUILDKIT_DOCKERFILE_CHECK=error=true",
             "--provenance=false", "--sbom=false", "--output", "type=oci,dest=" + str(archive),
             str(context)], stdout=log, stderr=subprocess.STDOUT, check=False)
     if result.returncode:
