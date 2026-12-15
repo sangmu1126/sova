@@ -68,3 +68,7 @@ AWS→GCP→AWS도 재실행했다. 실제 로그인 만료 뒤 같은 Chromium 
 새 접수 서버의 250ms 연속 시험에서 3,600건 모두 전송 기한·정합성·완료 조건을 충족했다. 앞선 125ms 시험에서는 3,600건 모두 정확히 한 번 확정됐고 전송 기한 초과가 4건이었다. 별도 읽기 전용 DB 로그인으로 접수·검토·확정 건수를 수집했다. [독립 주문 접수와 시간 기록](../design/durable-order-intake.md#독립-https-접수-서버와-db-준비-상태) · [주문 대기 관측](../design/observability-cost.md#주문-접수-대기-상태-계측)
 
 Azure 관리 감사는 등록한 구독·자원의 여러 페이지를 한 원장에 연결했다. 공급자 응답은 합성 자료이고 적재·권한·중복 확인에는 실제 TLS PostgreSQL을 사용했다. Cloud SQL의 조회 설정도 같은 범위 기준으로 검증했다. [Azure 관리 활동](../design/security-governance.md#azure-관리-활동을-같은-감사-원장에-기록) · [Cloud SQL 보호 설정](../design/destination-parity.md#등록한-cloud-sql-for-postgresql의-보호-설정-조사)
+
+개인 AWS RDS와 GCP Cloud SQL을 각각 출발지로, 로컬 TLS PostgreSQL을 목적지로 사용한 데이터 어댑터에서 실행 단계 7개, 단일 업무 쓰기 권한, 전체 등록 테이블의 지문, 목적지 신규 주문을 확인했다. 별도의 실제 제어 기록은 독립 위치 증거가 없어 `SAFE_HOLD`였고 출발지 경로와 쓰기가 유지됐다. 관리형 DB와 중계·접속 자원은 양쪽 모두 회수했다. [관리형 PostgreSQL의 관측과 보류 기록](../design/destination-parity.md#관리형-postgresql-사설-연결에서-검증한-범위)
+
+새 계획에는 독립 검증자가 업무 데이터·백업·감사 로그의 위치 인벤토리를 서명해 등록할 수 있다. 실제 로컬 TLS PostgreSQL과 인증 API를 사용해 `미확인 → 증거 등록 → 목적지 활성화`, 허용 위치 밖을 관측한 경우의 보류, 키 회수 이후 계획 재평가를 확인했다. 시험용 위치 인벤토리는 합성 범위를 사용했다. [증거 발행과 운영 절차](../design/destination-parity.md#독립적인-데이터-위치-증거)

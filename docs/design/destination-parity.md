@@ -123,6 +123,16 @@ sova sign-placement-observation --plan-details /private/operator/plan.json \
 
 완전한 자원 열거와 실제 위치 확인은 독립 검증자가 책임진다. 인벤토리 파일을 서명하는 도구는 클라우드를 조회하거나 자원 목록의 완전성을 추정하지 않는다. `coverage: complete`는 필요한 범위를 조회한 관측자만 서명한다.
 
+`2da0bf5`에서 실제 TLS PostgreSQL과 인증된 API로 방식을 검증했다. 다른 테넌트, 일반 조회 역할의 등록, 워커 서명, 다른 계획, 만료, 인벤토리 해시 불일치, 허용 위치 밖의 자원에 대한 임의 `PASS`를 모두 거부했다. 완전한 인벤토리를 제출할 때는 워커가 이전을 마쳤고, 허용 위치 밖의 정당한 관측을 올리면 출발지에서 보류했다. 키를 회수하면 조회 API는 미확인을 반환하고 실행기는 계획을 다시 평가하도록 멈췄다. 보호 회귀 7건이 통과했다. 관측 인벤토리는 로컬 시험 전용이며, 고객의 실제 위치 자격은 별도로 판정한다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/independent-placement-native.sfDEBI/results/run.json`의 SHA-256은 `8ff43c6e2bb915d088868529b5e046e4c87ec402b45b2344a3a74e974febed34`다.
+
+## 관리형 PostgreSQL 사설 연결에서 검증한 범위
+
+`c0ff4c3`에서 개인 AWS RDS PostgreSQL 17.12와 GCP Cloud SQL PostgreSQL 17을 각각 전용 사설 접속 경로로 연결했다. 양쪽 모두 등록된 CA와 서버 이름으로 실제 TLS 연결을 검증했고, 평문과 잘못된 서버 이름은 거부했다. 각 클라우드 DB를 출발지, Mac에서 실행한 독립 TLS PostgreSQL을 목적지로 사용한 데이터 어댑터 시험에서 준비부터 경로 반영까지 7개 효과를 읽어 확인했다. 모든 등록 테이블 지문, 출발지 쓰기 거부, 단일 writer와 목적지 신규 주문을 확인했다. 이 어댑터 확인은 프로세스 내 시험 경로에서 실행했다.
+
+별도 제어 플레인 실행은 업무 데이터·백업·감사 로그의 실제 위치 근거가 없어 `SAFE_HOLD`였고, 출발지 경로와 쓰기가 유지됐다. 시험에서는 고객 Edge나 실제 고객 데이터를 사용하지 않았다. 클라우드 위치 서명 채널의 검증은 위 로컬 보호 시험과 별개의 실행이다.
+
+RDS는 시험 DB·서브넷 그룹·파라미터 그룹·중계 자원과 전용 키를 회수했다. DB가 사라진 뒤에는 필터가 적용된 인벤토리로 자동 백업과 스냅샷 부재를 각각 확인했다(`26cd82e`). Cloud SQL은 시험 DB·Private Service Connect 포워딩 규칙·내부 주소·중계 VM과 전용 접속 파일을 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/managed-db-scoped-proof`에서 RDS와 Cloud SQL의 `run.json` SHA-256은 각각 `9c8eeed28ee26ce4466ac92578742818a4fa220024a5ecedd0ee2acb7c2b0162`, `80e5de9d4efd0a5790caf0703a98ca732d69b34523bb1686822812d27cdd01b3`다. [AWS 자동 백업 인벤토리](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBInstanceAutomatedBackups.html) · [AWS 스냅샷 인벤토리](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBSnapshots.html)
+
 ## Azure 설정의 읽기 전용 조사
 
 `sova discover-azure-arm`은 고정된 등록 파일과 그 정규 JSON의 SHA-256을 받는다. 등록에는 `version: 1`, 앱·테넌트·환경·자원 범위(`scope`), Azure 구독·리소스 그룹·종류·이름·리전·유효기간을 지정한다. 인증 토큰은 `scope`, `token`, `expires_on`을 가진 별도 소유자 전용 파일에서 읽고, `https://management.azure.com/.default`에 결속한다. 고정 ARM 주소의 GET만 호출하며 요청 전후로 등록을 다시 확인한다. `--help`에서 입력 이름을 확인할 수 있다.
