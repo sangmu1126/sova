@@ -164,8 +164,18 @@ export function OperationalPanel({
         if (active) {
           setValue(result);
           setError("");
+          if (
+            result.prometheus_samples?.workloads.some(
+              (row) =>
+                row.status === "observed" ||
+                row.alerts?.evaluation === "observed",
+            )
+          ) {
+            const expiry = Date.parse(result.prometheus_samples.valid_until);
+            delay = Math.max(5000, Math.min(delay, expiry - Date.now()));
+          }
           if (result.cost_comparison?.placement_review?.status === "candidate")
-            delay = 7000;
+            delay = Math.min(delay, 7000);
         }
       } catch {
         if (active) {
