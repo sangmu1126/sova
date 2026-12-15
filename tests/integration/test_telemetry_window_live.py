@@ -325,6 +325,10 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         key_path = private_file(tmp_path / "metrics.key", key.private_bytes_raw().hex())
         required = ["--program", str(program_path), "--contract", str(contract_path), "--run-binding", str(binding_path)]
 
+        def writer_enabled(side):
+            with http_business["connect"](http_business["names"][side]) as conn:
+                return conn.execute("SELECT has_table_privilege(%s, 'public.orders', 'INSERT')", (http_business["app"],)).fetchone()[0]
+
         def observe_and_submit(label, *, result):
             report = tmp_path / (label + "-private.json")
             signed = tmp_path / (label + "-signed.json")
@@ -346,14 +350,18 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
             controlled.drive(h["tenant"], h["app"], h["unit"])
         assert h["route"].get() == http_business["names"]["src"]
+        assert not writer_enabled("src") and not writer_enabled("tgt")
         pause_target.clear()
         positive = observe_and_submit("both-healthy", result="pass")
         with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
             controlled.drive(h["tenant"], h["app"], h["unit"])
         assert positive != negative and h["route"].get() == http_business["names"]["tgt"]
-        with h["connect"]() as conn:
+        assert not writer_enabled("src") and writer_enabled("tgt")
+        lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+        with lifecycle.transaction() as conn:
             assert conn.execute("""SELECT command_document->>'action', status FROM sova_control.effects
-                WHERE application_id=%s AND command_document->>'action' IN ('activate_target', 'commit_route', 'stabilize')
-                ORDER BY command_document->>'action'""", (h["app"],)).fetchall() == [
+                WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
+                  AND command_document->>'action' IN ('activate_target', 'commit_route', 'stabilize')
+                ORDER BY command_document->>'action'""", (h["tenant"], h["app"], h["plan"].plan_id)).fetchall() == [
                     ("activate_target", "confirmed_applied"), ("commit_route", "confirmed_applied"),
                 ]
