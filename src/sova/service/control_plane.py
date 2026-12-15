@@ -222,11 +222,23 @@ class ControlPlane:
             clock=self.clock)
         protection = None
         if self.settings.protection_evidence_issuer is not None:
+            from sova.service.governance_evidence import security_hold_snapshot
+
+            lifecycle = PostgresLifecycleRepository(connect, tenant_id=tenant, clock=self.clock)
+
+            def holds():
+                try:
+                    with lifecycle.transaction() as conn:
+                        conn.execute("SET LOCAL statement_timeout='2500ms'")
+                        return security_hold_snapshot(conn, lifecycle, application_id)
+                except PostgresError:
+                    raise ContractError("Current security hold history unavailable") from None
+
             protection = MigrationProtection(
                 latest_policy=PostgresProtectionParity(connect, tenant_id=tenant).latest_policy,
                 current_envelope=signed.current_envelope,
                 resolve_trust=registry.resolve, issuer=self.settings.protection_evidence_issuer,
-                clock=self.clock)
+                clock=self.clock, hold_snapshot=holds)
         from sova.service.program_observation import require_handoff_program_gate
 
         def program_gate(document, gate, *, connection=None):
@@ -371,13 +383,12 @@ class ControlPlane:
             return result | {"state": "unbound"}
         if utc(self.clock()) >= plan.valid_until:
             return result | {"state": "expired"}
-        coordinator, store = self._coordinator(tenant, application_id)
+        coordinator, _ = self._coordinator(tenant, application_id)
         if coordinator.protection is None:
             return result | {"state": "unavailable"}
         try:
             report = coordinator.protection.assess(document)
-            held = store.active_hold(application_id)
-        except ContractError:
+        except (ContractError, PostgresError):
             return result | {"state": "unavailable"}
         deadline = min(plan.valid_until, datetime.fromisoformat(report["valid_until"]))
         if utc(self.clock()) >= deadline:
@@ -388,9 +399,10 @@ class ControlPlane:
              "comparison": row["comparison"]}
             for row in report["requirements"]
         ]
-        return result | {"state": "held" if held else ("satisfied" if report["accepted"] else "blocked"),
+        return result | {"state": "held" if report["hold_active"] else ("satisfied" if report["accepted"] else "blocked"),
                          "evaluated_at": report["assessed_at"], "valid_until": deadline.isoformat(),
-                         "checks": checks}
+                         "checks": checks,
+                         **({"evidence_refresh_required": True} if report["evidence_refresh_required"] else {})}
 
     def plan_independence(self, principal, application_id, plan_id):
         from sova.service.governance_evidence import security_hold_snapshot

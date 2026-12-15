@@ -249,7 +249,7 @@ def main(argv=None):
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
-                                 "program", "collector", "subscription", "cutover-budget"),
+                                 "program", "protection", "collector", "subscription", "cutover-budget"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -484,6 +484,10 @@ def main(argv=None):
         tests, selector, suite_timeout = CORE_TESTS, None, 480
     elif args.suite == "service-runtime":
         tests, selector, suite_timeout = ("tests/integration/test_service_runtime_journey.py",), None, 420
+    elif args.suite == "protection":
+        tests = ("tests/integration/test_service_worker.py", "tests/integration/test_service_control_plane.py")
+        selector = "protection or test_revocation_after_route_reservation"
+        suite_timeout = 300
     elif args.suite == "program":
         tests = ("tests/integration/test_native_program_observation.py", "tests/integration/test_service_worker.py")
         selector = ("test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence "

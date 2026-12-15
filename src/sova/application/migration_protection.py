@@ -8,15 +8,19 @@ from sova.domain.contracts import ContractError
 
 
 class MigrationProtection:
-    def __init__(self, *, latest_policy, current_envelope, resolve_trust, issuer, clock):
+    def __init__(self, *, latest_policy, current_envelope, resolve_trust, issuer, clock,
+                 hold_snapshot=lambda: ((), None)):
         self.latest_policy = latest_policy
         self.current_envelope = current_envelope
         self.resolve_trust = resolve_trust
         self.issuer = issuer
         self.clock = clock
+        self.hold_snapshot = hold_snapshot
 
     def __call__(self, document):
         report = self.assess(document)
+        if report["hold_active"]:
+            raise ContractError("Security hold prevents cutover protection approval")
         if not report["accepted"]:
             missing = [row["requirement_id"] for row in report["requirements"]
                        if row["required"] and not row["accepted"]]
@@ -29,6 +33,8 @@ class MigrationProtection:
         if expected is None:
             raise ContractError("Migration plan must pin the directional protection policy")
         policy = self._policy(document, expected)
+        hold_state = self.hold_snapshot()
+        active, released_at = hold_state
         production_protection_profile().require_policy(policy)
         obligations = []
         for requirement in policy.requirements:
@@ -45,10 +51,18 @@ class MigrationProtection:
             issuers={obligation.verifier_version: self.issuer for obligation in obligations},
             clock=self.clock,
         )
-        evidence = tuple(record for obligation in obligations for record in signed(obligation)
+        observed = tuple(record for obligation in obligations for record in signed(obligation)
                          if record.observed_at >= policy.issued_at)
+        evidence = tuple(record for record in observed if released_at is None or record.observed_at > released_at)
         self._policy(document, expected)
-        return assess_protection(policy, evidence, now=self.clock())
+        if self.hold_snapshot() != hold_state:
+            raise ContractError("Security holds changed during protection assessment")
+        report = assess_protection(policy, evidence, now=self.clock())
+        required = {obligation.obligation_id for obligation in obligations if obligation.required}
+        refresh = (released_at is not None and any(record.observed_at <= released_at
+                   and record.obligation_id in required for record in observed))
+        return report | {"accepted": report["accepted"] and not active,
+                         "hold_active": bool(active), "evidence_refresh_required": refresh and not report["accepted"]}
 
     def _policy(self, document, expected):
         try:

@@ -52,7 +52,7 @@ from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, Verification
 from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, MigrationArea, MigrationProgramReference,
                                            ProgramRequirement, bind_program_observation, program_run_digest, six_area_program)
 from sova.domain.signed_evidence import VerifierTrust
-from sova.domain.governance import SecurityHold
+from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.handoff_authority import HandoffState
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.verifier_registry import VerifierTrustChange
@@ -263,7 +263,6 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     from qualification_postgres import certificates
     from qualification_runtime import private_file
     from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
-    from sova.domain.governance import HoldRelease
     from sova.domain.migration_program import write_admission_pause_bound_ms
     from sova.qualification.client_completion import build_completion_report, read_fenced_intake_witness
     from sova.qualification.http_orders import OrderHttpClient
@@ -661,12 +660,12 @@ def protection_attestations(h):
             now, now + timedelta(minutes=2), VerificationResult.PASS, "test-observation", "c" * 64,
         )
         envelopes.append(signer.sign(record, issued_at=now))
-    return registry, change, envelopes
+    return registry, change, envelopes, signer
 
 
 def test_missing_protection_does_not_burn_the_next_step(postgres_database, now, business, tmp_path):
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, protected=True)
-    _, _, envelopes = protection_attestations(h)
+    _, _, envelopes, _ = protection_attestations(h)
     attestor = h["people"][Role.ATTESTOR]
     for envelope in envelopes[:-1]:
         h["plane"].attest(attestor, envelope.document)
@@ -700,11 +699,53 @@ def test_missing_protection_does_not_burn_the_next_step(postgres_database, now, 
     assert expired["state"] == "expired" and "checks" not in expired
 
 
+def test_released_hold_requires_new_protection_observations(postgres_database, now, business, tmp_path):
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, protected=True)
+    _, _, envelopes, signer = protection_attestations(h)
+    auth = h["people"][Role.ATTESTOR]
+    auditor = h["people"][Role.AUDITOR]
+    plane = h["plane"]
+    for envelope in envelopes:
+        plane.attest(auth, envelope.document)
+
+    def snapshot():
+        return plane.plan_protection(auditor, h["app"], h["plan"].plan_id)
+
+    assert snapshot()["state"] == "satisfied"
+    holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
+    observed = envelopes[0].evidence
+    raised_at = observed_database_time(h["connect"])
+    hold = SecurityHold("protection-refresh", observed.scope, "incident-owner", "Controlled review", raised_at)
+    holds.open_hold(hold)
+    assert snapshot()["state"] == "held"
+    holds.release_hold(h["app"], HoldRelease(hold.hold_id, hold.scope, observed.revisions, 1,
+        "incident-owner", "release-approver", "Incident reviewed", "release-proof", "e" * 64,
+        raised_at, raised_at + timedelta(minutes=5)))
+    stale = snapshot()
+    assert stale["state"] == "blocked" and stale["evidence_refresh_required"] is True
+    assert {row["comparison"] for row in stale["checks"]} == {"unverified"}
+    with pytest.raises(ProtectionBlocked, match="Current protection evidence required"):
+        worker(h, "worker-stale-evidence").drive(h["tenant"], h["app"], h["unit"])
+    with PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"]).transaction() as conn:
+        assert conn.execute("""SELECT count(*) FROM sova_control.effects
+            WHERE application_id=%s AND command_document->>'action'='pause_admission'""", (h["app"],)).fetchone() == (0,)
+
+    refreshed_at = observed_database_time(h["connect"])
+    for envelope in envelopes:
+        record = replace(envelope.evidence, evidence_id="renewed-" + envelope.evidence.evidence_id,
+                         observed_at=refreshed_at, valid_until=refreshed_at + timedelta(minutes=1))
+        plane.attest(auth, signer.sign(record, issued_at=refreshed_at).document)
+    fresh = snapshot()
+    assert fresh["state"] == "satisfied" and "evidence_refresh_required" not in fresh
+    record = worker(h, "worker-refreshed-evidence").drive(h["tenant"], h["app"], h["unit"])
+    assert record.state == HandoffState.HANDOFF_COMPLETE, record.reason
+
+
 def test_revocation_after_route_reservation_is_recorded_and_requires_failback(
     postgres_database, now, business, tmp_path, monkeypatch,
 ):
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, protected=True)
-    registry, trust_change, envelopes = protection_attestations(h)
+    registry, trust_change, envelopes, _ = protection_attestations(h)
     for envelope in envelopes:
         h["plane"].attest(h["people"][Role.ATTESTOR], envelope.document)
     adapter_id = h["world"]["manifest"].adapter_id
