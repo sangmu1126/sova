@@ -19,11 +19,13 @@ def inventory_identifier(row, field):
     return value
 
 
-def inventory_pages(client, bucket, operation, *fields, prefix=None):
+def inventory_pages(client, bucket, operation, *fields, prefix=None, expected_owner=None):
     name_field = "Bucket" if operation == "list_multipart_uploads" else "Name"
     params = {"Bucket": bucket}
     if prefix is not None:
         params["Prefix"] = prefix
+    if expected_owner is not None:
+        params["ExpectedBucketOwner"] = expected_owner
     pages = client.get_paginator(operation).paginate(**params)
     truncated = True
     try:

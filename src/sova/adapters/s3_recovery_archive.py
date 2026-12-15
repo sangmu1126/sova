@@ -51,11 +51,15 @@ class RetainedRecoveryObject:
 class S3RecoveryArchive:
     """Transport for externally encrypted bytes. The restore key stays outside it."""
 
-    def __init__(self, reader, bucket, *, tenant, application, environment, writer=None,
+    def __init__(self, reader, bucket, *, tenant, application, environment, writer=None, expected_owner=None,
                  clock=lambda: datetime.now(UTC)):
         if not all(type(value) is str and _SCOPE.fullmatch(value) for value in (tenant, application, environment)):
             raise ContractError("Registered tenant, application and source environment required")
         self.reader, self.writer, self.bucket, self.clock = reader, writer, identifier(bucket), clock
+        if expected_owner is not None and (type(expected_owner) is not str or not re.fullmatch(r"[0-9]{12}", expected_owner)):
+            raise ContractError("The registered AWS bucket owner must be a 12 digit account")
+        self.expected_owner = expected_owner
+        self.owner_request = {} if expected_owner is None else {"ExpectedBucketOwner": expected_owner}
         self.prefix = f"recovery/{tenant}/{application}/{environment}/"
 
     def _key(self, backup_id):
@@ -67,7 +71,7 @@ class S3RecoveryArchive:
         known = None
         try:
             for versions, markers in inventory_pages(self.reader, self.bucket, "list_object_versions",
-                                                      "Versions", "DeleteMarkers", prefix=key):
+                                                      "Versions", "DeleteMarkers", prefix=key, expected_owner=self.expected_owner):
                 if markers:
                     raise ContractError("A delete marker obscures the backup publication")
                 for item in versions:
@@ -79,7 +83,7 @@ class S3RecoveryArchive:
         return known
 
     def _copy_version(self, receipt, output=None):
-        response = self.reader.get_object(Bucket=self.bucket, Key=receipt.key, VersionId=receipt.version)
+        response = self.reader.get_object(Bucket=self.bucket, Key=receipt.key, VersionId=receipt.version, **self.owner_request)
         content = response["Body"]
         try:
             retained_until = response.get("ObjectLockRetainUntilDate")
@@ -135,7 +139,7 @@ class S3RecoveryArchive:
             put = self.writer.put_object(Bucket=self.bucket, Key=key, Body=source, ContentLength=size,
                                          IfNoneMatch="*", ObjectLockMode="COMPLIANCE",
                                          ObjectLockRetainUntilDate=until,
-                                         ChecksumSHA256=b64encode(bytes.fromhex(expected)).decode())
+                                         ChecksumSHA256=b64encode(bytes.fromhex(expected)).decode(), **self.owner_request)
         except ClientError as error:
             if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") not in {409, 412, 500, 502, 503, 504}:
                 raise ContractError("Backup publication was refused") from error

@@ -122,6 +122,29 @@ def test_lost_publication_response_and_retry_read_the_same_retained_object(retai
     assert writer.put_object.call_args.kwargs["IfNoneMatch"] == "*"
 
 
+def test_registered_aws_owner_applies_to_publication_and_exact_version_readback(retained):
+    directory, blob, backup_id, receipt, response, reader, existing = retained
+    owner = "000000000042"
+    writer = Mock()
+    writer.put_object.return_value = {"VersionId": receipt.version}
+    archive = S3RecoveryArchive(reader, existing.bucket, tenant="tenant", application="app", environment="source",
+                                expected_owner=owner, writer=writer, clock=existing.clock)
+    key = archive.prefix + backup_id + ".age"
+    initial = {"Name": archive.bucket, "Prefix": key, "IsTruncated": False}
+    row = {"Key": key, "VersionId": receipt.version, "IsLatest": True}
+    inventory = reader.get_paginator.return_value.paginate
+    inventory.side_effect = [[initial], [initial | {"Versions": [row]}]]
+    reader.get_object.side_effect = lambda **_: response | {"Body": BytesIO(blob)}
+    local = directory / "input.age"
+    local.write_bytes(blob)
+    local.chmod(0o600)
+    result = archive.publish(backup_id, local, sha256_pin=receipt.sealed_sha256, retain_until=receipt.retained_until)
+    archive.restore(backup_id, result, directory / "output.age")
+    assert writer.put_object.call_args.kwargs["ExpectedBucketOwner"] == owner
+    assert all(call.kwargs["ExpectedBucketOwner"] == owner for call in reader.get_object.call_args_list)
+    assert all(call.kwargs["ExpectedBucketOwner"] == owner for call in inventory.call_args_list)
+
+
 @pytest.mark.parametrize("invalid", ["delete-marker", "partial", "duplicate"])
 def test_backup_publication_refuses_ambiguous_history_before_writing(retained, invalid):
     publish, receipt, writer, pages, empty, stored = publication_fixture(retained)
