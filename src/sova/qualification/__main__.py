@@ -268,24 +268,30 @@ def main(argv=None):
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
     restore = sub.add_parser("retained-restore-observation", help="Prepare an unsigned observation for a pinned restore report")
     signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
+    blob = sub.add_parser("measure-azure-blob-parity", help="Compare private Blob contents for an enrolled migration run")
+    signed_blob = sub.add_parser("sign-azure-blob-parity", help="Sign a pinned private Blob parity report offline")
     telemetry = sub.add_parser("measure-telemetry-window", help="Capture a short registered two-environment metrics window")
     signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
     fresh_delivery = sub.add_parser("measure-publish-telemetry-window", help="Measure, sign and submit one fresh window")
     sealed_delivery = sub.add_parser("publish-telemetry-window", help="Submit the exact unexpired, sealed window")
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
-                             fresh_delivery, sealed_delivery):
+                             fresh_delivery, sealed_delivery, blob, signed_blob):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery):
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
         signed_parser.add_argument("--valid-minutes", type=int, default=30)
         signed_parser.add_argument("--output", type=Path, required=True)
     telemetry.add_argument("--metrics-backend", type=Path, required=True)
+    for field in ("registration", "source-manifest", "arm-token-file", "blob-token-file", "ca-file", "output"):
+        blob.add_argument("--" + field, type=Path, required=True)
+    signed_blob.add_argument("--blob-report", type=Path, required=True)
+    signed_blob.add_argument("--blob-report-sha256", required=True)
     telemetry.add_argument("--output", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
@@ -310,6 +316,20 @@ def main(argv=None):
         if args.command == "post-change-slo":
             _, artifact = read_service_level(args, now=datetime.now(UTC))
             summary = {"artifact": artifact, "signed": False, "authorizes_execution": False}
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command in ("measure-azure-blob-parity", "sign-azure-blob-parity"):
+            from sova.domain import azure_blob_parity
+            from sova.qualification.azure_blob_parity import capture as measure_blob, read as read_blob
+
+            now = datetime.now(UTC)
+            reference, contract, program = enrolled_program(args, now=now)
+            if args.command == "measure-azure-blob-parity":
+                summary = measure_blob(args, reference, contract, program)
+            else:
+                artifact, expiry = read_blob(args, reference, contract, program, now=now)
+                summary = sign_program_artifact(args, program, artifact, channel=azure_blob_parity,
+                    observed_at=artifact["observation"]["observed_at"], expires=expiry, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command == "measure-slo-window":

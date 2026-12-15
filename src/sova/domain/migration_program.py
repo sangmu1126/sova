@@ -12,7 +12,7 @@ from enum import StrEnum
 import hashlib
 from math import ceil
 
-from sova.domain import post_change_slo, retained_restore, telemetry_window
+from sova.domain import azure_blob_parity, post_change_slo, retained_restore, telemetry_window
 from sova.domain.contracts import (
     ContractError,
     ResourceScope,
@@ -535,6 +535,21 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
         retained_restore.require_bound_observation(record, program, operations, observation, captured_after=captured_after)
     if telemetry_window.applies(record, availability):
         telemetry_window.require_bound_observation(record, program, availability, observation, captured_after=captured_after)
+    if azure_blob_parity.applies(record, operations):
+        azure_blob_parity.check_observation(observation, operations[azure_blob_parity.POLICY_FIELD], program,
+            observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
+
+
+def require_program_policy_channels(program, spec):
+    enabled = azure_blob_parity.POLICY_FIELD in spec["operations"]
+    channel = next((item for item in program.requirements if item.obligation.obligation_id == azure_blob_parity.OBLIGATION), None)
+    if not enabled and channel is None:
+        return
+    if (not enabled or not program.verifier_issuers or channel is None or channel.area != MigrationArea.DESTINATION
+            or channel.obligation != VerificationObligation(azure_blob_parity.OBLIGATION, program.target_scope,
+                                                            Gate.PROTECTION, azure_blob_parity.VERIFIER)
+    ):
+        raise ContractError("Azure Blob parity requires its own pinned destination verification channel")
 
 
 def _within_client_completion_budget(observation, availability):

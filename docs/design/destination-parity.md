@@ -214,6 +214,14 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 
 온프레미스의 보존 파일로 기준을 만들 때는 `sova capture-azure-comparison-source`를 실행한다. 등록의 `files`에 객체 키 `blob`, 실제 보존 파일의 절대 경로 `file`, 예상 크기 `size`를 한 행씩 적는다. 소유자 전용으로 읽을 수 있는 명시된 파일만 해시하고, 크기와 파일 신원이 확보되면 `--output`으로 비교 기준을 기록한다. 각 객체에는 키·크기·SHA-256을 담는다. 현재 파일 집합을 전부 검증하려면 출발지의 불변 보존본과 독립적인 소스 매니페스트를 사용한다.
 
+### 이전 게이트에 Azure Blob 바이트 대조 연결
+
+서비스 계약의 `operations.azure_blob_parity`에 비교 등록의 `registration_sha256`, 독립 원본의 `source_manifest_sha256`, 정확한 `expected_objects`와 `expected_bytes`를 고정한다. 연결된 검증 프로그램에는 목적지 범위의 `destination:azure-blob-parity` 시험을 `PROTECTION`에 두고 `destination-azure-blob-parity-v1` 검증기 발행자를 등록한다. 이 정책을 쓰려면 `security.program_gate_required`를 켠다.
+
+`python -m sova.qualification measure-azure-blob-parity`는 고정된 프로그램·계약·실행과 Azure 비교 등록을 읽고 비공개 보고서를 쓴다. 이 명령에는 `--program`, `--contract`, `--run-binding`, `--registration`, `--source-manifest`, `--arm-token-file`, `--blob-token-file`, `--ca-file`, `--output`을 지정한다. 원본과 목적지의 등록 방향 및 원본 지문이 맞아야 조회를 시작한다. `sign-azure-blob-parity`에서 같은 프로그램과 `--blob-report`, `--blob-report-sha256`, 검증자 키 파일, 발행자·키 ID·출력 위치를 사용해 서명한다. 권한 있는 발행자가 이 산출물을 관측 API로 제출한다.
+
+서버는 서명의 프로그램·실행·환경·등록·원본 지문과 파일 수·바이트 수·유효 시각을 확인한다. 보안 보류를 해제했으면 이후에 다시 읽은 비교가 필요하다. 콘솔에는 검증한 파일 수와 바이트 수를 표시한다. 검증 범위는 등록한 prefix의 현재 Blob 바이트이며, 보존 버전 전체의 복사·쓰기 차단·복구 자격은 별도 증거가 필요하다. [Azure Blob 목록 API](https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs) · [버전별 Blob 읽기](https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob)
+
 `a623daf`의 Azure 관련 95개 시험에 실제 로컬 파일 캡처, 합성 Azure 관리 응답, 실제 루프백 TLS를 포함했다. 목록의 다음 페이지·중복·다른 경로·권한 회수·부적절한 TLS 인증서를 확인했다. 현재 파일이 빠졌거나 바이트가 다르고 읽는 사이 버전이 바뀌면 비교를 중단했다. Azure 운영 계정에서의 접근, 복사·권한 전환·복귀는 별도 인수 대상이다. 테스트 결과 XML의 SHA-256은 `356a846230cd37cfb61d7b6959e40da8bf69828c9f587e7035b25f7911048800`이다.
 
 ### 등록한 Key Vault 시크릿 버전의 일치 확인

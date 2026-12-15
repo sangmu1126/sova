@@ -5,19 +5,30 @@ from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import ssl
 from threading import Thread
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 
 from qualification_postgres import certificates
-from sova.adapters.azure_arm_inventory import AzureArmBinding, AzureResourceKind
+from sova.adapters.azure_arm_inventory import ARM_SCOPE, BLOB_SCOPE, AzureArmBinding, AzureResourceKind
 from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, _list_blob_versions
+from sova.adapters.azure_blob_prefix_verification import verify_azure_blob_prefix
 from sova.adapters.azure_blob_verification import AzureBlobReadBinding, _read_version
 from sova.adapters.private_https import registered_tls
-from sova.domain.contracts import ResourceScope
+from sova.domain.contracts import ResourceScope, canonical_json
+
+
+class JsonStream(httpx.AsyncByteStream):
+    def __init__(self, value):
+        self.raw = json.dumps(value).encode()
+
+    async def __aiter__(self):
+        yield self.raw
 
 
 def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path, now):
@@ -102,6 +113,46 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
                                                        LoopbackTransport(verify=client_tls), lambda: now))
             assert result == [{"blob": binding.blob, "version_id": binding.version_id, "etag": binding.etag,
                                "size": binding.size, "current": True}]
+            paths = []
+
+            def read_management(request):
+                resource_id = request.url.path
+                paths.append(resource_id)
+                assert request.url.host == "management.azure.com" and request.headers["authorization"] == "Bearer " + "a" * 32
+                if resource_id == account.resource_id:
+                    payload = {"type": str(account.kind), "location": "eastus", "properties": {
+                        "allowSharedKeyAccess": False, "allowBlobPublicAccess": False, "isHnsEnabled": False,
+                        "minimumTlsVersion": "TLS1_2", "supportsHttpsTrafficOnly": True, "publicNetworkAccess": "Disabled",
+                    }}
+                elif resource_id == account.blob_service_id:
+                    payload = {"type": "Microsoft.Storage/storageAccounts/blobServices", "properties": {"isVersioningEnabled": True}}
+                else:
+                    assert resource_id == account.private_endpoint_id
+                    payload = {"type": "Microsoft.Network/privateEndpoints", "properties": {
+                        "provisioningState": "Succeeded", "privateLinkServiceConnections": [{"properties": {
+                            "privateLinkServiceId": account.resource_id, "groupIds": ["blob"],
+                            "privateLinkServiceConnectionState": {"status": "Approved", "actionsRequired": "None"},
+                        }}], "customDnsConfigs": [{"fqdn": "sovaproof.privatelink.blob.core.windows.net",
+                                                  "ipAddresses": [account.private_endpoint_address]}],
+                    }}
+                return httpx.Response(200, stream=JsonStream(payload | {"id": resource_id}))
+
+            def token(required, value):
+                def issue(scope):
+                    assert scope == required
+                    return SimpleNamespace(token=value * 32, expires_on=int((now + timedelta(minutes=1)).timestamp()))
+
+                return SimpleNamespace(get_token=issue)
+
+            manifest = {"version": 1, "tenant_id": "tenant", "application_id": "app", "environment_id": "onprem", "prefix": "files/",
+                        "objects": [{"blob": binding.blob, "size": binding.size, "content_sha256": binding.content_sha256}]}
+            paired = verify_azure_blob_prefix("auditor", versioned, manifest, sha256(canonical_json(manifest).encode()).hexdigest(),
+                arm_credential=token(ARM_SCOPE, "a"), blob_credential=token(BLOB_SCOPE, "b"), ca_file=ca,
+                authorize=lambda actor, registered: actor == "auditor" and registered == versioned,
+                clock=lambda: now, inventory_transport=httpx.MockTransport(read_management),
+                blob_transport=LoopbackTransport(verify=client_tls))
+            assert (paired["objects_verified"], paired["bytes_verified"], paired["authorizes_execution"]) == (1, len(content), False)
+            assert set(paths) == {account.resource_id, account.blob_service_id, account.private_endpoint_id}
             with pytest.raises(httpx.ConnectError):
                 verify(binding, other_ca)
             bad_tls = registered_tls(other_ca, sha256(other_ca.read_bytes()).hexdigest())
@@ -115,6 +166,6 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
             server.shutdown()
             thread.join(5)
     assert requests == [(host, "Bearer " + "b" * 32, binding.etag, "/archive/files/example.txt",
-                         {"versionid": [binding.version_id]})]
-    assert [(query["prefix"], query.get("marker")) for _, _, query in inventory_queries] == [(["files/"], None), (["files/"], ["m-1"])]
+                         {"versionid": [binding.version_id]})] * 2
+    assert [(query["prefix"], query.get("marker")) for _, _, query in inventory_queries] == [(["files/"], None), (["files/"], ["m-1"])] * 3
     assert all(name == host and token == "Bearer " + "b" * 32 for name, token, _ in inventory_queries)

@@ -25,9 +25,10 @@ from sova.domain.contracts import ContractError, digest, identifier
 from sova.domain.evidence import EvidenceRecord, VerificationResult, evaluate_gate
 from sova.domain.json_documents import json_document
 from sova.domain.migration_program import (
-    CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest, require_program_policy_observation,
+    CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest,
+    require_program_policy_channels, require_program_policy_observation,
 )
-from sova.domain import post_change_slo, retained_restore, telemetry_window
+from sova.domain import azure_blob_parity, post_change_slo, retained_restore, telemetry_window
 from sova.ports.plans import RecordNotFound, RepositoryConflict
 
 
@@ -50,6 +51,7 @@ class PostgresMigrationProgramRepository:
                 if (registered is None or registered.digest != program.service_contract_digest
                         or not program.issued_at <= now < program.valid_until):
                     raise ContractError("Program needs a current pinned service contract and validity")
+                require_program_policy_channels(program, registered.document["spec"])
             inserted = conn.execute(
                 "INSERT INTO sova_control.migration_programs(tenant_id,application_id,program_digest,document,issued_at,valid_until,created_by) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING program_digest",
                 (
@@ -149,10 +151,11 @@ class PostgresMigrationProgramRepository:
             and due[record.obligation_id].verifier_version == CLIENT_COMPLETION_VERIFIER
             and record.result == VerificationResult.PASS
         }
-        policy_obligations = {post_change_slo.OBLIGATION, retained_restore.OBLIGATION, telemetry_window.OBLIGATION}
+        policy_obligations = {azure_blob_parity.OBLIGATION, post_change_slo.OBLIGATION, retained_restore.OBLIGATION,
+                              telemetry_window.OBLIGATION}
         app = binding.plan.application_id
         rows = conn.execute("""SELECT x.id, x.obligation_id, x.artifact_digest, h.digest, o.document,
-                CASE WHEN x.obligation_id = ANY(%s::text[]) THEN
+                CASE WHEN x.obligation_id = ANY(%s::text[]) OR r.canonical::jsonb #> '{spec,operations,azure_blob_parity}' IS NOT NULL THEN
                     r.canonical::jsonb #> '{spec}' END
                 FROM jsonb_to_recordset(%s::jsonb) AS x(id text, obligation_id text, artifact_digest text)
                 JOIN sova_control.registration_heads h ON h.tenant_id=%s AND h.subject_id=%s
@@ -177,12 +180,15 @@ class PostgresMigrationProgramRepository:
                         require_client_receipts=obligation in receipts_due, availability=availability,
                     )):
                 raise ContractError("Migration evidence is not bound to the current program and service contract")
+            if spec is not None:
+                require_program_policy_channels(binding.program, spec)
             record = due_records[evidence_id]
             if obligation in policy_obligations:
                 require_program_policy_observation(record, binding.program, spec, document["observation"], captured_after=None)
             if post_change_slo.applies(record, availability):
                 service_levels.append(document["observation"])
             if ((obligation == retained_restore.OBLIGATION and retained_restore.applies(record, spec["operations"]))
+                    or (obligation == azure_blob_parity.OBLIGATION and azure_blob_parity.applies(record, spec["operations"]))
                     or (obligation == telemetry_window.OBLIGATION and telemetry_window.applies(record, availability))):
                 freshness_policy.append((record, spec, document["observation"]))
             runs.append(document.get("run"))

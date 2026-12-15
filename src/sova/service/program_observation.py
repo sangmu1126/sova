@@ -22,10 +22,10 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import post_change_slo, retained_restore, telemetry_window
+from sova.domain import azure_blob_parity, post_change_slo, retained_restore, telemetry_window
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
+    require_program_policy_channels, require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
 from sova.adapters.postgres_governance_evidence import security_hold_snapshot
@@ -159,11 +159,13 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
                 or not program.issued_at <= record.observed_at <= now < min(program.valid_until, record.valid_until)):
             raise ContractError("Observation is outside the registered program channel")
         contract = current.document["spec"]
+        require_program_policy_channels(program, contract)
         persisted = _bound_artifact(record, item.obligation_id, text, spec, program, contract)
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
         typed_summary = (post_change_slo.applies(record, contract["availability"])
                          or telemetry_window.applies(record, contract["availability"])
+                         or azure_blob_parity.applies(record, contract["operations"])
                          or retained_restore.applies(record, contract["operations"]))
         if not typed_summary and (
             item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
@@ -231,6 +233,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if telemetry_window.applies(record, availability):
                 summaries[record.evidence_id] = {"telemetry_window": telemetry_window.public_summary(
                     document["observation"], availability[telemetry_window.POLICY_FIELD])}
+            if azure_blob_parity.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"azure_blob_parity": {
+                    field: document["observation"][field] for field in ("objects_verified", "bytes_verified")
+                }}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"
     return result, completions, service_levels, summaries, issues
@@ -303,6 +309,7 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
             due = {r.obligation.obligation_id for r in program.requirements if r.obligation.due_gate <= gate}
             scoped = {key: item for key, item in _channels(program, spec["issuers"]).items() if key in due}
             contract = current.document["spec"]
+            require_program_policy_channels(program, contract)
             availability = contract["availability"]
             envelopes, completions, service_levels, _, _ = _envelopes(lifecycle, application, scoped, spec,
                 program, contract, connection=conn, captured_after=released_at)
@@ -516,6 +523,7 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
             conn.execute("SET LOCAL statement_timeout='2500ms'")
             hold_snapshot = security_hold_snapshot(conn, lifecycle, application)
         contract = before.document["spec"]
+        require_program_policy_channels(program, contract)
         holds, released_at = hold_snapshot
         channels = _channels(program, issuers)
         envelopes, completions, service_levels, summaries, envelope_issues = _envelopes(lifecycle, application, channels,

@@ -27,7 +27,7 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
-from sova.domain import retained_restore
+from sova.domain import azure_blob_parity, retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import HoldRelease, SecurityHold
@@ -449,6 +449,89 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
         "Restore review completed", "release-proof", "e" * 64, raised_at, raised_at + timedelta(minutes=1)))
     with pytest.raises(ContractError, match="Restore timing must belong to this active migration run"):
         programs.require_evidence(phase, (valid.evidence,))
+
+
+def test_native_readiness_binds_azure_blob_parity_to_the_registered_run(service, tmp_path, capsys, monkeypatch):
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification import azure_blob_parity as qualification
+    from sova.qualification.__main__ import main as cli
+
+    plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
+    source = ResourceScope(tenant, app, "onprem", "orders")
+    target = replace(source, environment_id="azure")
+    policy = {"registration_sha256": "a" * 64, "source_manifest_sha256": "b" * 64,
+              "expected_objects": 1, "expected_bytes": 34}
+    document = service["world"]["contract"].document
+    document["spec"]["security"]["program_gate_required"] = True
+    document["spec"]["operations"][azure_blob_parity.POLICY_FIELD] = policy
+    contract = ServiceContract.from_document(document)
+    plane.register(service["people"][Role.REGISTRAR], "service_contract", app, registry_codec.encode(contract), expected_revision=0)
+    issued = datetime.now(UTC) - timedelta(seconds=1)
+    expiry = issued + timedelta(minutes=5)
+    run = {"run_id": "azure-paired-run", "cutover_operation_id": "azure-cutover", "postcheck_operation_id": "azure-watch"}
+    base = six_area_program(source, target, RevisionSet(*("c" * 64,) * 4), issued_at=issued, valid_until=expiry, run=run)
+    key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(key, issuer_id="blob-verifier", key_id="blob-key")
+    issuers = {item.obligation.verifier_version: "another-verifier" for item in base.requirements}
+    lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
+    programs = PostgresMigrationProgramRepository(lifecycle)
+    with pytest.raises(ContractError, match="own pinned destination verification channel"):
+        programs.save_program(replace(base, verifier_issuers=tuple(sorted(issuers.items())),
+            service_contract_digest=contract.fingerprint), actor_id="registrar")
+    obligation = VerificationObligation(azure_blob_parity.OBLIGATION, target, Gate.PROTECTION, azure_blob_parity.VERIFIER)
+    issuers[obligation.verifier_version] = signer.issuer_id
+    program = replace(base, requirements=base.requirements + (ProgramRequirement(MigrationArea.DESTINATION, obligation, "Azure Blob bytes"),),
+        verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.fingerprint)
+    programs.save_program(program, actor_id="registrar")
+    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (azure_blob_parity.VERIFIER,), issued, expiry), "requester", "approver", "Independent Blob comparison", issued, expiry))
+
+    def write(name, payload):
+        path = tmp_path / name
+        path.touch(mode=0o600)
+        path.write_text(payload)
+        return str(path)
+
+    binding = {"program_sha256": program.fingerprint, "run": run}
+    enrolled = ["--program", write("program", json.dumps(program.document)), "--contract", write("contract", contract.canonical),
+                "--run-binding", write("binding", json.dumps(binding))]
+    report, signed_path = tmp_path / "comparison.json", tmp_path / "signed.json"
+
+    def compare(_, pin, *_inputs, expected_scope, expected_manifest):
+        assert (pin, expected_scope, expected_manifest) == (policy["registration_sha256"],
+            (tenant, app, "onprem", "azure"), policy["source_manifest_sha256"])
+        captured = datetime.now(UTC)
+        return {"source_manifest_sha256": expected_manifest, "destination_versions_sha256": "d" * 64,
+            "arm_observation_sha256": "e" * 64, "objects_verified": 1, "bytes_verified": 34,
+            "observed_at": captured.isoformat(), "valid_until": expiry.isoformat(), "authorizes_execution": False}
+
+    monkeypatch.setattr(qualification, "compare_registered_blob_prefix", compare)
+    assert cli(["measure-azure-blob-parity", *enrolled, "--registration", "controlled-arm", "--source-manifest", "controlled-bytes",
+        "--arm-token-file", "controlled-arm-identity", "--blob-token-file", "controlled-blob-identity", "--ca-file", "controlled-ca",
+        "--output", str(report)]) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert captured["signed"] is captured["authorizes_execution"] is False
+    sign = ["sign-azure-blob-parity", *enrolled, "--blob-report", str(report), "--key-file", write("blob.key", key.private_bytes_raw().hex()),
+            "--issuer", signer.issuer_id, "--key-id", signer.key_id, "--output", str(signed_path), "--blob-report-sha256"]
+    assert cli(sign + ["0" * 64]) == 2 and not signed_path.exists()
+    assert cli(sign + [captured["report_sha256"]]) == 0 and signed_path.stat().st_mode & 0o777 == 0o600
+    signed = json.loads(signed_path.read_text())
+    assert signed["artifact"]["run"] == run
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+        "migration_program": binding | {"contract_sha256": contract.fingerprint, "issuers": issuers}}])
+    oidc = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+    url = f"/v1/tenants/{tenant}/applications/{app}"
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as api:
+        publish = url + "/migration-observations"
+        denied = api.post(publish, headers=oidc.token(tenant, "auditor"), json=signed)
+        assert denied.status_code == 403
+        assert api.post(publish, headers=oidc.token(tenant, "attestor"), json=signed).status_code == 201
+        result = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor")).json()["report"]
+        row = next(row for area in result["areas"] for row in area["requirements"] if row["id"] == azure_blob_parity.OBLIGATION)
+        assert row["result"] == "pass" and result["execution_authorized"] is False
+        assert row["proof"]["azure_blob_parity"] == {"objects_verified": 1, "bytes_verified": 34}
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

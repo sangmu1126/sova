@@ -32,7 +32,7 @@ from sova.domain.environments import LINUX_VM_OCI, VM_INDEXED_READINESS, VM_READ
 from sova.domain.evidence import Gate, RevisionSet
 from sova.domain.identity_contract import evaluate_identity
 from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, MigrationProgram, MigrationProgramReference,
-                                           program_run_digest)
+                                           program_run_digest, require_program_policy_channels)
 from sova.domain.migration_units import DependencySnapshot, analyze_boundary
 from sova.domain.service_contracts import MigrationProfile, ServiceContract
 from sova.domain.system_graph import ResourceKind
@@ -499,7 +499,11 @@ def compile_revision(
                                      cutover_operation_id=expected_run_operations[0],
                                      postcheck_operation_id=expected_run_operations[1]))
         else:
-            inputs["program_gate"] = program_reference.document | {"valid_until": migration_program.valid_until.isoformat()}
+            try:
+                require_program_policy_channels(migration_program, spec)
+                inputs["program_gate"] = program_reference.document | {"valid_until": migration_program.valid_until.isoformat()}
+            except ContractError:
+                blockers.append(_blocker("C4", "QUALIFICATION_PROGRAM_POLICY_CHANNEL_REQUIRED"))
     if "protection_policies" in spec["security"]:
         policy = next((entry["policy_sha256"] for entry in spec["security"]["protection_policies"]
                        if (entry["source_environment"], entry["target_environment"])

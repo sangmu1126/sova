@@ -39,10 +39,17 @@ def inventory_registered_blob(path, pin, arm_token_file, blob_token_file, ca_fil
             "current_versions": sum(row["current"] for row in report["versions"]), "authorizes_execution": False}
 
 
-def compare_registered_blob_prefix(path, pin, arm_token_file, blob_token_file, ca_file, source_file):
+def compare_registered_blob_prefix(path, pin, arm_token_file, blob_token_file, ca_file, source_file, *,
+                                   expected_scope=None, expected_manifest=None):
     value = read_pinned_azure_registration(path, pin)
     exact = _binding(value, expected_source=True)
     source = json_document(private_text(source_file, limit=65536), 65536)
+    scope = exact.account.scope
+    if expected_scope is not None and (type(source) is not dict or expected_scope != (
+            scope.tenant_id, scope.application_id, source.get("environment_id"), scope.environment_id)):
+        raise ContractError("Azure Blob comparison scope differs from the enrolled migration direction")
+    if expected_manifest is not None and expected_manifest != value["source_manifest_sha256"]:
+        raise ContractError("Azure Blob registration names a different source manifest")
     return verify_azure_blob_prefix("local-operator", exact, source, value["source_manifest_sha256"], ca_file=ca_file,
         arm_credential=AzureFileCredential(arm_token_file, ARM_SCOPE), blob_credential=AzureFileCredential(blob_token_file, BLOB_SCOPE),
         authorize=lambda actor, binding: actor == "local-operator" and binding == exact
