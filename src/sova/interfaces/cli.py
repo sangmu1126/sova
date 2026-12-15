@@ -125,6 +125,18 @@ def main(argv=None):
     compare_audit = commands.add_parser("compare-lifecycle-audit", help="Verify retained audit rows against a pinned later snapshot")
     for option in ("baseline", "baseline-sha256", "candidate", "candidate-sha256"):
         compare_audit.add_argument("--" + option, required=True)
+    retain_sealed = commands.add_parser("publish-sealed-recovery", help="Publish one encrypted file to a retained version")
+    recover_sealed = commands.add_parser("recover-sealed-version", help="Restore one pinned encrypted version from a retained store")
+    for archive_cmd in (retain_sealed, recover_sealed):
+        for option in ("registration", "registration-sha256", "output"):
+            archive_cmd.add_argument("--" + option, required=True)
+        for option in ("ca-file", "reader-credential-file", "reader-profile"):
+            archive_cmd.add_argument("--" + option)
+    retain_sealed.add_argument("--sealed", required=True)
+    retain_sealed.add_argument("--writer-credential-file")
+    retain_sealed.add_argument("--writer-profile")
+    recover_sealed.add_argument("--receipt", required=True)
+    recover_sealed.add_argument("--receipt-sha256", required=True)
     tls_probe = commands.add_parser(
         "observe-postgres-tls", help="Measure a registered PostgreSQL TLS peer for an independent verifier",
     )
@@ -170,6 +182,16 @@ def main(argv=None):
                 return 2
             print(json.dumps(result, sort_keys=True))
             return 0 if result["state"] in ("sealed", "verified") else 3
+        if args.command in ("publish-sealed-recovery", "recover-sealed-version"):
+            from sova.interfaces.recovery_archive import run_archive
+
+            try:
+                result = run_archive(args, publish=args.command == "publish-sealed-recovery")
+            except Exception:
+                print("Sova: registered encrypted object operation could not be verified", file=sys.stderr)
+                return 2
+            print(json.dumps(result, sort_keys=True))
+            return 0
         if args.command == "discover-azure-arm":
             from sova.interfaces.azure_inventory import collect_registered_azure
 

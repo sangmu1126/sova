@@ -100,6 +100,53 @@ class LostPublicationResponse:
         raise ConnectionClosedError(endpoint_url="owned recovery store")
 
 
+def _operator_archive(root, bucket, writer, reader, *, sealed, pin, until):
+    from sova.interfaces.cli import main as cli
+
+    ca = root / "operator-store-ca.pem"
+    ca.write_bytes(Path(os.environ["SOVA_TEST_S3_CA_FILE"]).read_bytes())
+    ca.chmod(0o600)
+    registration = {"version": 1, "tenant_id": "sova-drill", "application_id": "orders",
+                    "environment_id": "source-local", "object_id": uuid4().hex, "sealed_sha256": pin,
+                    "retain_until": until.isoformat(), "store": {
+                        "kind": "s3-compatible", "bucket": bucket, "region": "us-east-1", "ca_sha256": _pin(ca),
+                        "origin": os.environ["SOVA_TEST_S3_ENDPOINTS"].replace("https://localhost:", "https://127.0.0.1:"),
+                        "reader_key_id_sha256": sha256(reader.encode()).hexdigest(),
+                        "writer_key_id_sha256": sha256(writer.encode()).hexdigest(),
+                    }}
+    registration_file = root / "operator-store-registration.json"
+    registration_file.write_text(json.dumps(registration))
+    registration_file.chmod(0o600)
+    credentials = {}
+    for raw in os.environ["SOVA_TEST_S3_WRITERS"].split(","):
+        access, secret = raw.split(":", 1)
+        path = root / ("operator-reader.json" if access == reader else "operator-writer.json")
+        path.write_text(json.dumps({"access_key_id": access, "secret_access_key": secret}))
+        path.chmod(0o600)
+        credentials[access] = path
+    common = ["--registration", str(registration_file), "--registration-sha256", _pin(registration_file), "--ca-file", str(ca)]
+    receipt = root / "operator-receipt.json"
+    publish = ["publish-sealed-recovery", *common, "--sealed", str(sealed), "--output", str(receipt),
+               "--writer-credential-file", str(credentials[writer])]
+    if cli(publish + ["--reader-credential-file", str(credentials[writer])]) != 2 or receipt.exists():
+        raise RuntimeError("Wrong read identity was admitted to locked publication")
+    common += ["--reader-credential-file", str(credentials[reader])]
+    if cli(publish + ["--reader-credential-file", str(credentials[reader])]) != 0:
+        raise RuntimeError("Registered operator could not publish the retained version")
+    recovered = root / "operator-restore.age"
+
+    def recover():
+        command = ["recover-sealed-version", *common, "--output", str(recovered), "--receipt", str(receipt)]
+        if cli(command + ["--receipt-sha256", "0" * 64]) != 2 or recovered.exists():
+            raise RuntimeError("Wrong receipt digest left a recovered file behind")
+        if cli(command + ["--receipt-sha256", _pin(receipt)]) != 0 or _pin(recovered) != pin:
+            raise RuntimeError("Operator could not read the exact retained encrypted version")
+        for path in credentials.values():
+            path.unlink()
+
+    return recover
+
+
 def exchange(root, age, keygen, env, out, restart=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
@@ -135,7 +182,7 @@ def exchange(root, age, keygen, env, out, restart=None):
         run(age, "-R", recipient, "-o", sealed, bundle)
         expected_bundle = _pin(bundle)
         expected_sealed = _pin(sealed)
-        until = datetime.now(UTC) + timedelta(hours=2)
+        until = (datetime.now(UTC) + timedelta(hours=2)).replace(microsecond=0)
         receipt = archive.publish(identifier, sealed, sha256_pin=expected_sealed, retain_until=until)
         if archive.publish(identifier, sealed, sha256_pin=expected_sealed, retain_until=until) != receipt or detach.completed != 1:
             raise RuntimeError("An uncertain publication or repeat produced another retained version")
@@ -150,6 +197,7 @@ def exchange(root, age, keygen, env, out, restart=None):
         _denied(lambda: admin.delete_object(**version))
         _denied(lambda: admin.put_object_retention(**version, Retention={"Mode": "COMPLIANCE",
                 "RetainUntilDate": datetime.now(UTC) + timedelta(minutes=45)}))
+        recover_via_command = _operator_archive(root, bucket, publisher, recovery, sealed=sealed, pin=expected_sealed, until=until)
         restore_started = datetime.now(UTC)
         shutil.rmtree(root / "data")
         for name in _MEMBERS:
@@ -162,6 +210,7 @@ def exchange(root, age, keygen, env, out, restart=None):
         bundle.unlink()
         if restart:
             _restart_checkpoint(restart)
+        recover_via_command()
 
         readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
                                      environment="source-local")
@@ -194,4 +243,5 @@ def exchange(root, age, keygen, env, out, restart=None):
         "publication_inventory_scope_enforced": True,
         "original_data_and_backup_removed_before_readback": True,
         "store_restart_checkpoint_confirmed": restart is not None,
+        "operator_cli_verified_retained_version": True,
     }
