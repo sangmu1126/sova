@@ -166,8 +166,16 @@ try {
     await a.getByText("이전 계획과 일치하는 검증 프로그램이 필요합니다.", { exact: true }).waitFor();
     await reference.fill("");
   }
+  let allowLiveUpdates = false;
+  await a.route("**/plans/*/updates", async route => {
+    if (allowLiveUpdates) await route.continue();
+    else await route.fulfill({ status: 503, body: "Trial transport interruption" });
+  });
+  const unavailableStream = a.waitForResponse(response => new URL(response.url()).pathname.endsWith("/updates") && response.status() === 503);
   const compiled = await post(a, "/plans", () => a.getByRole("button", { name: "계획 만들기", exact: true }).click());
   await a.getByLabel("계획", { exact: true }).selectOption(compiled.plan_id);
+  await unavailableStream;
+  await a.getByTestId("plan-update-connection").filter({ hasText: /^계획 상태 정기 조회$/ }).waitFor();
   await a.getByRole("button", { name: "승인·실행", exact: true }).click();
   await a.getByText("계획 작성자는 이 계획을 승인할 수 없습니다.", { exact: false }).waitFor();
   if (!await a.getByRole("button", { name: "계획 승인", exact: true }).isDisabled()) throw new Error("Self approval enabled");
@@ -199,7 +207,9 @@ try {
   await phase("approved");
   await b.getByRole("dialog").waitFor({ state: "hidden" });
   await b.screenshot({ path: join(c.directory, "independent-approval.png"), fullPage: true });
-  await a.getByRole("button", { name: "새로고침", exact: true }).click();
+  await a.getByLabel("저장된 승인", { exact: true }).locator(`option[value="${approval.approval_id}"]`).waitFor({ state: "attached" });
+  allowLiveUpdates = true;
+  await a.getByTestId("plan-update-connection").filter({ hasText: /^실시간 계획 업데이트$/ }).waitFor();
   await a.getByLabel("저장된 승인", { exact: true }).selectOption(approval.approval_id);
   await a.getByRole("button", { name: "이전 실행 접수", exact: true }).click();
   const admitted = await post(a, "/admissions", () => a.getByRole("dialog").getByRole("button", { name: "확인하고 요청", exact: true }).click());
@@ -366,6 +376,7 @@ try {
     failback_read_after_new_login: c.outcome === "failback", resumed_expired_plan: resumedExpiredPlan,
     self_approval_status: selfApprovalStatus,
     token_injection: false, persistent_tokens: false, plan_workload_map_visible: true,
+    polling_after_update_failure: true, live_plan_updates_reconnected: true,
     unverified_independence_visible: true, retirement_requires_current_drills: true,
     unregistered_program_denied: c.outcome === "complete",
     forward_plan_id: compiled.plan_id,

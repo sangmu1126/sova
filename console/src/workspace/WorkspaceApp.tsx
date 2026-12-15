@@ -10,7 +10,14 @@ import {
   ArrowRight,
   Upload,
 } from "lucide-react";
-import { api, initialize, login, logout, currentConfig } from "./auth";
+import {
+  api,
+  initialize,
+  login,
+  logout,
+  currentConfig,
+  watchPlanUpdates,
+} from "./auth";
 import type { Identity } from "./auth";
 import { OperationalPanel } from "./OperationalPanel";
 import { ChangeHistory } from "./ChangeHistory";
@@ -117,6 +124,10 @@ export function WorkspaceApp() {
     next_after: null,
   });
   const [planId, setPlanId] = useState("");
+  const [livePlan, setLivePlan] = useState<{
+    application: string;
+    plan: string;
+  } | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [observationResponse, setObservation] = useState<NativeResponse | null>(
     null,
@@ -282,6 +293,7 @@ export function WorkspaceApp() {
       setPlanId("");
       setPlans({ items: [], next_after: null });
       setCatalog({});
+      setLivePlan(null);
       setDetail(null);
       setObservation(null);
       setConfirmation(null);
@@ -300,16 +312,17 @@ export function WorkspaceApp() {
     });
   }, [application, refreshPlans]);
   useEffect(() => {
-    if (!identity || !planId) return;
-    let stopped = false,
-      running = false;
+    if (!identity || !application || !planId) return;
+    const connection = new AbortController();
+    let running = false;
+    let pending = false;
     const poll = async () => {
-      if (running || stopped) return;
+      if (connection.signal.aborted || running) return;
       running = true;
       try {
         await refreshDetail();
       } catch {
-        if (!stopped && signedIn.current) {
+        if (!connection.signal.aborted && signedIn.current) {
           setDetail(null);
           setObservation(null);
           setConfirmation(null);
@@ -317,15 +330,33 @@ export function WorkspaceApp() {
         }
       } finally {
         running = false;
+        if (pending) {
+          pending = false;
+          void poll();
+        }
       }
     };
     void poll();
     const timer = setInterval(() => void poll(), 2000);
+    const onConnection = (live: boolean) => {
+      if (connection.signal.aborted) return;
+      setLivePlan(live ? { application, plan: planId } : null);
+    };
+    void watchPlanUpdates(
+      application,
+      planId,
+      () => {
+        if (running) pending = true;
+        else void poll();
+      },
+      onConnection,
+      connection.signal,
+    ).catch(() => onConnection(false));
     return () => {
-      stopped = true;
+      connection.abort();
       clearInterval(timer);
     };
-  }, [identity, planId, refreshDetail]);
+  }, [identity, application, planId, refreshDetail]);
   useEffect(() => {
     const timer = setInterval(() => setObservedTick(Date.now()), 250);
     return () => clearInterval(timer);
@@ -494,6 +525,17 @@ export function WorkspaceApp() {
             <b>{application || "워크스페이스"}</b>
           </div>
           <div className="topbar-right">
+            {identity && planId && (
+              <span
+                className="workspace-identity"
+                data-testid="plan-update-connection"
+              >
+                {livePlan?.application === application &&
+                livePlan.plan === planId
+                  ? "실시간 계획 업데이트"
+                  : "계획 상태 정기 조회"}
+              </span>
+            )}
             <span className="workspace-identity">
               {identity
                 ? `${identity.subject} · ${identity.roles.join(", ")}`

@@ -5,6 +5,7 @@ import {
 } from "oidc-client-ts";
 import type { User } from "oidc-client-ts";
 import type { ResumePlan } from "./resume";
+import { readPlanUpdates, waitForUpdatesRetry } from "./planUpdates";
 
 export type Config = {
   version: number;
@@ -95,6 +96,70 @@ export async function logout() {
   window.location.replace("/workspace/");
 }
 export const currentConfig = () => config;
+export async function watchPlanUpdates(
+  application: string,
+  plan: string,
+  onChange: () => void,
+  onConnection: (live: boolean) => void,
+  signal: AbortSignal,
+) {
+  if (!config || !manager) return;
+  const prefix = "/v1/tenants/" + encodeURIComponent(config.tenant_id);
+  const path = `/applications/${encodeURIComponent(application)}/plans/${encodeURIComponent(plan)}/updates`;
+  let cursor: string | null = null;
+  let delay = 350;
+  while (!signal.aborted) {
+    const user = await manager.getUser();
+    if (!user || user.expired || !user.access_token || signal.aborted) return;
+    let hasLiveFrames = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const disconnect = () => {
+      if (hasLiveFrames && !signal.aborted) onConnection(false);
+      hasLiveFrames = false;
+    };
+    try {
+      const headers = new Headers({
+        Authorization: "Bearer " + user.access_token,
+        Accept: "text/event-stream",
+      });
+      if (cursor) headers.set("Last-Event-ID", cursor);
+      const response = await fetch(prefix + path, {
+        headers,
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
+      });
+      if (signal.aborted) return;
+      if (response.status === 401) {
+        await manager.removeUser();
+        window.dispatchEvent(new Event("sova-auth-expired"));
+        return;
+      }
+      if ([403, 404, 405, 422].includes(response.status)) return;
+      await readPlanUpdates(response, (updated) => {
+        if (signal.aborted) return;
+        if (!hasLiveFrames) onConnection(true);
+        hasLiveFrames = true;
+        clearTimeout(expiryTimer);
+        expiryTimer = setTimeout(disconnect, 4000);
+        delay = 350;
+        if (updated && updated !== cursor) {
+          cursor = updated;
+          onChange();
+        }
+      });
+    } catch {
+      // The regular authenticated status read handles availability and expiry.
+    } finally {
+      clearTimeout(expiryTimer);
+      disconnect();
+    }
+    await waitForUpdatesRetry(signal, delay);
+    delay = Math.min(4000, delay * 2);
+  }
+}
+
 export async function api<T>(
   path: string,
   body?: unknown,
