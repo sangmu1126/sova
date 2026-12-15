@@ -1,5 +1,8 @@
 # Same PG major/minor as the local regression; actual artifact requalified.
 FROM postgres:17.12-alpine3.24@sha256:df4939fd88f9ee26401fafed5288c170bd5898da6bf640aa904192aed8f18c1c
+ARG TARGETARCH
+RUN case "${TARGETARCH}:$(apk --print-arch)" in amd64:x86_64|arm64:aarch64) ;; \
+    *) echo 'Base package architecture differs from the build target' >&2; exit 1 ;; esac
 # The upstream root-to-postgres helper contains an old Go runtime. This
 # deployment never starts PostgreSQL as root, so remove the unused helper.
 # Data/config ownership MUST be prepared separately before a non-root start.

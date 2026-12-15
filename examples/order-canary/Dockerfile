@@ -2,6 +2,9 @@
 FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 AWS_EC2_METADATA_DISABLED=true
 WORKDIR /app
+ARG TARGETARCH
+RUN case "${TARGETARCH}:$(apk --print-arch)" in amd64:x86_64|arm64:aarch64) ;; \
+    *) echo 'Base package architecture differs from the build target' >&2; exit 1 ;; esac
 # Pin the vendor's patched versions and verify packages through apk's signed index.
 RUN apk add --no-cache 'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' \
     'krb5-libs=1.22.4-r0' 'zlib=1.4-r0' 'sqlite-libs=3.54.1-r0' \
