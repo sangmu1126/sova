@@ -164,8 +164,13 @@ class GatewayHttpRoute:
                                  and served == {configured}) else None
         paused = (not rule.get("filters") and not rule.get("backendRefs")
                   and all(accepted.values()) and bool(served) and served <= _GATEWAY_DENIALS)
+        before = route["metadata"]
+        after = self._route()["metadata"]
+        changed = (not before.get("resourceVersion") or before.get("uid") != after.get("uid")
+                   or before["resourceVersion"] != after.get("resourceVersion"))
         return {"configured": configured, "accepted": accepted, "answers": answers[:20],
-                "route": decided, "gateway_denied_new_requests": paused,
+                "route": None if changed else decided, "gateway_denied_new_requests": paused and not changed,
+                "route_changed_during_probe": changed,
                 "backends": "configured" if rule.get("backendRefs") else "none"}
 
     def get(self):

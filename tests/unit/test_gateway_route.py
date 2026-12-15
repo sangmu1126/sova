@@ -3,6 +3,7 @@ name one side, what acceptance means, and the HTTPS side observer."""
 
 import http.server
 import threading
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -103,6 +104,25 @@ def test_every_sample_must_be_answered_by_the_configured_side():
     route = route_object([{"name": "web-target", "port": 80}])
     assert store(route).get() == "web_tgt"
     assert store(route, answers=("web_tgt", "web_src")).get() is None  # still draining
+
+
+@pytest.mark.parametrize("backends,answer", [
+    ([{"name": "web-target", "port": 80}], "web_tgt"),
+    ([], "http-status:500"),
+])
+def test_route_update_during_the_http_probe_never_qualifies(backends, answer):
+    s = store(route_object(backends))
+
+    def observe():
+        changed = deepcopy(s.controls.route)
+        changed["metadata"]["resourceVersion"] = "42"
+        s.controls.route = changed
+        return answer
+
+    s.observe_one = observe
+    seen = s.observe()
+    assert seen["route"] is None and not seen["gateway_denied_new_requests"]
+    assert seen["route_changed_during_probe"]
 
 
 def test_a_switch_tests_the_version_it_read_and_refuses_what_it_does_not_own():
