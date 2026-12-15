@@ -447,6 +447,20 @@ def main(argv=None):
                     or type(image) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)):
                 parser.error("Order scrape qualification requires the pinned local Docker Desktop Prometheus image")
             suite_env = {"DOCKER_CONTEXT": "desktop-linux", "SOVA_TEST_INTAKE_PROMETHEUS_IMAGE": image}
+        if args.suite == "telemetry-window" and any((args.browser_tools, args.browser_node, args.browser_executable)):
+            from qualification_workspace_oidc import OPTIMIZED_IMAGE
+
+            if (not all((args.browser_tools, args.browser_node, args.browser_executable))
+                    or not all(path.is_absolute() and path.is_file() for path in (
+                        args.browser_tools / "node_modules/playwright-core/index.mjs", args.browser_node, args.browser_executable))
+                    or not (repo / "console/dist/workspace/index.html").is_file()):
+                parser.error("Telemetry browser qualification requires exact browser tooling and the built workspace")
+            identity_owner = "change-history-" + uuid4().hex
+            suite_timeout = 750
+            suite_env.update(SOVA_TEST_WORKSPACE_JOURNEY_OWNER=identity_owner, SOVA_TEST_JOURNEY_KEYCLOAK_IMAGE=OPTIMIZED_IMAGE,
+                             SOVA_TEST_JOURNEY_IDENTITY_SETUP="realm-import", SOVA_TEST_RECOVERY_BROWSER_TOOLS=str(args.browser_tools),
+                             SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE=str(args.browser_executable),
+                             SOVA_TEST_RECOVERY_BROWSER_NODE=str(args.browser_node))
     elif args.suite == "consultation":
         tests, selector = ("tests/integration/test_consultation_workload.py",
                            "tests/integration/test_consultation_management.py"), None
@@ -797,6 +811,9 @@ def main(argv=None):
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
             "tests/integration/test_order_intake.py", "tests/postgres_business.py",
         ))
+    if args.suite == "telemetry-window" and identity_owner:
+        sources.extend(repo / "tests" / name for name in ("qualification_gate_receipt_browser.py",
+                                                         "qualification_gate_receipt_browser.mjs"))
     if args.suite in ("cutover-budget", "protection"):
         sources.extend(repo / path for path in (
             "src/sova/service/worker.py", "src/sova/application/handoff_coordinator.py",

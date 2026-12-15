@@ -384,3 +384,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
                 WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s""",
                 (h["tenant"], h["app"], h["plan"].fingerprint))
             raise AssertionError("Runtime role was allowed to rewrite authority receipt history")
+        if os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"):
+            from qualification_gate_receipt_browser import check_gate_receipt_in_browser
+
+            check_gate_receipt_in_browser(h, summary)

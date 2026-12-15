@@ -1,0 +1,61 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+let input = "";
+for await (const part of process.stdin) input += part;
+const config = JSON.parse(input);
+input = "";
+const driver = join(config.tools, "node_modules/playwright-core");
+if (JSON.parse(await readFile(join(driver, "package.json"))).version !== "1.56.1")
+  throw new Error("Pinned Playwright driver required");
+const { chromium } = await import(pathToFileURL(join(driver, "index.mjs")));
+const browser = await chromium.launch({ executablePath: config.executable, headless: true,
+  args: ["--disable-background-networking"] });
+let phase = "login", pkce = false, browserErrors = 0;
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: "ko-KR" });
+  await context.route("**/*", (route) => [config.origin, config.identityOrigin].includes(new URL(route.request().url()).origin)
+    ? route.continue() : route.abort());
+  const page = await context.newPage();
+  page.on("pageerror", () => browserErrors++);
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === config.identityOrigin && url.pathname.endsWith("/auth"))
+      pkce ||= url.searchParams.get("code_challenge_method") === "S256" && !!url.searchParams.get("code_challenge");
+  });
+  await page.goto(config.origin + "/workspace/");
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await page.locator("#username").fill(config.user.username);
+  await page.locator("#password").fill(config.user.password);
+  await page.locator("#kc-login").click();
+
+  phase = "selected-plan";
+  await page.getByLabel("앱", { exact: true }).selectOption(config.application);
+  const reading = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/plans/${config.plan}`));
+  await page.getByLabel("계획", { exact: true }).selectOption(config.plan);
+  const response = await reading;
+  const plan = await response.json();
+  const receipt = plan.recorded_gate_checks?.[0];
+  if (!pkce || response.status() !== 200 || plan.plan_id !== config.plan || plan.authorizes_execution !== false ||
+      receipt?.receipt_sha256 !== config.receipt || receipt.phase !== "before_activation" ||
+      plan.recorded_gate_checks.length !== 1)
+    throw new Error("Bound receipt is missing from the authenticated plan");
+
+  phase = "gate-history";
+  await page.getByRole("button", { name: "이전 계획", exact: true }).click();
+  const disclosure = page.getByText("이전에 사용한 검증 근거", { exact: true });
+  await disclosure.click();
+  const detail = page.locator("details").filter({ has: disclosure });
+  await detail.getByText("목적지 활성화 전", { exact: true }).waitFor();
+  await detail.getByText(config.receipt, { exact: true }).waitFor();
+  await detail.screenshot({ path: join(config.directory, "recorded-gate.png") });
+  if (browserErrors) throw new Error("Browser error while rendering gate history");
+  console.log(JSON.stringify({ pkce, detail_status: response.status(), phase: receipt.phase,
+    evidence_count: receipt.evidence_count, receipt_visible: true, authorizes_execution: false }));
+} catch {
+  await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}
