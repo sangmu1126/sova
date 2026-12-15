@@ -4,7 +4,7 @@
 
 | 테마 | 확인한 범위 | 운영에서 확인할 사항 |
 | --- | --- | --- |
-| 무중단 이전 | 로컬 TLS PostgreSQL 세 대와 Linux 발행기 네 개에서 250ms 간격 주문 3,600건을 두 고정본에서 한 번씩 시험했다. 두 실행 모두 전송 기한·접수·확정·목적지 DB 대조를 통과했다. 125ms 시험에서도 주문·금액·영수증은 일치했다. 최신 세 번에서는 전송 기한 초과가 각각 11건, 11건, 16건이었다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 125ms 기준을 반복해서 충족하는지와 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
+| 무중단 이전 | 250ms 간격 주문 3,600건에서 Linux 발행기를 쓴 두 실행은 시간과 데이터 기준을 통과했다. Mac 네이티브로 재시험한 실행에서는 모든 주문이 접수·확정됐고 전송 기한 초과 1건이 있었다. 125ms에서도 주문·금액·영수증은 일치했고 전송 기한을 넘긴 주문이 있었다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 250ms와 125ms의 반복 재현, 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
 | 보안·거버넌스 | 이미 읽은 계획도 응답 직전에 권한·환경과 증거 채널을 다시 검사한다. 로컬 TLS PostgreSQL에서 같은 실행에 묶인 서명·보안 보류·취소·이전 단계 경계를 확인했다. 후속 감사 스냅샷에서 기준 기록 2건의 일치와 다른 계획·복사·누락 기록의 차단을 확인했다. | 고객 승인자·실행자·수집기·검증자의 독립 권한과 실제 원장 보존을 확인한다. |
 | 목적지 기능 재현 | 실제 로컬 HTTPS 보존 저장소에서 PostgreSQL의 지정 시점에 든 주문 두 건을 복구했다. 저장소를 재시작했고, 원본과 로컬 백업 입력을 제거했다. 미리 등록한 보관소 지문이 일치해야 보고서를 발행한다. 보호 API에서 다른 역할의 제출은 거부됐고 같은 보고서 재제출은 동일한 영수증을 반환했다. Azure Blob 목록·바이트 대조는 실제 로컬 TLS와 통제된 Azure 응답을 사용했다. [보존 백업 복구의 등록 범위](../restore-snapshot-consistency.md#승인-실행의-백업-복구-증거) | 고객과 동일한 보관소·키·업무량에서 복구와 원본 종속성 제거를 확인한다. Azure 실제 제공자 인수가 남아 있다. |
 | AI 리소스·데이터 위치 | 외부 연결을 차단한 실제 llama.cpp의 합성 응답 한 건을 검증해 서명한 영수증을 같은 이전 계획의 근거로 읽었다. HTTPS 전송과 취소 회귀 37개가 통과했다. 별도 vLLM은 첫 추론 시간 기준에서 미충족이었다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 각 고객 모델의 실제 처리·전송·보존 위치 및 업무별 품질과 지연을 확인한다. |
@@ -174,6 +174,8 @@ AWS 첫 실행과 재시험의 결과 SHA-256은 각각 `e4de21e1c0160f5cc4a08a0
 
 Linux 첫 실행의 가장 늦은 요청 하나에서 새 TCP 접속에 307.14ms, TLS 연결에 68.77ms가 걸렸다. 그 실행의 다른 기한 초과 요청에는 새 TCP 접속이 기록되지 않았고 예약 시각보다 늦은 실행이나 전송 지연이 관측됐다. 지연 원인을 한 구간으로 단정할 수 없다. 세 실행 모두 시간 기준을 충족하지 않아 자격은 발급하지 않았다. 실행별 원문은 `intake-isolated-clocks`의 `native`, `linux`, `linux-repeat`에 있다.
 
+`5a838f6`에서 Mac 네이티브 발행기 네 개와 TLS PostgreSQL 세 프로세스로 250ms를 다시 시험했다. 3,600건을 처음에 접수·확정했고 독립 목적지 DB 3,600행의 금액과 영수증이 맞았다. 기한 안에는 3,599건을 보냈다. 가장 늦은 첫 전송은 377.02ms였다. 이 표본에서는 새 TCP나 TLS 연결 없이 타이머 실행까지 178.78ms, 발행 작업 시작 후 전송 처리까지 183.60ms가 걸렸다. 쓰기 정지 관측 상한은 796ms였다. 기능 시험 15개를 통과했고 시험 DB와 프로세스를 회수했다. 전송 기준을 충족하지 않아 이 실행은 자격을 발급하지 않았다. `latency-requalified-native-order/sustained/run.json`의 SHA-256은 `840d64189794174a8aec972e96d8b862ae7a0b562bba9e1ff7230693f7968647`다.
+
 ## 공급자 진입점의 전후 대조
 
 AWS ALB는 같은 계정·리전의 대상 그룹과 필터 없는 단일 기본 규칙을 읽는다. HTTP를 확인한 뒤 같은 설정인지 다시 읽고, 규칙이나 공급자 응답이 일치하지 않으면 전환을 확인하지 않는다. AWS의 리스너 변경 인터페이스에는 이전 규칙 버전을 조건으로 전달하는 필드가 없으므로 운영 배치에서 변경 권한을 한 주체로 제한해야 한다. [AWS 리스너 수정](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ModifyListener.html) · [AWS 리스너 규칙 조회](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeRules.html)
@@ -183,6 +185,8 @@ GCP URL map은 같은 프로젝트의 등록된 backend와 지문을 HTTP 확인
 개인 AWS 서울 리전의 전용 ALB에서 HTTPS로 업무 응답을 읽고 등록한 Lambda 대상 그룹으로 전환했다. 별도 조건부 규칙을 추가하거나 기본 응답을 고정 응답으로 바꾸자 안전한 경로로 확인하지 않았다. 첫 시험 `d1cf7d2`는 이 확인을 통과했으나 로드밸런서 제거 뒤 ACM 사용 표시가 늦게 해제되어 인증서와 보안 그룹을 추가로 정리했다. 원래 시험 식별자와 참조를 대조한 뒤 두 자원이 사라진 것을 확인했다. `owned-load-balancers/aws-cleanup-reconciliation.json`의 SHA-256은 `133de70972bb910c15c68e09322119ad1f884f76b5ec1ddba37de8408b2c044d`다.
 
 `5a838f6` 재시험은 동일한 데이터 경로와 거부 조건을 다시 확인하고, ACM 연결 해제 대기와 개별 자원 정리도 자체적으로 완료했다. 관련 단위 시험은 89개가 통과했다. 종료 후 로드밸런서·대상 그룹·Lambda·보안 그룹·시험 태그 자원은 각각 0개였고 시험 IAM 역할도 사라졌다. `owned-load-balancers-retry/aws.xml`, `aws-cleanup.json`의 SHA-256은 각각 `34b53389daaa1e727ca73aec2578e5752556e782ec6e3d37a2a9307738f199ee`, `fdc6ac74bb3a9169f883d936dd512f46e889fbba6745e38943b5a2f7b82b59c0`이다.
+
+동일한 `5a838f6`의 개인 GCP 시험에서 전용 외부 Application Load Balancer의 HTTP 진입점을 두 Cloud Run 백엔드에 연결했다. Cloud Armor로 등록 시험 주소만 허용했다. URL map 변경 뒤 목적지 고유 응답을 읽었고, 한 번 더 적용해도 상태가 같았다. 먼저 갱신된 지문을 무시하고 변경하려는 요청은 거부됐다. 전용 전달 규칙·프록시·URL map·백엔드·네트워크 엔드포인트 그룹·보안 정책·Cloud Run 서비스를 모두 회수했다. `owned-load-balancers-retry/gcp.xml`, `gcp-cleanup.json`의 SHA-256은 각각 `a68ee92f1eefba022336f5ec00932f369956f88d08d2b1e8929bc7382233cb94`, `17d458da8fa9ea6b80a2f1ba0dc9f8bd7e890ec37a2f1f4715d3845dcebb3c43`다. [GCP 서버리스 진입점 구성](https://docs.cloud.google.com/load-balancing/docs/https/setup-global-ext-https-serverless)
 
 ## Linux VM 실행 설정과 운영자 관측 확인
 
