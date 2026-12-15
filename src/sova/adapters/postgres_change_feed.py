@@ -35,8 +35,16 @@ class PostgresExternalChangeObserver:
             raise ContractError("External observation connection required")
         self.connect = connect
 
-    def require_bindings(self, *, tenant_id, application_id, collector_id, provider, resources):
+    @contextmanager
+    def transaction(self):
         with self.connect() as conn:
+            if (conn.autocommit or not conn.pgconn.ssl_in_use
+                    or conn.info.get_parameters().get("sslmode") != "verify-full"):
+                raise ContractError("External observations require a TLS-verified transaction")
+            yield conn
+
+    def require_bindings(self, *, tenant_id, application_id, collector_id, provider, resources):
+        with self.transaction() as conn:
             for environment, resource in sorted({tuple(binding) for binding in resources.values()}):
                 conn.execute("SELECT sova_change_observation.require_binding(%s,%s,%s,%s,%s,%s)",
                              (tenant_id, application_id, environment, resource, collector_id, provider))
@@ -45,7 +53,7 @@ class PostgresExternalChangeObserver:
         if not isinstance(event, ChangeEvent) or event.digest is not None or event.cause is not None:
             raise ContractError("Provider observation cannot carry command or artifact authority")
         identifier(collector_id, "collector_id", limit=160)
-        with self.connect() as conn:
+        with self.transaction() as conn:
             return conn.execute("SELECT sova_change_observation.record(%s,%s,%s,%s,%s,%s,%s,%s)",
                                 (event.tenant_id, event.application_id, event.environment_id, event.subject,
                                  collector_id, event.event_id, str(event.kind), event.observed_at)).fetchone()[0]

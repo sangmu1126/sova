@@ -77,6 +77,14 @@ def test_direct_calls_cannot_expand_provider_scope_or_observation_period(observe
                          since=event.observed_at - timedelta(seconds=1)) == ()
 
 
+def test_observer_refuses_an_unverified_tls_session_and_autocommit(observers):
+    dsn, _, role, _, _, event = observers
+    for options in ({"sslmode": "require"}, {"autocommit": True}):
+        writer = PostgresExternalChangeObserver(lambda: psycopg.connect(dsn, user=role, **options))
+        with pytest.raises(ContractError, match="TLS-verified transaction"):
+            writer.record(event, collector_id="audit-source")
+
+
 def test_role_drift_and_binding_revocation_stop_the_existing_login(observers):
     dsn, runtime, role, connect, _, event = observers
     writer = PostgresExternalChangeObserver(connect)
