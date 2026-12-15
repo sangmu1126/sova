@@ -322,6 +322,7 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         assert result.json()["response"] == "합성 상담 요약"
         assert "합성" not in str(result.json()["receipt"])
         validated_at = result.json()["receipt"]["validated_at"]
+        assert datetime.fromisoformat(validated_at).utcoffset() == timedelta(0)
         auditor = {"authorization": "no-role"}
         receipt_url = URL + "/receipt"
         first_id = {"request_id": "case-first"}
@@ -385,7 +386,7 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         assert [row[0]["reserved_output_tokens"] for row in rows] == [32, 32, 32]
         assert "합성 입력 자료" not in str(rows)
         validations = conn.execute("SELECT request_id, validated_at FROM sova_control.ai_text_validations").fetchall()
-        assert [(request_id, at.isoformat()) for request_id, at in validations] == [("case-first", validated_at)]
+        assert validations == [("case-first", datetime.fromisoformat(validated_at))]
         conn.execute("SELECT set_config('sova.tenant_id', 'another-tenant', true)")
         assert conn.execute("SELECT count(*) FROM sova_control.ai_text_dispatches").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM sova_control.ai_text_validations").fetchone()[0] == 0
