@@ -579,7 +579,8 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
         # scope and method restrictions in that most recent trust revision.
         trusts = {}
         now = utc(clock())
-        for key in {(envelope.issuer_id, envelope.key_id) for envelope in candidates}:
+        keys = {(envelope.issuer_id, envelope.key_id) for envelope in candidates}
+        for key in keys:
             try:
                 trusts[key] = registry.latest(*key)
             except (ContractError, RecordNotFound):
@@ -646,19 +647,14 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                 programs, lifecycle, registrations, application, program, spec["run"], report, finish, authority_for=authority_for,
                 hold_recheck=hold_recheck,
             )
-        # A newer result or trust revision may arrive while receipts are checked.
-        # Let the next read assess that revision instead of returning superseded PASS.
-        after = registrations.current("service_contract", application)
-        if after is None or (before.digest, before.revision) != (after.digest, after.revision):
-            return unavailable()
-        if any(registry.latest(*key) != trust for key, trust in trusts.items()):
-            return unavailable()
-        if _envelopes(lifecycle, application, channels, spec, program, contract, captured_after=released_at) != (
-            envelopes, completions, service_levels, summaries, envelope_issues,
-        ):
-            return unavailable()
         verified_run = report.get("run_verification")
         if verified_run is not None and verified_run["status"] == "verified":
+            # Check new evidence before reading a potentially remote witness a
+            # second time. The final snapshot also catches changes during that read.
+            if _envelopes(lifecycle, application, channels, spec, program, contract, captured_after=released_at) != (
+                envelopes, completions, service_levels, summaries, envelope_issues,
+            ):
+                return unavailable()
             current_run, current_subject = _run_verification(
                 programs, lifecycle, registrations, application, program, spec["run"], report, finish,
                 authority_for=authority_for,
@@ -667,9 +663,19 @@ def read_program_observation(lifecycle, registrations, application, spec, *, clo
                 report["run_verification"], subject = current_run, None
             elif (current_run, current_subject) != (verified_run, subject):
                 return unavailable()
-        with lifecycle.transaction() as conn:
+        # A phase receipt may involve a remote witness. Run the final database
+        # checks after that read, against the same PostgreSQL snapshot.
+        with lifecycle.transaction(repeatable_read=True) as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
+            after = registrations._current(conn, "service_contract", application)
+            if after is None or (before.digest, before.revision) != (after.digest, after.revision):
+                return unavailable()
+            if any(registry._latest(conn, *key) != trusts.get(key) for key in keys):
+                return unavailable()
             if security_hold_snapshot(conn, lifecycle, application) != hold_snapshot:
+                return unavailable()
+            if _envelopes(lifecycle, application, channels, spec, program, contract, connection=conn,
+                          captured_after=released_at) != (envelopes, completions, service_levels, summaries, envelope_issues):
                 return unavailable()
         if not finish <= utc(clock()) < expiry:
             return unavailable()

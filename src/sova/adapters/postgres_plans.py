@@ -27,9 +27,11 @@ class PostgresLifecycleRepository:
         self.connect, self.tenant_id, self.clock = connect, tenant_id, clock
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, repeatable_read=False):
         with self.connect() as conn:
             with conn.transaction():
+                if repeatable_read:
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 privileged = conn.execute("""SELECT rolsuper OR rolbypassrls OR EXISTS (
                     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                     WHERE n.nspname='sova_control' AND c.relowner=pg_roles.oid)

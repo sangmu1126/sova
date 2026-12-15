@@ -807,7 +807,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     with monkeypatch.context() as patch:
         patch.setattr(program_observation, "_envelopes", revise_target_during_read)
         drifted = report()
-    assert reads == 2
+    assert reads == 3
     assert drifted["status"] == "incomplete" and drifted["reason"] == "environment_profiles_changed"
     assert drifted["phase_receipts"] is None
     assert report()["reason"] == "environment_profiles_changed"

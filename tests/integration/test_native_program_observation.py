@@ -985,8 +985,9 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     pg_programs.require_evidence(phase, (replace(evidence, artifact_digest=valid_artifact),))
 
 
-def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now, adapter):
+def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now, adapter, monkeypatch):
     from test_migration_phase_runner import runner
+    from sova.service import program_observation
 
     plane, tenant, app = (service[key] for key in ("plane", "tenant", "app"))
     contract = service["world"]["contract"]
@@ -1061,7 +1062,7 @@ def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now
         "database_reconciled": 120, "maximum_completion_ms": 100, "write_admission_pause_ms": 20,
     }
 
-    def publish(item, offset, reference):
+    def publish(item, offset, reference, *, result=VerificationResult.PASS):
         stamp = now - timedelta(microseconds=10 - offset)
         details = summary if item == client_obligation else {
             "report_sha256": sha256(item.obligation_id.encode()).hexdigest(),
@@ -1074,7 +1075,7 @@ def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now
             artifact["run"] = reference
         fingerprint = sha256(observation_text(artifact).encode()).hexdigest()
         proof = EvidenceRecord(f"{item.obligation_id}-{offset}", item.obligation_id, target, revisions,
-                               item.verifier_version, stamp, expiry, VerificationResult.PASS, "controlled-test", fingerprint)
+                               item.verifier_version, stamp, expiry, result, "controlled-test", fingerprint)
         envelope = signer.sign(proof, issued_at=stamp)
         body = {"envelope": envelope.document, "artifact": artifact}
         response = client.post(publish_url, headers=publisher, json=body)
@@ -1198,6 +1199,22 @@ def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now
             "run_id": "trial-one", "reason": None, "status": "verified",
             "phase_receipts": receipts,
         }
+        read_receipts = program_observation._run_verification
+        receipt_reads = 0
+
+        def read_with_new_evidence(*args, **kwargs):
+            nonlocal receipt_reads
+            result = read_receipts(*args, **kwargs)
+            receipt_reads += 1
+            if receipt_reads == 2:
+                publish(obligations[0], 6, run, result=VerificationResult.FAIL)
+            return result
+
+        with monkeypatch.context() as race:
+            race.setattr(program_observation, "_run_verification", read_with_new_evidence)
+            response = client.get(url, headers=headers)
+            assert response.status_code == 200 and response.json()["status"] == "unavailable"
+        assert receipt_reads == 2 and read()["reason"] == "evidence_missing"
         PostgresSecurityHolds(service["connect"], tenant_id=tenant).open_hold(
             SecurityHold("held", target, "security", "Controlled hold after postcheck", now),
         )
