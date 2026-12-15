@@ -98,7 +98,6 @@ def text_of(name):
 
 def apply(conn):
     """Apply every pending migration; returns the names applied now."""
-    conn.autocommit = False
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
         conn.execute("CREATE SCHEMA IF NOT EXISTS sova_control")
