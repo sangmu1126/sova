@@ -76,3 +76,7 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 실행기가 생성한 전용 EC2와 부속 자원의 정리, 로컬 임시 액세스 키 부재, 시험 DB 파일 제거를 확인했다. `aws-current-patched-qualification` 아래 `browser-failback/run.json`, `browser-failback/workspace-user-journey-failback.json`, `aws-source-failback/result.json`의 SHA-256은 각각 `9eadc30f152fa0b11b2b7d4915cdcb2f1bbc44a8e977cff20ae4b47255cb3b1b`, `50bd420ff81686a09e6925010f8448890120ddbdc28030b410cfbe420005b055`, `948bf13da22feb31014d9098e899276741ee6754dff47c115bca2aa33075f5a2`다.
 
 이 실행에서는 EC2를 시작한 뒤 연결 엔드포인트가 준비될 때까지 기다렸다. 다음 실행부터 `5d9c925`의 준비 단계에서 전용 엔드포인트의 소유 계정·네트워크·보안 그룹·상태가 모두 맞아야 EC2를 시작한다. 준비 지연 중 과금되는 컴퓨팅을 먼저 시작하는 구간을 줄이기 위한 변경이다. 단위 시험 9개로 확인했다. [EC2 Instance Connect 엔드포인트 준비 상태](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-ec2-instance-connect-endpoints.html)
+
+## 중간에 끊긴 관측의 이전 근거 발행 차단
+
+`822ede1`에서 1초 간격으로 수집하는 실제 mTLS Prometheus와 TLS PostgreSQL을 사용했다. 허용 간격 2,100ms인 관측 구간에서 목적지 카운터와 경보 평가 표본을 잠시 누락시킨 뒤 수집을 복구했다. 마지막 표본은 정상이고 활성 경보는 없었지만 두 표본의 최대 간격이 기준을 넘어 근거 발행을 거부했다. 실제 수집 시험 2개, Python 단위 시험 36개, 콘솔 시험 176개를 통과했고 전용 DB를 제거했다. `bounded-scrape-window/results/run.json`의 SHA-256은 `909a81535ebbd61c4a36cd5c9f8bc57920f82a1882911127169d857eeb5b42c7`이다.
