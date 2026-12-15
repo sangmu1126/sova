@@ -23,7 +23,8 @@ from sova.domain.contracts import ContractError
 API = "https://compute.googleapis.com/compute/v1"
 _LEGACY_API = "https://www.googleapis.com/compute/v1"
 _NAME = re.compile(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?")
-_RULE_FIELDS = {"hostRules", "pathMatchers", "defaultRouteAction", "defaultUrlRedirect", "headerAction"}
+_RULE_FIELDS = {"hostRules", "pathMatchers", "defaultRouteAction", "defaultUrlRedirect", "headerAction",
+                "defaultCustomErrorResponsePolicy"}
 
 
 class UrlMapRoute:

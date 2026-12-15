@@ -430,6 +430,7 @@ def test_consistent_http_responses_do_not_verify_a_url_map_that_changed_during_s
     {"defaultService": MAP_BACKENDS["source"].replace("/global/", "/regions/us-central1/")},
     {"defaultService": MAP_SCOPE + "/backendBuckets/source"},
     {"defaultUrlRedirect": {"httpsRedirect": True}},
+    {"defaultCustomErrorResponsePolicy": {"errorResponseRules": [{"matchResponseCodes": ["4xx"]}]}},
     {"headerAction": {"requestHeadersToRemove": ["x-forwarded-for"]}},
     {"selfLink": MAP.replace(PROJECT, "other-project")},
 ])
