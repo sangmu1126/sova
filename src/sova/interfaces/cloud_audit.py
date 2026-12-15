@@ -27,15 +27,15 @@ def registration(path, expected_digest):
         raise ContractError("Audit registration object required")
     shared = {"provider", "tenant_id", "application_id", "collector_id", "lookback_minutes", "resources"}
     provider = document.get("provider")
-    details = {"account_id", "region"} if provider == "aws" else {"project"}
-    if provider not in ("aws", "gcp") or set(document) != shared | details:
+    provider_fields = {"aws": {"account_id", "region"}, "gcp": {"project"}, "azure": {"subscription_id"}}
+    if type(provider) is not str or provider not in provider_fields or set(document) != shared | provider_fields[provider]:
         raise ContractError("Exact cloud audit registration fields required")
     if provider == "aws":
         if not re.fullmatch(r"[0-9]{12}", identifier(document["account_id"], limit=12)):
             raise ContractError("Registered AWS account required")
         if not re.fullmatch(r"[a-z]{2}(?:-[a-z][a-z0-9]*)+-[1-9][0-9]*", identifier(document["region"], limit=40)):
             raise ContractError("Registered AWS region required")
-    elif not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", identifier(document["project"], limit=30)):
+    elif provider == "gcp" and not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", identifier(document["project"], limit=30)):
         raise ContractError("Registered Google Cloud project required")
     for field in ("tenant_id", "application_id", "collector_id"):
         identifier(document[field], field, limit=160 if field == "collector_id" else 256)
@@ -48,6 +48,12 @@ def registration(path, expected_digest):
             raise ContractError("Expected registered environment and resource UID")
         identifier(binding[0], "environment_id")
         identifier(binding[1], "resource_uid")
+    if provider == "azure":
+        from sova.adapters.azure_activity_collector import activity_resource
+
+        paths = {activity_resource(document["subscription_id"], name) for name in resources}
+        if len(paths) != len(resources):
+            raise ContractError("Azure Activity Log resource registrations must be distinct")
     return document
 
 
@@ -90,6 +96,13 @@ def provider_collector(document, aws_profile, options):
             raise ContractError("Audit reader AWS account does not match its registration")
         return AwsCloudTrailCollector(cloudtrail=session.client("cloudtrail", config=limits), **options)
 
+    if document["provider"] == "azure":
+        from sova.adapters.azure_activity_collector import AzureActivityCollector
+
+        if aws_profile is not None:
+            raise ContractError("AWS profile cannot be used for an Azure Activity Log reader")
+        return AzureActivityCollector(subscription_id=document["subscription_id"], **options)
+
     from sova.adapters.gcp_audit_log_collector import GcpAuditLogCollector
     from sova.adapters.gcp_rest import GcpRest
 
@@ -98,19 +111,26 @@ def provider_collector(document, aws_profile, options):
     return GcpAuditLogCollector(rest=GcpRest.default(document["project"]), **options)
 
 
-def collect(path, expected_digest, dsn_path, *, aws_profile=None):
+def collect(path, expected_digest, dsn_path, *, aws_profile=None, azure_token_file=None):
     from sova.adapters.postgres_change_feed import PostgresExternalChangeObserver
 
     stage = "registration"
     try:
         document = registration(path, expected_digest)
+        provider = document["provider"]
+        if (provider == "azure") != (azure_token_file is not None):
+            raise ContractError("An Azure ARM token file is required exactly for Azure Activity Logs")
         feed = PostgresExternalChangeObserver(connection_factory(dsn_path))
         options = {key: document[key] for key in ("tenant_id", "application_id", "collector_id", "resources")}
-        provider = document["provider"]
         stage = "database_binding"
         feed.require_bindings(provider=provider, **options)
         options.update(feed=feed, clock=lambda: datetime.now(UTC), lookback=timedelta(minutes=document["lookback_minutes"]))
         stage = "provider_connection"
+        if provider == "azure":
+            from sova.adapters.azure_arm_inventory import ARM_SCOPE, AzureFileCredential
+
+            options.update(credential=AzureFileCredential(azure_token_file, ARM_SCOPE),
+                           authorize=lambda: registration(path, expected_digest) == document)
         collector = provider_collector(document, aws_profile, options)
         stage = "inventory_and_append"
         counts = Counter(str(event.kind) for event in collector.poll())

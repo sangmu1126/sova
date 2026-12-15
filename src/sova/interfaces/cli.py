@@ -107,10 +107,11 @@ def main(argv=None):
     vault = commands.add_parser("observe-azure-vault-secret", help="Compare one registered Key Vault version without returning its value")
     for option in ("registration", "registration-sha256", "arm-token-file", "vault-token-file", "ca-file", "comparison-key-file"):
         vault.add_argument("--" + option, required=True)
-    audit = commands.add_parser("collect-cloud-audit", help="Append scoped AWS or Google Cloud audit observations")
+    audit = commands.add_parser("collect-cloud-audit", help="Append scoped AWS, Google Cloud or Azure audit observations")
     for option in ("registration", "registration-sha256", "dsn-file"):
         audit.add_argument("--" + option, required=True)
     audit.add_argument("--aws-profile")
+    audit.add_argument("--azure-token-file")
     tls_probe = commands.add_parser(
         "observe-postgres-tls", help="Measure a registered PostgreSQL TLS peer for an independent verifier",
     )
@@ -132,7 +133,7 @@ def main(argv=None):
 
             try:
                 result = collect(args.registration, args.registration_sha256, args.dsn_file,
-                                 aws_profile=args.aws_profile)
+                                 aws_profile=args.aws_profile, azure_token_file=args.azure_token_file)
             except AuditCollectionIncomplete as error:
                 print(f"Sova: cloud audit collection incomplete at {error.stage}; coverage remains unknown", file=sys.stderr)
                 return 2

@@ -66,6 +66,7 @@ MIGRATIONS = (
     "postgres_external_change_observers_v1.sql",
     "postgres_external_change_observers_v2.sql",
     "postgres_ai_dispatch_input_v1.sql",
+    "postgres_external_change_observers_v3.sql",
 )
 # (table, columns) the runtime role may UPDATE; None means the whole row.
 RUNTIME_UPDATES = (
@@ -170,7 +171,7 @@ def grant_external_change_observer(conn, role, *, tenant_id, application_id, env
                                    resource_uid, collector_id, provider, expires_at):
     """Bind a dedicated audit login to one append-only provider observation scope."""
     identifier(role, "role", limit=63)
-    if len(role.encode()) > 63 or provider not in ("aws", "gcp"):
+    if len(role.encode()) > 63 or provider not in ("aws", "gcp", "azure"):
         raise ContractError("A supported provider and dedicated observation login are required")
     binding = (identifier(tenant_id, "tenant_id"), identifier(application_id, "application_id"),
                identifier(environment_id, "environment_id"), identifier(resource_uid, "resource_uid"),

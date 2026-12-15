@@ -139,3 +139,74 @@ def test_role_drift_and_binding_revocation_stop_the_existing_login(observers):
         admin.execute("DELETE FROM sova_change_observation.bindings WHERE tenant_id=%s", (event.tenant_id,))
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         writer.record(event, collector_id="audit-source")
+
+
+def test_azure_activity_is_bound_and_deduplicated_in_the_native_ledger(observers, tmp_path, monkeypatch):
+    import json
+    from hashlib import sha256
+
+    import httpx
+
+    from sova.adapters.azure_arm_inventory import ARM_SCOPE
+    from sova.interfaces import cloud_audit
+
+    dsn, _, gcp_role, _, reader, event = observers
+    subscription = "12345678-1234-4234-8234-123456789abc"
+    resource = f"/subscriptions/{subscription}/resourceGroups/audit-test/providers/Microsoft.Compute/virtualMachines/peer"
+    role = "azure_observer_" + uuid4().hex
+    received = []
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT").format(sql.Identifier(role)))
+    try:
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            schema.grant_external_change_observer(
+                admin, role, tenant_id=event.tenant_id, application_id="orders", environment_id="azure-target",
+                resource_uid="azure-peer", collector_id="azure-audit", provider="azure",
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+        applied = {"provider": "azure", "subscription_id": subscription, "tenant_id": event.tenant_id,
+                   "application_id": "orders", "collector_id": "azure-audit", "lookback_minutes": 10,
+                   "resources": {resource: ["azure-target", "azure-peer"]}}
+        token, config, db = (tmp_path / name for name in ("arm.json", "audit.json", "runtime.dsn"))
+        timestamp = datetime.now(UTC) - timedelta(seconds=2)
+        token.write_text(json.dumps({"scope": ARM_SCOPE, "token": "w" * 64, "expires_on": int(timestamp.timestamp()) + 180}))
+        config.write_text(json.dumps(applied))
+        db.write_text(psycopg.conninfo.make_conninfo(dsn, user=gcp_role))
+        for path in (token, config, db):
+            path.chmod(0o600)
+        pin = sha256(config.read_bytes()).hexdigest()
+
+        def azure(request):
+            received.append(request.url.host)
+            data = {"value": [{"eventDataId": "12345678-1234-4234-8234-000000000001",
+                               "subscriptionId": subscription, "resourceId": resource,
+                               "eventTimestamp": timestamp.isoformat(), "status": {"value": "Succeeded"},
+                               "operationName": {"value": "Microsoft.Authorization/roleAssignments/write"},
+                               "claims": {"fixture": "private ARM claims"}}]}
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps(data).encode()))
+
+        real_provider = cloud_audit.provider_collector
+        monkeypatch.setattr(cloud_audit, "provider_collector", lambda config, profile, options:
+                            real_provider(config, profile, {**options, "transport": httpx.MockTransport(azure)}))
+        with pytest.raises(cloud_audit.AuditCollectionIncomplete) as wrong_scope:
+            cloud_audit.collect(config, pin, db, azure_token_file=token)
+        assert wrong_scope.value.stage == "database_binding" and not received
+        db.write_text(psycopg.conninfo.make_conninfo(dsn, user=role))
+        result = cloud_audit.collect(config, pin, db, azure_token_file=token)
+        assert result == {"provider": "azure", "new_observations": 1, "counts_by_kind": {"policy": 1},
+                          "coverage": "UNKNOWN", "observational_only": True, "authorizes_execution": False}
+        assert cloud_audit.collect(config, pin, db, azure_token_file=token)["new_observations"] == 0
+        entries = reader.events(application_id="orders", environments=("azure-target",), since=timestamp)
+        assert len(entries) == 1 and entries[0].kind == ChangeKind.POLICY
+        assert entries[0].subject == "azure-peer" and "private ARM claims" not in repr(entries)
+        assert reader.watermarks(("azure-target",)) == ()
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            admin.execute("DELETE FROM sova_change_observation.bindings WHERE role_id=(SELECT oid FROM pg_roles WHERE rolname=%s)", (role,))
+        with pytest.raises(cloud_audit.AuditCollectionIncomplete) as revoked:
+            cloud_audit.collect(config, pin, db, azure_token_file=token)
+        assert revoked.value.stage == "database_binding" and len(received) == 2
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            admin.execute("DELETE FROM sova_change_observation.bindings WHERE role_id=(SELECT oid FROM pg_roles WHERE rolname=%s)", (role,))
+            admin.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
