@@ -137,7 +137,7 @@ class AWSPeer:
             "vpc": [r["VpcId"] for r in api.describe_vpcs(Filters=self.filters)["Vpcs"]],
         }
 
-    def provision(self, image):
+    def provision(self, image, *, managed_database=False):
         api = self.ec2
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.key)],
                        timeout=10, check=True)
@@ -151,8 +151,11 @@ install -m 0600 -o {CLIENT_USER} -g {CLIENT_USER} /tmp/sova-public-key /home/{CL
 printf '%s\\n' '{CLIENT_USER} ALL=(root) NOPASSWD: ALL' >/etc/sudoers.d/90-sova-qualification
 chmod 0440 /etc/sudoers.d/90-sova-qualification
 ssh-keygen -A""")
-        vpc = api.create_vpc(CidrBlock=CIDR, TagSpecifications=self.tags("vpc"))["Vpc"]["VpcId"]
+        vpc = api.create_vpc(CidrBlock="10.239.91.0/26" if managed_database else CIDR,
+                             TagSpecifications=self.tags("vpc"))["Vpc"]["VpcId"]
         api.modify_vpc_attribute(VpcId=vpc, EnableDnsSupport={"Value": True})
+        if managed_database:
+            api.modify_vpc_attribute(VpcId=vpc, EnableDnsHostnames={"Value": True})
         subnet = api.create_subnet(VpcId=vpc, CidrBlock=CIDR,
                                    TagSpecifications=self.tags("subnet"))["Subnet"]["SubnetId"]
         gateway = api.create_internet_gateway(TagSpecifications=self.tags("internet-gateway"))["InternetGateway"]["InternetGatewayId"]
