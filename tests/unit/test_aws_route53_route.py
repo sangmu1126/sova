@@ -24,6 +24,8 @@ class R53:
                                             {"Value": self.configured}]}]}
 
     def test_dns_answer(self, **_):
+        if self.answered is None:
+            return {"ResponseCode": "NXDOMAIN", "RecordData": []}
         return {"ResponseCode": "NOERROR", "RecordData": [self.answered]}
 
     def change_resource_record_sets(self, *, HostedZoneId, ChangeBatch):
@@ -70,6 +72,77 @@ def test_a_record_changed_in_between_is_refused():
     r._record = lambda: stale
     with pytest.raises(ContractError, match="changed in between"):
         r.set("tgt")
+
+
+def test_an_authoritatively_empty_name_can_be_registered():
+    r53 = R53(None, None)
+    r = route(r53)
+    r.set("src")
+    assert [change["Action"] for change in r53.batches[0]] == ["CREATE"]
+    assert r.get() == "src"
+
+
+def test_a_pending_owned_change_never_starts_a_second_change():
+    r53 = R53(SIDES["src"], SIDES["src"])
+    r = route(r53)
+    r.last_change = "C1"
+    r53.get_change = lambda **_: {"ChangeInfo": {"Status": "PENDING"}}
+    assert r.get() is None
+    with pytest.raises(ContractError, match="precondition"):
+        r.set("tgt")
+    assert r53.batches == []
+
+
+@pytest.mark.parametrize("configured,answered", [
+    (SIDES["src"], SIDES["tgt"]),
+    ("192.0.2.99", "192.0.2.99"),
+    (None, SIDES["src"]),
+    (SIDES["src"], None),
+])
+def test_unconfirmed_route_never_changes(configured, answered):
+    r53 = R53(configured, answered)
+    r = route(r53)
+    assert r.get() is None
+    with pytest.raises(ContractError, match="precondition"):
+        r.set("tgt")
+    assert r53.batches == []
+
+
+@pytest.mark.parametrize("extra", [
+    {"SetIdentifier": "a", "Weight": 1},
+    {"HealthCheckId": "123"},
+    {"AliasTarget": {"DNSName": "upstream.example.test."}},
+    {"MultiValueAnswer": True},
+    {"ResourceRecords": [{"Value": SIDES["src"]}, {"Value": SIDES["tgt"]}]},
+])
+def test_non_simple_record_neither_qualifies_nor_changes(extra):
+    r53 = R53(SIDES["src"], SIDES["src"])
+    r = route(r53)
+    record = {**r._record(), **extra}
+    r53.list_resource_record_sets = lambda **_: {"ResourceRecordSets": [record]}
+    assert r.observe()["reason"] == "unsupported_record"
+    assert r.get() is None
+    with pytest.raises(ContractError, match="simple Route 53 A"):
+        r.set("tgt")
+    assert r53.batches == []
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_multiple_matching_records_never_change(truncated):
+    r53 = R53(SIDES["src"], SIDES["src"])
+    r = route(r53)
+    record = r._record()
+    second = {**record, "ResourceRecords": [{"Value": SIDES["tgt"]}]}
+    page = {"ResourceRecordSets": [record, second]}
+    if truncated:
+        page = {"ResourceRecordSets": [record], "IsTruncated": True,
+                "NextRecordName": record["Name"], "NextRecordType": "A",
+                "NextRecordIdentifier": "weighted-tgt"}
+    r53.list_resource_record_sets = lambda **_: page
+    assert r.get() is None
+    with pytest.raises(ContractError, match="Multiple Route 53"):
+        r.set("tgt")
+    assert r53.batches == []
 
 
 @pytest.mark.parametrize("kwargs", [{"zone_id": "z!"}, {"name": "not a name"},

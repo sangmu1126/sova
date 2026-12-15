@@ -1,7 +1,7 @@
 """Route store on Amazon Route 53: the DNS name clients use points at one side.
 
 A data adapter's ``commit_route`` writes to a route store (``get``/``set``).
-``Route53Route`` keeps one record in a hosted zone pointing at one side's
+``Route53Route`` keeps one simple A record in a public hosted zone pointing at one side's
 address and answers ``get`` from what Route 53 answers for the name now:
 
 * ``set`` swaps the record atomically: one change batch deletes the record
@@ -26,6 +26,11 @@ from sova.domain.contracts import ContractError
 _ZONE = re.compile(r"[A-Z0-9]{1,32}")
 _NAME = re.compile(r"(?=.{1,253}\.?$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?")
 _IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)")
+_SIMPLE_ADDRESS_FIELDS = {"Name", "Type", "TTL", "ResourceRecords"}
+
+
+class _UnsupportedRouteRecord(ContractError):
+    pass
 
 
 class Route53Route:
@@ -50,12 +55,28 @@ class Route53Route:
         self.last_change = None
 
     def _record(self):
-        found = self.r53.list_resource_record_sets(
+        page = self.r53.list_resource_record_sets(
             HostedZoneId=self.zone, StartRecordName=self.name, StartRecordType="A",
-            MaxItems="1")["ResourceRecordSets"]
-        if found and found[0]["Name"] == self.name and found[0]["Type"] == "A":
-            return found[0]
-        return None
+            MaxItems="2")
+        matches = [record for record in page["ResourceRecordSets"]
+                   if record["Name"].lower() == self.name and record["Type"] == "A"]
+        if page.get("IsTruncated") and (page.get("NextRecordName", "").lower(),
+                                       page.get("NextRecordType")) == (self.name, "A"):
+            raise _UnsupportedRouteRecord("Multiple Route 53 records match the route")
+        if not matches:
+            return None
+        if len(matches) != 1:
+            raise _UnsupportedRouteRecord("Multiple Route 53 records match the route")
+        record = matches[0]
+        addresses = record.get("ResourceRecords")
+        ttl = record.get("TTL")
+        if (set(record) != _SIMPLE_ADDRESS_FIELDS or type(ttl) is not int
+                or not 1 <= ttl <= 86400 or type(addresses) is not list
+                or len(addresses) != 1 or type(addresses[0]) is not dict
+                or set(addresses[0]) != {"Value"} or type(addresses[0]["Value"]) is not str
+                or not _IPV4.fullmatch(addresses[0]["Value"])):
+            raise _UnsupportedRouteRecord("Only a simple Route 53 A record with one IPv4 address is supported")
+        return record
 
     def _answer(self):
         answer = self.r53.test_dns_answer(HostedZoneId=self.zone, RecordName=self.name,
@@ -63,10 +84,13 @@ class Route53Route:
         return answer.get("ResponseCode"), sorted(answer.get("RecordData", ()))
 
     def observe(self):
-        in_sync = self.last_change is None or self.r53.get_change(
-            Id=self.last_change)["ChangeInfo"]["Status"] == "INSYNC"
+        in_sync = self._in_sync()
         code, data = self._answer()
-        record = self._record()
+        try:
+            record = self._record()
+        except _UnsupportedRouteRecord:
+            return {"route": None, "answer": data, "configured": None, "response_code": code,
+                    "change_in_sync": in_sync, "ttl": None, "reason": "unsupported_record"}
         configured = sorted(r["Value"] for r in (record or {}).get("ResourceRecords", ()))
         # A side only when what is configured and what is answered agree on it:
         # right after any change, someone else's included, they can differ.
@@ -79,14 +103,25 @@ class Route53Route:
     def get(self):
         return self.observe()["route"]
 
+    def _in_sync(self):
+        return self.last_change is None or self.r53.get_change(
+            Id=self.last_change)["ChangeInfo"]["Status"] == "INSYNC"
+
     def set(self, ref):
         if ref not in self.sides:
             raise ContractError("Unknown route side")
         current = self._record()
+        code, answer = self._answer()
+        if current is None:
+            confirmed = code in {"NXDOMAIN", "NOERROR"} and not answer
+        else:
+            address = current["ResourceRecords"][0]["Value"]
+            confirmed = code == "NOERROR" and answer == [address] and address in self.sides.values()
+        if not confirmed or not self._in_sync():
+            raise ContractError("Route 53 precondition failed: configured and authoritative routes do not match a registered side or an empty name")
         wanted = {"Name": self.name, "Type": "A", "TTL": self.ttl,
                   "ResourceRecords": [{"Value": self.sides[ref]}]}
-        if current is not None and current.get("ResourceRecords") == wanted["ResourceRecords"] \
-                and current.get("TTL") == self.ttl:
+        if current == wanted:
             return  # already pointing there
         changes = ([{"Action": "DELETE", "ResourceRecordSet": current}] if current else [])
         changes.append({"Action": "CREATE", "ResourceRecordSet": wanted})

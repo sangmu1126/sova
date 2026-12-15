@@ -27,7 +27,7 @@ def command(adapter):
         datetime.now(UTC) + timedelta(minutes=10), "{}")
 
 
-def test_commit_route_switches_the_dns_name_at_the_authoritative_servers(hosted_zone):
+def test_commit_route_switches_the_dns_name_at_the_authoritative_servers(hosted_zone, monkeypatch):
     record = "orders." + hosted_zone["name"]
     zone = hosted_zone
     route = Route53Route(zone["r53"], zone_id=zone["id"], name=record, sides=SIDES, ttl=60)
@@ -38,6 +38,8 @@ def test_commit_route_switches_the_dns_name_at_the_authoritative_servers(hosted_
         "postgres-offline-copy", connect=lambda database: None, source_db="orders_src",
         target_db="orders_tgt", app_role="orders_app", tables=(("orders", "id"),),
         schema_sql="", route=route)
+    # This case isolates real DNS. The database gate has its own integration suite.
+    monkeypatch.setattr(adapter, "_check_activate_target", lambda: (True, {}))
     cmd = command(adapter)
     adapter.validate(cmd)
     adapter.apply(cmd)
@@ -61,7 +63,10 @@ def test_a_change_made_in_between_is_refused_and_an_outside_change_reads_unknown
             "Name": record + ".", "Type": "A", "TTL": 60,
             "ResourceRecords": [{"Value": "192.0.2.99"}]}}]})
     assert route.get() is None  # neither side: the name serves something else
-    route._record = lambda: stale  # a switch prepared from the earlier read
+    with pytest.raises(ContractError, match="precondition"):
+        route.set("orders_tgt")
+    route._record = lambda: stale  # a switch prepared before the outside change
+    route._answer = lambda: ("NOERROR", [SIDES["orders_src"]])
     with pytest.raises(ContractError, match="changed in between"):
         route.set("orders_tgt")
     adapter = PostgresOfflineCopyAdapter(
