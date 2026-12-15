@@ -105,6 +105,15 @@ def _report(reference, scope, policy, started_at, ended_at, rows):
     return summarize_request_window(private, sha256(private).hexdigest(), reference, scope, policy), private
 
 
+def _check_launch(index, scheduled, sent, end, tolerance, *, awake=None):
+    if scheduled <= sent <= scheduled + tolerance and sent < end:
+        return
+    timing = f"slot={index} delay_ns={sent - scheduled} budget_ns={tolerance}"
+    if awake is not None:
+        timing += f" scheduler_delay_ns={awake - scheduled} task_delay_ns={sent - awake}"
+    raise ContractError(f"A request missed the independently registered measurement schedule ({timing})")
+
+
 def measure_request_window(reference, scope, policy, *, requests, probe):
     """Call a registered client probe on a fixed schedule using a monotonic clock.
 
@@ -124,8 +133,7 @@ def measure_request_window(reference, scope, policy, *, requests, probe):
         if remaining > 0:
             sleep(remaining / 1_000_000_000)
         sent = monotonic_ns()
-        if not scheduled <= sent <= scheduled + maximum_delay or sent >= end:
-            raise ContractError("A request missed the independently registered measurement schedule")
+        _check_launch(index, scheduled, sent, end, maximum_delay)
         success = probe()
         completed = monotonic_ns()
         if type(success) is not bool or not sent <= completed <= end:
@@ -149,10 +157,9 @@ async def measure_parallel_window(reference, scope, policy, *, requests, probe):
     rows = [None] * requests
     running = set()
 
-    async def sample(index, due):
+    async def sample(index, due, awake):
         sent = monotonic_ns()
-        if not due <= sent <= due + tolerance or sent >= end:
-            raise ContractError("A request missed the independently registered measurement schedule")
+        _check_launch(index, due, sent, end, tolerance, awake=awake)
         success = await probe()
         finished = monotonic_ns()
         if type(success) is not bool or not sent <= finished <= end:
@@ -164,13 +171,14 @@ async def measure_parallel_window(reference, scope, policy, *, requests, probe):
             due = started + (index * duration) // requests
             while (remaining := due - monotonic_ns()) > 0:
                 await asyncio.sleep(remaining / 1_000_000_000)
+            awake = monotonic_ns()
             completed = {task for task in running if task.done()}
             for task in completed:
                 task.result()
             running.difference_update(completed)
             if len(running) >= concurrency:
                 raise ContractError("An arrival could not be offered within the registered concurrency")
-            running.add(asyncio.create_task(sample(index, due)))
+            running.add(asyncio.create_task(sample(index, due, awake)))
         await asyncio.gather(*running)
     finally:
         for task in running:
