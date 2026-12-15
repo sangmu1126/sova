@@ -59,6 +59,7 @@ pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 def scraped_canaries(tmp_path, image, scopes, revisions):
     counts = dict.fromkeys(revisions, 0)
     changes, stop, pause_target = Lock(), Event(), Event()
+    target_alert = Event()
     tls_dir = tmp_path / "telemetry-scrape-tls"
     tls_dir.mkdir(mode=0o700)
     certificates(tls_dir, peer_hostname="host.docker.internal")
@@ -77,6 +78,10 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
                                 "http_response_status_code": "200",
                             }) + "} " + str(counts[name]),
                         ))
+                        if name == "target" and target_alert.is_set():
+                            lines.append("ALERTS{" + label_matchers(labels | {
+                                "alertname": "SovaSampledHealthErrors", "alertstate": "firing",
+                            }) + "} 1")
                     response, status = ("\n".join(lines) + "\n").encode(), 200
                 elif self.path in ("/source", "/target"):
                     counts[self.path[1:]] += 1
@@ -117,7 +122,7 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
             with queue_prometheus(tmp_path, image, tls_dir, port, {}) as (expect, backend, _, __):
                 expect("up", "1")
                 policy_file = private_file(tmp_path / "prometheus.json", canonical_json(backend))
-                yield policy_file, tls_dir, counts, changes, pause_target
+                yield policy_file, tls_dir, counts, changes, pause_target, target_alert
         finally:
             stop.set()
             emitter.join(timeout=4)
@@ -135,7 +140,7 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
     revisions = {"source": "a" * 64, "target": "b" * 64}
     issue = datetime.now(UTC) - timedelta(seconds=1)
     deadline = issue + timedelta(minutes=3)
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, tls_dir, counts, changes, pause_target):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, tls_dir, counts, changes, pause_target, target_alert):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
             "window_seconds": 3, "minimum_successes": 1,
@@ -294,6 +299,24 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                 assert qualification(resend) == 2
                 assert capsys.readouterr().out == ""
 
+            def alert_during_measurement(seconds):
+                began = monotonic()
+                target_alert.set()
+                sleep(1.3)
+                target_alert.clear()
+                sleep(max(0, seconds - (monotonic() - began)))
+
+            alert_report = tmp_path / "private-cleared-alert.json"
+            with monkeypatch.context() as patch:
+                patch.setattr(telemetry_capture, "sleep", alert_during_measurement)
+                assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                      "--output", str(alert_report)]) == 3
+            assert json.loads(capsys.readouterr().out)["window"] is None
+            measured = json.loads(alert_report.read_text())
+            final_target = next(row for row in measured["last_frame"]["workloads"] if row["environment_id"] == "target")
+            assert final_target["alerts"] == {"evaluation": "observed", "active": []}
+            assert final_target["alerts_clear_during_window"] is False
+
 
 def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, http_business, now, tmp_path, capsys):
     image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
@@ -302,7 +325,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     source, target = profiles()
     revisions = {"source": "a" * 64, "target": "b" * 64}
     scopes = {}
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
             "environments": {profile.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}

@@ -54,11 +54,12 @@ def _counts(frame, bindings, *, final=False):
         raise ContractError("Two registered workload observations required")
     counts = {}
     for row in frame["workloads"]:
-        fields = {"counter_history"} if final else set()
+        fields = {"counter_history", "alerts_clear_during_window"} if final else set()
         if (type(row) is not dict or set(row) - {"query_route"} != fields | {
             "environment_id", "resource_id", "deployment_digest", "status", "counts", "alerts",
         } or row["status"] != "observed" or row.get("query_route") not in (None, "fallback")
-                or row["alerts"] != {"evaluation": "observed", "active": []}):
+                or row["alerts"] != {"evaluation": "observed", "active": []}
+                or (final and row["alerts_clear_during_window"] is not True)):
             raise ContractError("All scoped counters and alert evaluations must be current")
         key = (row["environment_id"], row["resource_id"], row["deployment_digest"])
         if key not in bindings or key in counts or type(row["counts"]) is not list or not 1 <= len(row["counts"]) <= 16:

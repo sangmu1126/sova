@@ -11,7 +11,8 @@ from qualification_postgres import certificates
 
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.service.prometheus_samples import (
-    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _TIME_LABEL, _context, _counter_history, _observe, _query, _queue_values, _series,
+    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _TIME_LABEL, _alert_history_selector, _alerts_clear_over_window,
+    _context, _counter_history, _observe, _query, _queue_values, _series,
     read_prometheus_samples,
     sampled_health_labels,
 )
@@ -95,6 +96,27 @@ def test_counter_matrix_spans_the_baseline_and_preserves_midwindow_resets():
     ):
         with pytest.raises(ContractError):
             _counter_history(bad, LABELS, moment - 2, moment)
+
+
+def test_alert_history_requires_current_evaluation_and_rejects_a_cleared_scoped_alert():
+    moment = NOW.timestamp()
+    evaluator = {"metric": LABELS | {"__name__": "sova_health_alert_evaluation"},
+                 "values": [[moment - 3, "1"], [moment - 1, "1"], [moment, "1"]]}
+    fired = {"metric": LABELS | {"__name__": "ALERTS", "alertname": "SovaSampledHealthErrors", "alertstate": "firing"},
+             "values": [[moment - 1, "1"]]}
+
+    def clear(*rows):
+        matrix = {"status": "success", "data": {"resultType": "matrix", "result": list(rows)}}
+        return _alerts_clear_over_window(matrix, LABELS, moment - 2, moment)
+
+    assert "ALERTS" in _alert_history_selector(LABELS, 18) and _alert_history_selector(LABELS, 18).endswith("[18s]")
+    assert clear(evaluator)
+    assert not clear(evaluator, fired)
+    assert not clear(evaluator | {"values": [[moment - 3, "1"], [moment - 1, "0"], [moment, "1"]]})
+    assert not clear(evaluator | {"values": [[moment - 1, "1"], [moment, "1"]]})
+    assert not clear(fired)
+    with pytest.raises(ContractError, match="ambiguous"):
+        clear(evaluator, evaluator)
 
 
 def test_health_alerts_cannot_be_reported_without_a_valid_evaluator_or_across_scope():

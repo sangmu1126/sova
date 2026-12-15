@@ -36,6 +36,7 @@ def frames():
     start, end = frame(now - timedelta(seconds=3), 5), frame(now - timedelta(seconds=1), 7)
     for row in end["workloads"]:
         row["counter_history"] = [{"http_status": 200, "sampled_counts": [5, 6, 7]}]
+        row["alerts_clear_during_window"] = True
     return program, policy, start, end, now
 
 
@@ -57,7 +58,8 @@ def test_window_binds_both_measurements_and_has_a_short_lifetime(frames):
 
 
 @pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",
-                                  "no-traffic", "firing-alert", "no-alert-evaluation", "recovered-reset", "missing-history"])
+                                  "no-traffic", "firing-alert", "no-alert-evaluation", "recovered-reset", "missing-history",
+                                  "alert-between-frames"])
 def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames, case):
     program, policy, start, end, now = frames
     latest = deepcopy(end)
@@ -81,6 +83,8 @@ def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames
         workload["deployment_digest"] = "f" * 64
     elif case == "firing-alert":
         workload["alerts"]["active"] = [{"name": "SovaSampledHealthErrors", "state": "firing"}]
+    elif case == "alert-between-frames":
+        workload["alerts_clear_during_window"] = False
     else:
         workload["alerts"]["evaluation"] = "unverified"
     with pytest.raises(ContractError):

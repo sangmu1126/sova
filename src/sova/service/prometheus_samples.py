@@ -279,14 +279,19 @@ def _observe(document, labels, requested_at):
     return points, alerts, min(timestamps.values(), default=None)
 
 
-def _counter_history(document, labels, baseline_at, requested_at):
+def _sampled_matrix(document, *, maximum):
     data = document.get("data") if type(document) is dict and document.get("status") == "success" else None
     if (type(data) is not dict or data.get("resultType") != "matrix"
             or document.get("warnings", []) != [] or document.get("infos", []) != []):
-        raise ContractError("Expected an unannotated counter history")
+        raise ContractError("Expected unannotated sampled metric history")
     series = data.get("result")
-    if type(series) is not list or not 1 <= len(series) <= 16:
-        raise ContractError("Counter history exceeds its series limit")
+    if type(series) is not list or not 1 <= len(series) <= maximum:
+        raise ContractError("Sampled history exceeds its series limit")
+    return series
+
+
+def _counter_history(document, labels, baseline_at, requested_at):
+    series = _sampled_matrix(document, maximum=16)
     first_query, last_query = Decimal(str(baseline_at)), Decimal(str(requested_at))
     history = {}
     for row in series:
@@ -320,6 +325,62 @@ def _counter_history(document, labels, baseline_at, requested_at):
     return [{"http_status": status, "sampled_counts": counts} for status, counts in sorted(history.items())]
 
 
+def _alert_history_selector(labels, length):
+    scope = {key: value for key, value in labels.items() if key != "http_route"}
+    routes = "|".join(re.escape(route) for route in (labels["http_route"], ATTACHMENT_ROUTE))
+    return ("{" + label_matchers(scope) + f',http_route=~{json.dumps(routes)},'
+            f'__name__=~"{ALERT_EVALUATION_METRIC}|ALERTS"}}[{length}s]')
+
+
+def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
+    first, last = Decimal(str(baseline_at)), Decimal(str(requested_at))
+    evaluated = clear = False
+    active = False
+    for row in _sampled_matrix(document, maximum=12):
+        if type(row) is not dict or set(row) != {"metric", "values"} or type(row["metric"]) is not dict:
+            raise ContractError("Invalid alert history row")
+        metric, points = row["metric"], row["values"]
+        name, alert, route = metric.get("__name__"), metric.get("alertname"), metric.get("http_route")
+        if (any(metric.get(key) != value for key, value in labels.items() if key != "http_route")
+                or route not in (labels["http_route"], ATTACHMENT_ROUTE)
+                or type(points) is not list or not 1 <= len(points) <= 256):
+            raise ContractError("Alert history does not match the registered workload")
+        if name == "ALERTS":
+            if not ((alert in HEALTH_ALERTS and route == labels["http_route"])
+                    or (alert == ATTACHMENT_ALERT and route == ATTACHMENT_ROUTE)):
+                continue
+            if metric.get("alertstate") not in ("pending", "firing"):
+                raise ContractError("Invalid registered alert history state")
+        elif name != ALERT_EVALUATION_METRIC:
+            raise ContractError("Unexpected metric in the registered alert history")
+        elif route != labels["http_route"]:
+            continue
+        elif evaluated:
+            raise ContractError("Registered alert evaluation series is ambiguous")
+        baseline = None
+        latest = []
+        previous_at = first - _ALERT_WINDOW_SECONDS - 2
+        for point in points:
+            if (type(point) is not list or len(point) != 2 or type(point[0]) not in (int, float)
+                    or type(point[1]) is not str or point[1] not in ("0", "1")):
+                raise ContractError("Invalid alert history sample")
+            when = Decimal(str(point[0]))
+            if not when.is_finite() or not previous_at < when <= last:
+                raise ContractError("Alert samples must be ordered in the requested window")
+            previous_at = when
+            if when <= first:
+                baseline = when, point[1]
+            else:
+                latest.append(point[1])
+        if name == ALERT_EVALUATION_METRIC:
+            evaluated = True
+            clear = (baseline is not None and baseline[0] > first - _ALERT_WINDOW_SECONDS and baseline[1] == "1"
+                     and bool(latest) and all(value == "1" for value in latest))
+        else:
+            active |= "1" in latest
+    return evaluated and clear and not active
+
+
 async def _collect(spec, context, bindings, started, clock, transport, history_since):
     import httpx
 
@@ -349,6 +410,10 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
                     raw_history, _ = await _read_current_route(registered_route, f"{selector}[{seconds}s]", timestamp,
                                                                cutoff=cutoff, clock=clock)
                     history = _counter_history(raw_history, labels, history_since.timestamp(), timestamp)
+                    alert_seconds = ceil((started - history_since).total_seconds()) + _ALERT_WINDOW_SECONDS + 1
+                    alerts_raw, _ = await _read_current_route(registered_route, _alert_history_selector(labels, alert_seconds),
+                        timestamp, cutoff=cutoff, clock=clock)
+                    alerts_clear = _alerts_clear_over_window(alerts_raw, labels, history_since.timestamp(), timestamp)
                 finish = utc(clock())
                 fresh_until = min(deadline, sample_expiry) if sample_expiry is not None else deadline
                 if now <= finish < min(cutoff, fresh_until) and fresh_until - started >= timedelta(milliseconds=1):
@@ -357,6 +422,7 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
                         output["query_route"] = route
                     if history is not None:
                         output["counter_history"] = history
+                        output["alerts_clear_during_window"] = alerts_clear
                     return output, deadline, fresh_until
             except (ContractError, httpx.HTTPError, ValueError, OSError):
                 pass
@@ -386,6 +452,7 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_si
         if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
             row.pop("query_route", None)
             row.pop("counter_history", None)
+            row.pop("alerts_clear_during_window", None)
             row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
                          "alerts": {"evaluation": "unverified", "active": []}}
         elif sample_expiry is not None:
