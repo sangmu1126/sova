@@ -130,9 +130,14 @@ def main():
             finally:
                 for sig in (signal.SIGINT, signal.SIGTERM):
                     signal.signal(sig, signal.SIG_IGN)
-                with ExitStack() as cleanup:
-                    cleanup.callback(finalize_trial, gcp_dir, gcp_record, lambda record: gcp.cleanup(sql, record))
-                    cleanup.callback(finalize_trial, aws_dir, aws_record, aws.cleanup)
+                report["cleanup_started_at"] = now()
+                save(output / "run.json", report)
+                with ThreadPoolExecutor(max_workers=2) as cleanup_pool:
+                    aws_cleanup = cleanup_pool.submit(finalize_trial, aws_dir, aws_record, aws.cleanup)
+                    gcp_cleanup = cleanup_pool.submit(finalize_trial, gcp_dir, gcp_record,
+                                                      lambda record: gcp.cleanup(sql, record))
+                    aws_cleanup.result()
+                    gcp_cleanup.result()
     finally:
         report.update(aws_cleanup_verified=aws_record["cleanup_verified"], gcp_cleanup_verified=gcp_record["cleanup_verified"],
                       cloud_resources_created=aws_record["provisioning_started"] or gcp_record["provisioning_started"],
