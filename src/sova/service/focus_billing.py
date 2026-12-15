@@ -66,13 +66,28 @@ def _charge_window(spec):
     return _timestamp(window["start"]), _timestamp(window["end"])
 
 
+def _previous_source(spec, collected, beginning, charge_window):
+    previous = spec["previous_export"]
+    if type(previous) is not dict or set(previous) != {"file", "file_sha256", "format", "collected_at", "valid_until"}:
+        raise ContractError("Exact historical FOCUS export fields required")
+    if (type(previous["file"]) is not str or not Path(previous["file"]).is_absolute()
+            or previous["file"] == spec["file"] or previous["format"] not in (_CSV_FORMAT, _PROJECTION_FORMAT)):
+        raise ContractError("Historical FOCUS export needs its own private file")
+    digest(previous["file_sha256"])
+    seen, expires = _timestamp(previous["collected_at"]), _timestamp(previous["valid_until"])
+    if (not timedelta(0) < collected - seen <= timedelta(days=31)
+            or not timedelta(0) < expires - seen <= timedelta(days=31)
+            or seen < (charge_window[1] if charge_window is not None else beginning)):
+        raise ContractError("Historical FOCUS capture must precede the current export of the same window")
+
+
 def check_focus_billing_registration(rows):
     if type(rows) is not list or not 1 <= len(rows) <= 3:
         raise ContractError("At most three registered cloud billing extracts are allowed")
     environments, sources = set(), set()
     billing_scopes = defaultdict(list)
     for row in rows:
-        if type(row) is not dict or set(row) - {"format", "charge_window", "environment_tag"} != {
+        if type(row) is not dict or set(row) - {"format", "charge_window", "environment_tag", "previous_export"} != {
             "provider", "provider_name", "environment_id", "file", "file_sha256", "billing_account_id",
             "sub_account_id", "currency", "period_start", "period_end", "collected_at", "valid_until",
             "tenant_tag", "application_tag",
@@ -102,6 +117,8 @@ def check_focus_billing_registration(rows):
                 or pin in sources or not 1 <= (end - start).days <= 35 or collected.date() < start
                 or not timedelta(0) < expires - collected <= timedelta(days=31)):
             raise ContractError("Invalid or duplicate FOCUS export scope")
+        if "previous_export" in row:
+            _previous_source(row, collected, beginning, window)
         environments.add(row["environment_id"])
         sources.add(pin)
         first, last = window or (beginning, ending)
@@ -177,7 +194,7 @@ def _sum_file(spec, scope):
 
 
 def _binding(spec):
-    return {key: item for key, item in spec.items() if key not in {"file", "file_sha256", "format"}}
+    return {key: item for key, item in spec.items() if key not in {"file", "file_sha256", "format", "previous_export"}}
 
 
 class _ByteBudget:
@@ -308,6 +325,28 @@ def _projection(spec, scope):
     return count, billed, effective
 
 
+def _read_source(spec, scope):
+    read = _projection if spec.get("format") == _PROJECTION_FORMAT else _sum_file
+    return read(spec, scope)
+
+
+def _export_change(spec, scope, billed, effective):
+    previous = spec["previous_export"]
+    try:
+        count, old_billed, old_effective = _read_source(_binding(spec) | previous, scope)
+        if not count:
+            return {"state": "unavailable", "reason": "previous_export_without_matching_charges"}
+    except (ContractError, ValueError, csv.Error):
+        return {"state": "unavailable", "reason": "previous_export_unverified"}
+    with localcontext() as context:
+        context.prec = 48
+        billed_delta = Decimal(billed) - Decimal(old_billed)
+        effective_delta = Decimal(effective) - Decimal(old_effective)
+    return {"state": "compared", "previous_collected_at": _timestamp(previous["collected_at"]).isoformat(),
+            "prior_file_sha256": previous["file_sha256"], "billed_cost_delta": format(billed_delta, "f"),
+            "effective_cost_delta": format(effective_delta, "f")}
+
+
 def read_focus_billing(specs, scope, now):
     sources = []
     for spec in specs:
@@ -323,11 +362,13 @@ def read_focus_billing(specs, scope, now):
             frame.update(state="expired")
         elif collected <= now:
             try:
-                read = _projection if spec.get("format") == _PROJECTION_FORMAT else _sum_file
-                count, billed, effective = read(spec, scope)
+                count, billed, effective = _read_source(spec, scope)
                 if count:
                     frame.update(state="observed", currency=spec["currency"], matched_rows=count,
                                  billed_cost=billed, effective_cost=effective, file_sha256=spec["file_sha256"])
+                    if "previous_export" in spec:
+                        frame.update(collected_at=collected.isoformat(), export_change=_export_change(
+                            spec, scope, billed, effective))
                 else:
                     frame["reason"] = "no_matching_charge_rows"
             except (ContractError, ValueError, csv.Error):

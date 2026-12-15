@@ -1,5 +1,6 @@
 import csv
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 import hashlib
 from io import StringIO
 import json
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sova.domain.contracts import ContractError
+from sova.domain.contracts import ContractError, canonical_json
 from sova.domain.costs import COST_CATEGORIES, TRANSITION_CATEGORIES
 from sova.service.direct_cloud_reads import RATE_PROFILES
 from sova.service.operational_reads import OperationalReadModels
@@ -189,6 +190,54 @@ def test_focus_exports_keep_currency_charge_basis_and_scope_distinct(focus_billi
     assert "private-" not in json.dumps(result)
     assert "focus_billing" not in reader.read("other", "orders")
     assert "focus_billing" not in reader.read("tenant", "other")
+
+
+@pytest.mark.parametrize("case", ["credit", "unchanged", "changed-file", "other-scope", "later-capture"])
+def test_focus_compares_the_same_registered_scope_to_a_retained_export(focus_billing, tmp_path, case):
+    from sova.service.focus_billing import compile_focus_projection, publish_projection
+
+    entry, source = focus_billing
+    original = source("aws", "Amazon Web Services", "USD")
+    old_seen = NOW - timedelta(days=1)
+    old = original | {"collected_at": old_seen.isoformat(),
+                      "valid_until": (old_seen + timedelta(hours=1)).isoformat()}
+    scope = ("other", "orders") if case == "other-scope" else ("tenant", "orders")
+    projection = compile_focus_projection(old, scope)
+    prior_file = tmp_path / "historical-private-projection.json"
+    raw = canonical_json(projection).encode()
+    publish_projection(prior_file, raw)
+    compare = {key: old[key] for key in ("collected_at", "valid_until")}
+    compare |= {"file": str(prior_file), "file_sha256": hashlib.sha256(raw).hexdigest(),
+                "format": "focus-projection-v1"}
+    adjustment = None if case == "unchanged" else {
+        "BilledCost": "-0.000000000000000001", "EffectiveCost": "0.000000000000000002",
+    }
+    current = source("aws", "Amazon Web Services", "USD", adjustment)
+    if case == "changed-file":
+        prior_file.write_bytes(raw + b" ")
+    if case == "later-capture":
+        compare["collected_at"] = (NOW + timedelta(minutes=1)).isoformat()
+    entry["focus_billing"] = [current | {"previous_export": compare}]
+    if case == "later-capture":
+        with pytest.raises(ContractError, match="Historical FOCUS capture"):
+            OperationalReadModels([entry], clock=lambda: NOW)
+        return
+
+    model = OperationalReadModels([entry], clock=lambda: NOW)
+    found = model.read("tenant", "orders")["focus_billing"]["sources"][0]
+    assert found["state"] == "observed" and found["currency"] == "USD"
+    if case in {"changed-file", "other-scope"}:
+        assert found["billed_cost"] == "9.999999999999999999"
+        assert found["export_change"] == {"state": "unavailable", "reason": "previous_export_unverified"}
+    else:
+        change = found["export_change"]
+        assert change["state"] == "compared" and change["prior_file_sha256"] == compare["file_sha256"]
+        if case == "credit":
+            assert change["billed_cost_delta"] == "-0.000000000000000001"
+            assert change["effective_cost_delta"] == "0.000000000000000002"
+        else:
+            assert Decimal(change["billed_cost_delta"]) == Decimal(change["effective_cost_delta"]) == 0
+    assert "private-account" not in json.dumps(found)
 
 
 @pytest.mark.parametrize("partition,accepted", [
