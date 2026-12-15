@@ -1,7 +1,9 @@
 """Provider observations and their privilege boundary in a real database."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from time import monotonic, sleep
 from uuid import uuid4
 
 import psycopg
@@ -83,6 +85,39 @@ def test_observer_refuses_an_unverified_tls_session_and_autocommit(observers):
         writer = PostgresExternalChangeObserver(lambda: psycopg.connect(dsn, user=role, **options))
         with pytest.raises(ContractError, match="TLS-verified transaction"):
             writer.record(event, collector_id="audit-source")
+
+
+def test_a_waiting_observation_cannot_use_a_binding_that_expires_while_blocked(observers):
+    dsn, _, role, connect, reader, event = observers
+    writer = PostgresExternalChangeObserver(connect)
+    with ThreadPoolExecutor(max_workers=1) as worker, psycopg.connect(dsn) as blocker:
+        with psycopg.connect(dsn, autocommit=True) as probe:
+            expires_at = probe.execute("SELECT clock_timestamp() + interval '2 seconds'").fetchone()[0]
+            probe.execute("UPDATE sova_change_observation.bindings SET expires_at=%s WHERE tenant_id=%s",
+                          (expires_at, event.tenant_id))
+            blocker.execute("SELECT role_id FROM sova_change_observation.bindings WHERE tenant_id=%s FOR UPDATE",
+                            (event.tenant_id,))
+            pending = worker.submit(writer.record, event, collector_id="audit-source")
+            try:
+                deadline = monotonic() + 5
+                while True:
+                    waiting, before_expiry = probe.execute("""SELECT EXISTS (SELECT FROM pg_stat_activity
+                        WHERE usename=%s AND wait_event_type='Lock'), clock_timestamp() < %s""",
+                        (role, expires_at)).fetchone()
+                    if waiting:
+                        assert before_expiry
+                        break
+                    assert before_expiry and monotonic() < deadline
+                    sleep(0.02)
+                while probe.execute("SELECT clock_timestamp() < %s", (expires_at,)).fetchone()[0]:
+                    assert monotonic() < deadline
+                    sleep(0.02)
+            finally:
+                blocker.rollback()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="outside its active binding"):
+                pending.result(timeout=5)
+    assert not reader.events(application_id="orders", environments=("gcp-source",),
+                             since=event.observed_at - timedelta(seconds=1))
 
 
 def test_role_drift_and_binding_revocation_stop_the_existing_login(observers):

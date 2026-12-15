@@ -596,6 +596,7 @@ def main(argv=None):
         ))
         sources.extend(repo / path for path in (
             "src/sova/adapters/sql/postgres_external_change_observers_v1.sql",
+            "src/sova/adapters/sql/postgres_external_change_observers_v2.sql",
             "src/sova/adapters/postgres_change_feed.py", "src/sova/service/schema.py",
         ))
     if args.suite in ("core", "platform-sessions", "platform-exit"):
