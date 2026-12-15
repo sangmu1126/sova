@@ -8,6 +8,7 @@ pytestmark = pytest.mark.postgres
 
 def scoped_billing_projections(directory, scope, collected_at, valid_until):
     import csv
+    from datetime import timedelta
     import hashlib
     import json
     from io import StringIO
@@ -46,8 +47,21 @@ def scoped_billing_projections(directory, scope, collected_at, valid_until):
         encoded = (json.dumps(projection) + "\n").encode()
         path = directory / f"{provider}-projection.json"
         publish_projection(path, encoded)
-        registrations.append(binding | {"format": projection["format"], "file": str(path),
-                                        "file_sha256": hashlib.sha256(encoded).hexdigest()})
+        current = binding | {"format": projection["format"], "file": str(path),
+                             "file_sha256": hashlib.sha256(encoded).hexdigest()}
+        if provider == "aws":
+            old_csv = StringIO(newline="")
+            old_writer = csv.DictWriter(old_csv, row.keys())
+            old_writer.writeheader()
+            old_writer.writerow(row | {"BilledCost": "13.75", "EffectiveCost": "9.75"})
+            old_file = private_file(directory / "aws-historical-focus.csv", old_csv.getvalue())
+            current["previous_export"] = {
+                "format": "focus-csv-v1", "file": str(old_file),
+                "file_sha256": hashlib.sha256(old_file.read_bytes()).hexdigest(),
+                "collected_at": (collected_at - timedelta(days=1)).isoformat(),
+                "valid_until": (collected_at - timedelta(hours=23)).isoformat(),
+            }
+        registrations.append(current)
     return registrations
 
 
@@ -75,9 +89,10 @@ def register_harbor_browser_fixture(h, registrar, scope, issued_at, valid_until)
     sandbox = SandboxRequest(scope, "browser-harbor-readback", request.proposal.base_source_digest,
         profile.test_bundle_digest, "sandbox/agent@sha256:" + profile.runner_image_digest,
         "sandbox/verifier@sha256:" + profile.verifier_image_digest, profile.max_seconds, valid_until)
-    artifact = SandboxArtifact(sandbox.request_id, sandbox.fingerprint, sandbox.source_digest,
-        request.proposal.patch_artifact_digest, receipt.artifacts[0].image_digest, sandbox.tests_digest, issued_at, valid_until)
     environment = replace(profiles()[1], profile_id=scope.environment_id)
+    artifact = SandboxArtifact(sandbox.request_id, sandbox.fingerprint, sandbox.source_digest,
+        request.proposal.patch_artifact_digest, receipt.artifacts[0].image_digest, sandbox.tests_digest, issued_at, valid_until,
+        image_architecture=environment.architecture, image_index_digest="9" * 64)
     h.plane.register(registrar, "environment_profile", environment.profile_id, encode(environment), expected_revision=0)
     signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="browser-harbor-verifier", key_id="browser-harbor-key")
     obligations = artifact_obligations(sandbox)
@@ -96,7 +111,8 @@ def register_harbor_browser_fixture(h, registrar, scope, issued_at, valid_until)
         record = EvidenceRecord(f"browser-harbor-proof-{index}", row.obligation_id, scope, revisions, row.verifier_version,
             issued_at, valid_until, VerificationResult.PASS, "synthetic-browser-proof", "c" * 64)
         proofs.save_envelope(signer.sign(record, issued_at=issued_at))
-    return {"candidate": registration.subject_id, "digest": artifact.image_digest}
+    return {"candidate": registration.subject_id, "digest": artifact.image_digest,
+            "architecture": artifact.image_architecture, "index": artifact.image_index_digest}
 
 
 def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, http_business, tmp_path):

@@ -65,6 +65,15 @@ try {
     const row = costs.getByRole("row").filter({ hasText: provider + "-billing-fixture" });
     for (const heading of headings) await row.getByText(heading, { exact: true }).waitFor();
   }
+  const awsBilling = focus.sources.find(row => row.provider === "aws");
+  const awsRow = costs.getByRole("row").filter({ hasText: "aws-billing-fixture" });
+  if (awsBilling?.export_change?.billed_cost_delta !== "-1.25" ||
+      awsBilling.export_change.effective_cost_delta !== "0.25")
+    throw new Error("The retained billing export did not preserve the independent cost bases");
+  await awsRow.getByText("직전 청구 자료와 비교", { exact: true }).click();
+  await awsRow.getByText("청구 기준 변화 USD -1.25", { exact: true }).waitFor();
+  await awsRow.getByText("약정 상각 반영 변화 USD 0.25", { exact: true }).waitFor();
+  await awsRow.screenshot({ path: join(c.directory, "billing-export-change.png") });
   await mark("onprem-meter");
   const onprem = operational.onprem_tco;
   if (onprem?.state !== "fresh" || onprem.kind !== "estimated" || onprem.environment_id !== "onprem" ||
@@ -143,11 +152,14 @@ try {
   await page.getByLabel("등록 ID", { exact: true }).fill(c.harbor.candidate);
   const candidate = await candidateRead;
   const evidence = await candidate.json();
-  if (candidate.status() !== 200 || evidence.image_digest !== c.harbor.digest || evidence.execution_authorized !== false)
+  if (candidate.status() !== 200 || evidence.image_digest !== c.harbor.digest ||
+      evidence.image_architecture !== c.harbor.architecture || evidence.image_index_digest !== c.harbor.index ||
+      evidence.execution_authorized !== false)
     throw new Error("Unexpected Harbor candidate evidence");
   const harbor = page.getByRole("region", { name: "Harbor 후보 검증", exact: true });
   await harbor.getByText("독립 검증 근거 충족", { exact: true }).waitFor();
   await harbor.getByText(`sha256:${c.harbor.digest}`, { exact: true }).waitFor();
+  await harbor.getByText(`sha256:${c.harbor.index}`, { exact: true }).waitFor();
   if (await harbor.getByRole("listitem").count() !== 3 || await harbor.getByRole("button").count() !== 1)
     throw new Error("Unexpected Harbor review controls");
   if (errors) throw new Error("Browser error");

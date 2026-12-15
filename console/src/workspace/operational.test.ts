@@ -404,6 +404,14 @@ it("shows only current scoped cloud bill amounts and keeps provider currencies s
         billed_cost: "12.3456",
         effective_cost: "-2.00",
         file_sha256: "d".repeat(64),
+        collected_at: "2026-12-07T01:30:00Z",
+        export_change: {
+          state: "compared",
+          previous_collected_at: "2026-12-06T01:30:00Z",
+          prior_file_sha256: "e".repeat(64),
+          billed_cost_delta: "-0.0001",
+          effective_cost_delta: "0.5000",
+        },
         period_start: "2026-11-01",
         period_end_exclusive: "2026-12-01",
         charge_window: {
@@ -433,6 +441,8 @@ it("shows only current scoped cloud bill amounts and keeps provider currencies s
   );
   expect(current).toContain("JPY 12.3456");
   expect(current).toContain("JPY -2.00");
+  expect(current).toContain("JPY -0.0001");
+  expect(current).toContain("JPY 0.5000");
   expect(current).toContain("6002개 항목");
   expect(current).toContain("2026-11-19 13:00:00–2026-11-19 14:00:00");
   expect(current).toContain("미확인");
@@ -441,6 +451,7 @@ it("shows only current scoped cloud bill amounts and keeps provider currencies s
     createElement(FocusBilling, { data, tick: Date.parse(until) }),
   );
   expect(expired).not.toContain("12.3456");
+  expect(expired).not.toContain("-0.0001");
   expect(expired).toContain("유효기간 만료");
   expect(() =>
     checkedObservations(

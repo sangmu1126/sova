@@ -3,6 +3,22 @@ const UNAVAILABLE = {
   no_matching_charge_rows: "등록 범위에 해당하는 청구 항목 없음",
   unverified_billing_extract: "등록한 청구 자료를 확인할 수 없음",
 } as const;
+const noPrevious = {
+  previous_export_without_matching_charges:
+    "이전 자료에 귀속 청구 항목이 없습니다.",
+  previous_export_unverified: "이전 청구 자료를 확인할 수 없습니다.",
+} as const;
+const delta = /^-?[0-9]{1,25}(\.[0-9]{1,18})?$/;
+
+type ExportChange =
+  | { state: "unavailable"; reason: keyof typeof noPrevious }
+  | {
+      state: "compared";
+      previous_collected_at: string;
+      prior_file_sha256: string;
+      billed_cost_delta: string;
+      effective_cost_delta: string;
+    };
 
 type Source = {
   provider: keyof typeof PROVIDERS;
@@ -21,6 +37,8 @@ type Source = {
       billed_cost: string;
       effective_cost: string;
       file_sha256: string;
+      collected_at?: string;
+      export_change?: ExportChange;
     }
 );
 
@@ -100,6 +118,25 @@ export function checkFocusBilling(raw: unknown) {
     ) {
       throw new Error("비용 내보내기의 금액이나 근거를 확인할 수 없습니다.");
     }
+    if ("export_change" in row || "collected_at" in row) {
+      if (row.state !== "observed" || !row.export_change || !row.collected_at)
+        throw new Error("비용 내보내기 변경 기록을 확인할 수 없습니다.");
+      const collected = Date.parse(row.collected_at);
+      const change = row.export_change;
+      if (
+        !Number.isFinite(collected) ||
+        !(collected < Date.parse(row.valid_until)) ||
+        (change.state === "unavailable"
+          ? !Object.hasOwn(noPrevious, change.reason)
+          : change.state !== "compared" ||
+            !(Date.parse(change.previous_collected_at) < collected) ||
+            !/^[a-f0-9]{64}$/.test(change.prior_file_sha256) ||
+            ![change.billed_cost_delta, change.effective_cost_delta].every(
+              (value) => typeof value === "string" && delta.test(value),
+            ))
+      )
+        throw new Error("이전 청구 자료와 변경액의 근거를 확인할 수 없습니다.");
+    }
   }
 }
 
@@ -164,6 +201,27 @@ export function FocusBilling({
                       <summary>{row.matched_rows}개 항목</summary>
                       <code>{row.file_sha256}</code>
                     </details>
+                  )}
+                  {current && row.export_change?.state === "compared" && (
+                    <details>
+                      <summary>직전 청구 자료와 비교</summary>
+                      <div>
+                        청구 기준 변화 {row.currency}{" "}
+                        {row.export_change.billed_cost_delta}
+                      </div>
+                      <div>
+                        약정 상각 반영 변화 {row.currency}{" "}
+                        {row.export_change.effective_cost_delta}
+                      </div>
+                      <time dateTime={row.export_change.previous_collected_at}>
+                        {row.export_change.previous_collected_at}
+                      </time>
+                      <br />
+                      <code>{row.export_change.prior_file_sha256}</code>
+                    </details>
+                  )}
+                  {current && row.export_change?.state === "unavailable" && (
+                    <p>{noPrevious[row.export_change.reason]}</p>
                   )}
                 </td>
               </tr>
