@@ -56,6 +56,7 @@ runtime role은 운영자가 만든다. 조건은 다음과 같다.
 | `SOVA_LEASE_SECONDS` | 실행 lease 길이 |
 | `SOVA_WORKER_STALL_SECONDS` | 진척이 없을 때 liveness가 실패하기까지의 시간. 한 단계의 최대 실행 시간이기도 하다. lease보다 길어야 한다 |
 | `SOVA_RUNTIME_ROLE` | migrate가 권한을 주는 role |
+| `SOVA_PLACEMENT_EVIDENCE_ISSUER` | 업무 데이터·백업·감사 로그의 위치를 확인하는 독립 검증자. API와 워커에 같은 값을 설정하고, 서명 키는 플랫폼 배포에 넣지 않는다. [위치 관측 운영 절차](../../docs/design/destination-parity.md#독립적인-데이터-위치-증거) |
 
 DSN은 시작할 때 읽는다. Secret을 바꾸면 rollout restart가 필요하다. role 비밀번호와 service account token은 쓸 때마다 다시 읽는다.
 

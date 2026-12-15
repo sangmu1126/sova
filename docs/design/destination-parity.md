@@ -103,6 +103,26 @@ S3 선택은 명시적 환경 설정이며 bucket owner·동일 계정/리전의
 [독립 Linux VM 인수 시험](../../tests/integration/test_linux_vm_runtime_live.py)에 `SOVA_TEST_DESTINATION_COMPARISON_DIR`을 설정하면 이미 존재하지 않는 전용 디렉터리에 `comparison.json`, `read-model.json`과 해당 실행에서 확인한 결과를 기록한다. 클라이언트 인증서, 시험 자격, 데이터 값은 보고서에 넣지 않는다. 개별 시험에서 확보한 운영 환경과 무관한 결과는 기존 통합 증거로 따로 보존한다.
 
 [OpenBao KV v2](https://openbao.org/docs/secrets/kv/kv-v2/)의 시크릿 버전·폐기와 [로컬 OpenBao 시험](../../tests/integration/test_onprem_object_encryption.py), [OTel Collector 송신 시험](../../tests/integration/test_otel_collector_runtime.py), [PostgreSQL 보호 증명 시험](../../tests/security/integration/test_postgres_protection_parity.py)에서 각 통제의 실측 절차를 확인할 수 있다.
+## 독립적인 데이터 위치 증거
+
+`SOVA_PLACEMENT_EVIDENCE_ISSUER`를 API와 워커에 같은 값으로 적용하면 새 계획의 업무 데이터·백업·감사 로그 위치는 `independent-placement-v1` 채널을 사용한다. 진행 중인 이전을 마친 뒤 설정을 전환하고, 이 설정을 적용할 서비스는 새 계획을 작성·승인한다. 독립 발급자는 워커·실행 권한·보안 정책·복구 발급자와 분리하고, 두 사람이 관리하는 검증자 신뢰 절차를 통해 해당 계획의 환경·자원 범위와 검증자 버전만 등록한다. 개인 키는 독립 검증자에게만 둔다.
+
+1. `GET /v1/tenants/{tenant}/applications/{application}/plans/{plan}` 응답을 권한 `0600`의 파일에 저장한다. `GET .../plans/{plan}/placement-observations`에서 범주별 허용 위치, 관측 결과와 증거 ID를 확인한다.
+2. 독립 관측자가 범주별 실제 자원을 열거한다. 업무 데이터는 DB·복제본·저장소, 백업은 보존 사본·다른 위치로 보낸 사본, 감사는 수집·보관 목적지를 포함한다. 읽을 수 없는 자원, 불명확한 위치, 읽지 못한 페이지가 있으면 `coverage`를 `incomplete`로 지정한다. 각 자원에는 원문 식별자 대신 불투명한 `asset_id`와 보존한 관측 원문의 `observation_sha256`를 쓴다. 원문은 키·토큰·업무 데이터를 제외한 뒤 조직 저장소에 보존한다.
+3. 인벤토리 파일에 `category`, `coverage`, `observed_at`, `assets`를 넣는다. `assets`의 항목은 `asset_id`, `zone`, `observation_sha256`로 구성한다. 기재한 위치는 관측 결과를 그대로 사용한다. 일부 자원이 허용 위치를 벗어났다면 불완전한 관측도 `FAIL`로 평가한다.
+
+```sh
+sova sign-placement-observation --plan-details /private/operator/plan.json \
+  --expect-plan-digest "$CONFIRMED_PLAN_DIGEST" --inventory /private/operator/inventory.json \
+  --issuer placement-observer --key-id current --key-file /private/operator/placement.key \
+  --valid-minutes 15 --output /private/operator/signed-placement.json
+```
+
+4. 서명한 파일을 `attestor` 역할로 `POST .../plans/{plan}/placement-observations`에 제출한다. 서버가 계획·컴파일·버전·전체 범위·만료·현재 키 신뢰를 확인한 뒤 서명과 원문 요약을 한 트랜잭션에 저장한다. 같은 제출의 재시도에는 기존 증거 ID가 돌아온다. 일반 attestation API로 이 채널을 제출하면 거부된다.
+5. 서명이 없거나 범위가 불완전하면 목적지를 준비한 지점에 대기하며 출발지가 쓰기를 계속 받는다. 허용 범위 밖을 관측하면 보안 절차에 따라 중단한다. 전환 직전에 현재 증거를 다시 확인하고, 발급 권한 회수나 관련 변경은 계획 재평가로 이어진다. 계획 조회나 증거 등록은 승인 및 실행 권한을 발급하지 않는다.
+
+완전한 자원 열거와 실제 위치 확인은 독립 검증자가 책임진다. 인벤토리 파일을 서명하는 도구는 클라우드를 조회하거나 자원 목록의 완전성을 추정하지 않는다. `coverage: complete`는 필요한 범위를 조회한 관측자만 서명한다.
+
 ## Azure 설정의 읽기 전용 조사
 
 `sova discover-azure-arm`은 고정된 등록 파일과 그 정규 JSON의 SHA-256을 받는다. 등록에는 `version: 1`, 앱·테넌트·환경·자원 범위(`scope`), Azure 구독·리소스 그룹·종류·이름·리전·유효기간을 지정한다. 인증 토큰은 `scope`, `token`, `expires_on`을 가진 별도 소유자 전용 파일에서 읽고, `https://management.azure.com/.default`에 결속한다. 고정 ARM 주소의 GET만 호출하며 요청 전후로 등록을 다시 확인한다. `--help`에서 입력 이름을 확인할 수 있다.
