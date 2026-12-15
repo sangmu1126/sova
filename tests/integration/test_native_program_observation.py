@@ -287,6 +287,8 @@ def test_native_post_change_slo_requires_bound_windows_before_showing_pass(servi
         assert report["result"] == "unknown" and "proof" not in report
     assert post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=75))
     assert not post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=85))
+    assert not post_change_slo.brackets_cutover(measurement, issued + timedelta(seconds=75),
+                                                pause_at=issued + timedelta(seconds=39))
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

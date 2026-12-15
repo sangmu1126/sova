@@ -318,8 +318,10 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                 if "post_change_slo" in availability:
                     route_step = reference["run"]["cutover_operation_id"]
                     route = read_confirmed_handoff_steps(conn, plan, {route_step}).get(route_step)
+                    pause_at, _ = read_handoff_admission_window(conn, plan)
                     if (route is None or not service_levels
-                            or any(not post_change_slo.brackets_cutover(item, route[2]) for item in service_levels.values())):
+                            or any(not post_change_slo.brackets_cutover(item, route[2], pause_at=pause_at)
+                                   for item in service_levels.values())):
                         raise ContractError("Service level windows must bracket the confirmed traffic handoff")
     except (RecordNotFound, PostgresError):
         raise ContractError("The current program evidence could not be verified") from None
@@ -385,8 +387,10 @@ def _handoff_run_receipts(lifecycle, registrations, authority_for, application, 
             for row in area["requirements"] if row["due_gate"] == Gate.POSTFLIGHT
         )):
             return "postcheck_unverified", None, None
-        if slo is not None and not post_change_slo.brackets_cutover(slo, cutover_at):
-            return "slo_window_unverified", None, None
+        if slo is not None:
+            pause_at, _ = read_handoff_admission_window(conn, plan)
+            if not post_change_slo.brackets_cutover(slo, cutover_at, pause_at=pause_at):
+                return "slo_window_unverified", None, None
         if not _current_handoff_profiles(conn, registrations, document):
             return "environment_profiles_changed", None, None
         return None, {
