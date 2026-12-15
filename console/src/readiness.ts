@@ -74,6 +74,7 @@ export interface ReadinessRequirement {
     retained_restore?: RetainedRestoreProof;
     telemetry_window?: TelemetryWindowProof;
     azure_blob_parity?: { objects_verified: number; bytes_verified: number };
+    azure_vault_parity?: { verified_secret_versions: 1 };
     ai_dispatch_evidence?: {
       verified_requests: number;
       delivery_confirmed: false;
@@ -517,6 +518,13 @@ function currentProof(
     req.result === "pass"
       ? azureBlobParity(p.azure_blob_parity)
       : p.azure_blob_parity === undefined) &&
+    (req.id === "destination:azure-vault-parity" &&
+    p.verifier === "destination-azure-vault-parity-v1" &&
+    req.result === "pass"
+      ? object(p.azure_vault_parity) &&
+        Object.keys(p.azure_vault_parity).length === 1 &&
+        p.azure_vault_parity.verified_secret_versions === 1
+      : p.azure_vault_parity === undefined) &&
     (req.id === "ai_residency:approved-dispatch" &&
     p.verifier === "ai-approved-dispatch-v1" &&
     req.result === "pass"

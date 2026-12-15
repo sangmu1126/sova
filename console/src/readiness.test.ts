@@ -687,6 +687,45 @@ it("shows Azure Blob parity only for a bounded destination proof", () => {
   expect(() => readiness(f, now)).toThrow();
 });
 
+it("only accepts the expected version count as verified Key Vault evidence", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const requirement = {
+    ...f.catalog[2].requirements[0],
+    id: "destination:azure-vault-parity",
+    verifier: "destination-azure-vault-parity-v1",
+  };
+  f.catalog[2].requirements[0] = requirement;
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: requirement.verifier,
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    azure_vault_parity: { verified_secret_versions: 1 },
+  };
+  const actual = {
+    ...requirement,
+    result: "pass",
+    evidence_id: "vault-proof",
+    proof,
+  };
+  f.report.areas[2].fully_verified = true;
+  f.report.areas[2].requirements[0] = actual;
+  expect(
+    readiness(f, now).report?.areas[2].requirements[0].proof?.azure_vault_parity
+      ?.verified_secret_versions,
+  ).toBe(1);
+  for (const invalid of [
+    { verified_secret_versions: 0 },
+    { verified_secret_versions: 1, secret: "unexpected" },
+  ]) {
+    actual.proof = { ...proof, azure_vault_parity: invalid };
+    expect(() => readiness(f, now)).toThrow();
+  }
+});
+
 it("requires two distinct environments in a passing telemetry window", () => {
   const f = {
     ...fixture(),

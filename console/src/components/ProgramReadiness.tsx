@@ -278,6 +278,9 @@ export function ProgramReadiness({
                             바이트 일치
                           </small>
                         )}
+                        {current && req.proof?.azure_vault_parity && (
+                          <small>Key Vault 시크릿 버전 1건 일치</small>
+                        )}
                         {current && req.proof?.ai_dispatch_evidence && (
                           <small>
                             공급자 시도·응답 검증{" "}
