@@ -102,12 +102,20 @@ class ServiceJourney:
         self.workspace_cloud_profiles = {}
         for side in ("source", "target"):
             cloud = business.get(f"workspace_cloud_{side}")
-            if cloud:
+            managed = business.get("workspace_managed_providers", {}).get(side)
+            if cloud or managed:
                 profile = self.world[side].profile_id
-                provider = cloud["provider"]
-                registered = provider + "-" + side
-                self.workspace_cloud_profiles[profile] = (provider, registered)
-                self.workspace_cloud_profiles[registered] = (provider, registered)
+                provider = managed or cloud["provider"]
+                registered = provider + ("-managed-" if managed else "-") + side
+                backend, identity, arch = {
+                    "aws": ("ec2", "ec2-instance-connect", "amd64"),
+                    "gcp": ("gce", "iap-ssh", "amd64"),
+                }[provider]
+                if managed:
+                    backend, identity, arch = "local-https-canary", "private-tls", "arm64"
+                config = provider, registered, backend, identity, arch
+                self.workspace_cloud_profiles[profile] = config
+                self.workspace_cloud_profiles[registered] = config
                 self.database_versions[registered] = self.database_versions[profile]
         self.bind_database_versions(self.world)
         self.app = self.world["contract"].service_id
@@ -143,10 +151,9 @@ class ServiceJourney:
                 (engine, self.database_versions[p.profile_id] if engine == "postgresql" else version)
                 for engine, version in p.versions)
             if p.profile_id in self.workspace_cloud_profiles:
-                provider, profile_id = self.workspace_cloud_profiles[p.profile_id]
-                backend, identity = {"aws": ("ec2", "ec2-instance-connect"), "gcp": ("gce", "iap-ssh")}[provider]
+                provider, profile_id, backend, identity, arch = self.workspace_cloud_profiles[p.profile_id]
                 p = replace(p, profile_id=profile_id, provider=provider, compute_backend=backend,
-                            identity_mechanism=identity, architecture="amd64")
+                            identity_mechanism=identity, architecture=arch)
                 versions = tuple(pair for pair in versions if pair[0] == "postgresql")
             world[side] = replace(p, versions=versions)
         world["qualification"] = replace(

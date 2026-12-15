@@ -300,6 +300,8 @@ def main(argv=None):
     parser.add_argument("--journey-allow-temporary-aws-role", action="store_true")
     parser.add_argument("--journey-haproxy", type=Path)
     parser.add_argument("--journey-haproxy-sha256")
+    parser.add_argument("--journey-private-managed-peers", type=Path,
+                        help="Use the owning provisioner's private managed database tunnel receipt")
     parser.add_argument("--scanner-runtime", type=Path)
     parser.add_argument("--scanner-tool", type=Path)
     parser.add_argument("--scanner-order-workload", action="store_true")
@@ -366,6 +368,12 @@ def main(argv=None):
         parser.error("A single cloud source requires the separately configured Linux target")
     if args.journey_allow_temporary_aws_role and "aws" not in providers:
         parser.error("Temporary AWS role setup requires a run-owned AWS peer")
+    if args.journey_private_managed_peers and (
+            (args.suite, args.journey_case) != ("journey", "failback") or not args.journey_haproxy
+            or clouds or linux_db or args.journey_independent_placement
+            or not args.journey_private_managed_peers.is_absolute()
+            or not args.journey_private_managed_peers.is_file()):
+        parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -735,6 +743,10 @@ def main(argv=None):
                 "aws_native_trial.py", "aws_direct_trial.py", "gcp_native_trial.py", "gcp_rke2_canary.py",
                 "gcp_trial_source.py", "qualify_aws_gcp.py", "workspace_source_orders.py",
             ))
+        if args.journey_private_managed_peers:
+            report["runtime"] = "owned private RDS and Cloud SQL with a native control database and local HTTPS apps"
+            report["external_owned_managed_peers"] = True
+            sources.extend(repo / "tests" / name for name in ("qualification_managed_peers.py", "managed_postgres.py"))
         if linux_app:
             report["linux_target_oci"] = linux_app
             sources.extend((repo / "tests/qualification_workspace_linux_app.py",
@@ -860,6 +872,8 @@ def main(argv=None):
                 "consultation-wss": ("control", "consultation-target"),
                 "authority": ("control", "authority-source", "authority-target"),
             }.get(args.suite, ("control",))
+            if args.journey_private_managed_peers:
+                sides = ("control",)
             servers = {
                 side: start(
                     root,
@@ -910,7 +924,10 @@ def main(argv=None):
             } | suite_env
             if args.suite == "core":
                 local["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"] = servers["control"]
-            if args.suite in ("journey", "program", "service-runtime", "subscription"):
+            if args.journey_private_managed_peers:
+                local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
+                             SOVA_TEST_WORKSPACE_PRIVATE_MANAGED_PEERS=str(args.journey_private_managed_peers))
+            elif args.suite in ("journey", "program", "service-runtime", "subscription"):
                 local.update(SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES="1",
                              SOVA_TEST_PROGRAM_INDEPENDENT="1",
                              SOVA_TEST_ORDER_INDEPENDENT_SOURCE_DSN=servers["source"],
@@ -1018,6 +1035,15 @@ def main(argv=None):
                             "browser_visible": 3, "fixture_inventory": True,
                         })
                     browser_verified &= report["browser_verified_independent_placement"]
+                if args.journey_private_managed_peers:
+                    managed = journey.get("private_managed_store_direction", {})
+                    direction_verified = type(managed) is dict and set(managed) == {"source", "target"} and (
+                        {managed["source"], managed["target"]} == {"aws", "gcp"})
+                    report["private_managed_browser_verified"] = direction_verified and all(journey.get(flag) is True for flag in (
+                        "managed_target_verified_tls_and_rejected_source_credential",
+                        "managed_return_verified_tls_and_rejected_target_credential",
+                    ))
+                    browser_verified &= report["private_managed_browser_verified"]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}

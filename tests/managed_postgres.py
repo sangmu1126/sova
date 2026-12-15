@@ -15,25 +15,30 @@ from psycopg import sql
 from sova.adapters.postgres_connections import ReusedConnections
 
 
-def managed_business(local, remote, password, *, target=None):
+def managed_business(local, remote, password, *, target=None, separate_credentials=False):
     """``target``, when given, is a second managed server that holds the
     target side instead of the local one (a handoff between two clouds)."""
+    if separate_credentials and (target is None or remote == target):
+        raise ValueError("Database-specific credentials require two independent managed servers")
     suffix = uuid4().hex[:10]
     names = {k: f"{k}_{suffix}" for k in ("src", "tgt", "scratch", "other")}
     app, batch = "orders_app_" + suffix, "orders_batch_" + suffix
     on_target = target or local
     servers = {names["src"]: remote, **{names[k]: on_target for k in ("tgt", "scratch", "other")}}
-    secrets = {remote: password, on_target: password if target else None}
-    for dsn, databases, secret in ((remote, ("src",), password),
-                                   (on_target, ("tgt", "scratch", "other"), secrets[on_target])):
+    secrets = {remote: dict.fromkeys((app, batch), password),
+               on_target: dict.fromkeys((app, batch), password if target else None)}
+    if separate_credentials:
+        secrets = {dsn: {role: uuid4().hex + uuid4().hex for role in (app, batch)} for dsn in (remote, target)}
+    for dsn, databases in ((remote, ("src",)), (on_target, ("tgt", "scratch", "other"))):
         with psycopg.connect(dsn, autocommit=True) as admin:
             for role in (app, batch):
+                secret = secrets[dsn][role]
                 admin.execute(sql.SQL("CREATE ROLE {} LOGIN" + (" PASSWORD {}" if secret else ""))
                               .format(sql.Identifier(role),
                                       *([sql.Literal(secret)] if secret else [])))
             for key in databases:
                 admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(names[key])))
-                if key in ("src", "tgt"):
+                if key in ("src", "tgt") and not separate_credentials:
                     admin.execute(sql.SQL("COMMENT ON DATABASE {} IS 'approved-zone-a'").format(
                         sql.Identifier(names[key])))
             if "other" in databases:
@@ -46,11 +51,15 @@ def managed_business(local, remote, password, *, target=None):
         lambda database: psycopg.connect(servers[database], dbname=database))
 
     def connect_as(database, role):
-        secret = secrets[servers[database]]
+        role_secrets = secrets[servers[database]]
+        secret = role_secrets.get(role, None if separate_credentials else role_secrets[app])
         extra = {"password": secret} if secret else {}
         return psycopg.connect(servers[database], dbname=database, user=role, **extra)
 
     prepare(names, app, batch, connect, connect_as,
             schema_on=(names["src"], names["tgt"], names["scratch"]))
-    return dict(names=names, app=app, batch=batch, connect=connect, connect_as=connect_as,
-                servers=servers, password=password, release=connect.close)
+    result = dict(names=names, app=app, batch=batch, connect=connect, connect_as=connect_as,
+                  servers=servers, password=password, release=connect.close)
+    if separate_credentials:
+        result.update(admin_dsns=servers, database_role_passwords={db: secrets[dsn] for db, dsn in servers.items()})
+    return result

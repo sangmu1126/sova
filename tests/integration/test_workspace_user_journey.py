@@ -18,6 +18,7 @@ import psycopg
 import pytest
 from contract_world import build_world
 from qualification_fixture_clock import observed_database_time
+from qualification_managed_peers import managed_workspace_business
 from qualification_orders import observe
 from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
@@ -78,6 +79,18 @@ def confirm_cloud_writer_credential(business, app, opposite):
                         password=opposite["password"]).close()
 
 
+def confirm_managed_writer(business, active, fenced):
+    database, previous = (business["names"][side] for side in (active, fenced))
+    role = business["app"]
+    with business["connect_as"](database, role) as conn:
+        assert conn.execute("SELECT ssl AND current_user=%s FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+                            (role,)).fetchone() == (True,)
+    foreign_credential = business["database_role_passwords"][previous][role]
+    with pytest.raises(psycopg.OperationalError, match="password authentication failed"):
+        psycopg.connect(business["admin_dsns"][database], dbname=database, user=role,
+                        password=foreign_credential).close()
+
+
 def independent_fixture_publications(h, plan, revision, signer):
     at = observed_database_time(h.connect)
     detail = plan_detail(h.connect, PostgresLifecycleRepository(h.connect, tenant_id=h.tenant),
@@ -101,6 +114,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
     source_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_SOURCE")
     target_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_TARGET")
+    managed_path = os.environ.get("SOVA_TEST_WORKSPACE_PRIVATE_MANAGED_PEERS")
     cloud = read_workspace_cloud_peer(source_path, "source") if source_path else None
     cloud_target = read_workspace_cloud_peer(target_path, "target") if target_path else None
     linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
@@ -112,8 +126,14 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     if cloud_target:
         require_workspace_cloud_pair(cloud, cloud_target)
         assert not linux
-    business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
-                else request.getfixturevalue("http_business"))
+    if managed_path:
+        assert separate_databases and outcome == "failback" and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
+        assert not any((cloud, cloud_target, linux, placement))
+        business = managed_workspace_business(postgres_database[0], managed_path)
+        request.addfinalizer(business["release"])
+    else:
+        business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
+                    else request.getfixturevalue("http_business"))
     h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
     placement_signer = None
     if placement:
@@ -131,6 +151,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     report = {"fixture_inventory_and_trust": True, "fixture_route": True,
               "operational_qualification": False,
               "independent_database_servers": separate_databases}
+    if managed_path:
+        report["private_managed_store_direction"] = business["workspace_managed_providers"]
     try:
         imported = os.environ.get("SOVA_TEST_JOURNEY_IDENTITY_SETUP") == "realm-import"
         # Local identity startup is measured separately from user traffic and
@@ -158,7 +180,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     (w["contract"], w["snapshot"], w["qualification"])],
                 "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                 "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
-                "directory": str(visible), "outcome": outcome, "physicalCloudSource": cloud is not None,
+                "directory": str(visible), "outcome": outcome, "physicalCloudSource": bool(cloud or managed_path),
                 "independentPlacement": placement}
             if observation:
                 config["linuxMap"] = {"node": LINUX_ORDER_LABEL, "observed": outcome == "complete"}
@@ -228,7 +250,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert status == {"published": 3, "visible": 3, "authorizes_execution": False}
                     report["independent_placement"] = {"waited_with_source_active": True, "published": 3,
                                                        "browser_visible": 3, "fixture_inventory": True}
-                observer_budget = 40 if cloud else 20
+                observer_budget = 45 if cloud or managed_path else 20
                 copy_wait_started = time.monotonic()
                 try:
                     worker.wait(worker.ready.exists, timeout=observer_budget)
@@ -246,12 +268,12 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     worker.release.touch(mode=0o600)
                     worker.wait(lambda: any(e["event"] == "apply_committed" and e.get("action") == "commit_route"
                                             and e["owner"] == worker.owner for e in worker.events()),
-                                timeout=45 if cloud else 20)
+                                timeout=45 if cloud or managed_path else 20)
                     forward_route_confirmed = wait_for_route_confirmation(h.route, business["names"]["tgt"])
                     if outcome == "complete":
                         worker.wait(lambda: any(e["event"] == "drive_returned" and
                             e.get("state") == "HANDOFF_COMPLETE" for e in worker.events()),
-                            timeout=45 if cloud else 20)
+                            timeout=45 if cloud or managed_path else 20)
                     else:
                         worker.wait(lambda: any(e["event"] == "fixture_stop_before_stabilization"
                             for e in worker.events()), timeout=45 if cloud else 20)
@@ -265,6 +287,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         confirm_cloud_app(client, edge, cloud_target, "target", w["target"], report)
                         confirm_cloud_writer_credential(business, cloud_target, cloud)
                         report["target_rejected_original_database_credentials"] = True
+                    if managed_path:
+                        confirm_managed_writer(business, "tgt", "src")
+                        report["managed_target_verified_tls_and_rejected_source_credential"] = True
                     if linux:
                         began = time.time_ns()
                         probe = client.client.get(edge.origin + "/healthz")
@@ -342,6 +367,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                         confirm_cloud_writer_credential(business, cloud, cloud_target)
                         report["original_cloud_app_verified_after_failback"] = True
                         report["original_rejected_target_database_credentials"] = True
+                    if managed_path:
+                        confirm_managed_writer(business, "src", "tgt")
+                        report["managed_return_verified_tls_and_rejected_target_credential"] = True
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()
