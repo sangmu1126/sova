@@ -201,6 +201,36 @@ class PostgresOrderIntake:
                                                        'amount','expires_at'))
                 )""", self.scope).fetchone()[0]
 
+    def queue_observation(self):
+        """Return aggregate queue health from a dedicated read-only primary login."""
+        with self.connect() as conn:
+            self._configure_transaction(conn, read_only=True)
+            result = conn.execute(f"""WITH observation AS (
+                SELECT statement_timestamp() AS sampled_at
+                WHERE NOT pg_is_in_recovery() AND {_RLS_ACTIVE}
+                  AND sova_order_intake.run_allowed(%s,%s,false)
+                  AND has_table_privilege('sova_order_intake.orders','SELECT')
+                  AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE')
+                  AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
+            ), classified AS (
+                SELECT accepted_at, CASE
+                    WHEN state IN ('pending','leased') AND (expires_at<=sampled_at
+                         OR (attempts>=%s AND (lease_until IS NULL OR lease_until<=sampled_at))) THEN 'review'
+                    WHEN state IN ('pending','leased') THEN 'accepted'
+                    ELSE state END AS stage
+                FROM sova_order_intake.orders, observation WHERE tenant_id=%s AND run_id=%s
+            )
+            SELECT extract(epoch FROM sampled_at),
+                   count(*) FILTER (WHERE stage='accepted'),
+                   count(*) FILTER (WHERE stage='review'),
+                   count(*) FILTER (WHERE stage='confirmed'),
+                   greatest(0,extract(epoch FROM sampled_at-min(accepted_at) FILTER (WHERE stage='accepted')))
+            FROM observation LEFT JOIN classified ON true GROUP BY sampled_at""",
+                (*self.scope, _MAX_ATTEMPTS, *self.scope)).fetchone()
+        if result is None:
+            raise psycopg.errors.InsufficientPrivilege("Registered read-only order observation required")
+        return result
+
     @staticmethod
     def _configure_transaction(conn, *, read_only):
         if read_only:

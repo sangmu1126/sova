@@ -384,14 +384,14 @@ def main(argv=None):
         tests = ("tests/integration/test_order_intake.py",)
         selector = ("logical-independent-servers or status_pool_saturation or pooled_intake_checks or gateway_readiness "
                     "or role_bound_durable_intake or status_batch or conflicting_role_defaults "
-                    "or scope_policy_upgrade or preserves_the_case or http_accepts_while or restart_recovers "
+                    "or scope_policy_upgrade or preserves_the_case or queue_observer or http_accepts_while or restart_recovers "
                     "or retry_near_intake_deadline")
         count, interval = INTAKE_LOAD_PROFILES[args.profile]
         suite_timeout = max(suite_timeout, int(count * interval) + 180)
     elif args.suite == "intake-status":
         tests = ("tests/integration/test_order_intake.py",)
         selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
-                    "or pooled_intake_checks or gateway_readiness")
+                    "or pooled_intake_checks or gateway_readiness or queue_observer")
     elif args.suite == "consultation":
         tests, selector = ("tests/integration/test_consultation_workload.py",
                            "tests/integration/test_consultation_management.py"), None

@@ -161,6 +161,70 @@ def test_gateway_readiness_and_orders_fail_closed_after_pooled_login_drift(intak
         ).fetchall() == [("original",)]
 
 
+def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, postgres_database, tmp_path):
+    tenant, run = "intake-observation", uuid4().hex
+    intake, writer = intake_roles(tenant, run)
+    dispatch, _ = intake_roles(tenant, run, dispatch=True)
+    observer, observer_role = intake_roles(tenant, run, observe_only=True)
+    foreign, _ = intake_roles(tenant, uuid4().hex)
+    assert observer.queue_observation()[1:] == (0, 0, 0, 0)
+    for key in ("confirmed", "review", "expired", "waiting"):
+        intake.accept(OrderIntent("test", "sensitive-buyer", key, "14.00"))
+    foreign.accept(OrderIntent("test", "other-buyer", "other-run", "15.00"))
+    confirmed = dispatch.claim()
+    assert confirmed.intent.idempotency_key == "confirmed"
+    dispatch.settle(confirmed, served_by="source", receipt={"order_id": 1, "customer": "sensitive-buyer",
+                    "idempotency_key": "confirmed", "amount": "14.00", "result": "confirmed"})
+    review = dispatch.claim()
+    assert review.intent.idempotency_key == "review"
+    dispatch.settle(review, review_required=True)
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        admin.execute("""UPDATE sova_order_intake.orders SET
+            accepted_at=statement_timestamp()-interval '60 seconds',
+            expires_at=statement_timestamp()-interval '10 seconds'
+            WHERE tenant_id=%s AND run_id=%s AND idempotency_key='expired'""", (tenant, run))
+        admin.execute("""UPDATE sova_order_intake.orders SET accepted_at=statement_timestamp()-interval '12 seconds'
+            WHERE tenant_id=%s AND run_id=%s AND idempotency_key='waiting'""", (tenant, run))
+        sampled_at, accepted, review_count, confirmed_count, oldest = observer.queue_observation()
+        assert abs(sampled_at - Decimal(str(time.time()))) < 5
+        assert (accepted, review_count, confirmed_count) == (1, 2, 1)
+        assert 12 <= oldest < 18
+
+        config = tmp_path / "observer.json"
+        config.touch(mode=0o600)
+        command = [sys.executable, "-m", "sova.qualification.order_intake_observer", "--config", str(config)]
+
+        def exported(role, expected_run):
+            config.write_text(json.dumps({"tenant": tenant, "run": expected_run, "intake": {
+                "dsn_file": str(tmp_path / role), "capacity": 50, "window_seconds": 120,
+            }}))
+            return subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+
+        result = exported(observer_role, run)
+        assert result.returncode == 0 and not result.stderr
+        samples = {name: Decimal(value) for line in result.stdout.splitlines()
+                   if not line.startswith("#") for name, value in [line.split()]}
+        assert abs(samples.pop("sova_order_intake_observed_timestamp_seconds") - Decimal(str(time.time()))) < 5
+        assert 12 <= samples.pop("sova_order_intake_oldest_accepted_seconds") < 18
+        assert samples == {
+            "sova_order_intake_accepted_orders": 1, "sova_order_intake_review_orders": 2,
+            "sova_order_intake_confirmed_orders": 1,
+        }
+        assert "sensitive-buyer" not in result.stdout and tenant not in result.stdout and run not in result.stdout
+        unavailable = (1, "", "Registered order queue observation unavailable\n")
+        for denied in (exported(observer_role, uuid4().hex), exported(writer, run)):
+            assert (denied.returncode, denied.stdout, denied.stderr) == unavailable
+        admin.execute(sql.SQL("GRANT INSERT (customer) ON sova_order_intake.orders TO {}").format(
+            sql.Identifier(observer_role)))
+        granted = exported(observer_role, run)
+        assert (granted.returncode, granted.stdout, granted.stderr) == unavailable
+        admin.execute(sql.SQL("REVOKE INSERT (customer) ON sova_order_intake.orders FROM {}").format(
+            sql.Identifier(observer_role)))
+        admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer_role,))
+        revoked = exported(observer_role, run)
+        assert (revoked.returncode, revoked.stdout, revoked.stderr) == unavailable
+
+
 def test_role_binding_preserves_the_case_of_registered_logins(intake_roles):
     tenant, run = "intake-case", uuid4().hex
     writer, _ = intake_roles(tenant, run, role_prefix="Intake_")
