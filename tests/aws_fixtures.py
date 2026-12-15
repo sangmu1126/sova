@@ -493,7 +493,7 @@ def alb_pair(aws, request):
         functions = {}
         for side in ("src", "tgt"):
             name = f"sova-test-{side}-{run}-{suffix}"
-            for _ in range(20):  # a new role is assumable by Lambda a little later
+            for attempt in range(20):  # a new role is assumable by Lambda a little later
                 try:
                     function = lam.create_function(
                         FunctionName=name, Runtime="python3.13", Role=role_arn,
@@ -502,6 +502,8 @@ def alb_pair(aws, request):
                         Tags={t["Key"]: t["Value"] for t in aws["tags"]})["FunctionArn"]
                     break
                 except lam.exceptions.InvalidParameterValueException:
+                    if attempt == 19:
+                        raise
                     time.sleep(5)
             created["functions"].append(name)
             functions[side] = function

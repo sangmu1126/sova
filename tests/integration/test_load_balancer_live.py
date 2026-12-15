@@ -64,12 +64,25 @@ def switch_and_check(route):
 
 
 @pytest.mark.aws_live
+@pytest.mark.parametrize("alb_pair", [True], indirect=True)
 def test_an_alb_listener_switches_real_traffic_to_the_target(alb_pair):
     route = AlbListenerRoute(alb_pair["elb"], listener_arn=alb_pair["listener"],
                              sides={SIDES[0]: alb_pair["groups"]["src"],
                                     SIDES[1]: alb_pair["groups"]["tgt"]},
                              observe=observer(alb_pair))
     switch_and_check(route)
+    # A partial route would make even a good probe of the default path insufficient.
+    extra_rule = alb_pair["elb"].create_rule(
+        ListenerArn=alb_pair["listener"], Priority=10,
+        Conditions=[{"Field": "path-pattern", "Values": ["/separate-application/*"]}],
+        Actions=[{"Type": "forward", "TargetGroupArn": alb_pair["groups"]["src"]}],
+    )["Rules"][0]["RuleArn"]
+    try:
+        assert route.get() is None
+        with pytest.raises(ContractError, match="something else"):
+            route.set(SIDES[0])
+    finally:
+        alb_pair["elb"].delete_rule(RuleArn=extra_rule)
     # Someone moves the listener back outside the plan: the route is not the target.
     alb_pair["elb"].modify_listener(ListenerArn=alb_pair["listener"], DefaultActions=[
         {"Type": "forward", "TargetGroupArn": alb_pair["groups"]["src"]}])
@@ -137,8 +150,8 @@ def test_a_url_map_switches_real_traffic_to_the_target(gcp_lb_pair):
           f"{(datetime.now(UTC) - started).total_seconds():.0f}s")
     # A write prepared from an earlier read is refused: the fingerprint moved.
     stale = route._map()
-    pair["rest"].patch(route.url, {"defaultService": stale["defaultService"].replace(
-        pair["backends"]["tgt"], pair["backends"]["src"]), "fingerprint": stale["fingerprint"]})
+    route._wait(pair["rest"].patch(route.url, {"defaultService": stale["defaultService"].replace(
+        pair["backends"]["tgt"], pair["backends"]["src"]), "fingerprint": stale["fingerprint"]}))
     route._map = lambda: stale
     with pytest.raises(ContractError, match="changed in between"):
         route.set(SIDES[0])

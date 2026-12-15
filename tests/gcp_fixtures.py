@@ -454,8 +454,8 @@ def gcp_lb_pair(gcp, gcp_rest):
         backends = {}
         for side in ("src", "tgt"):
             service = base.format(side)
-            _deploy_side(gcp, service, tokens[side])
             made.append(("run", service))
+            _deploy_side(gcp, service, tokens[side])
             neg, backend = base.format(f"neg{side}"), base.format(f"be{side}")
             compute("network-endpoint-groups", "create", neg, f"--region={region}",
                     "--network-endpoint-type=serverless", f"--cloud-run-service={service}")
