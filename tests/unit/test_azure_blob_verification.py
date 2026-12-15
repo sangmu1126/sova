@@ -311,3 +311,29 @@ def test_cli_requires_exact_registration_digest_and_safe_blob_path(registered_bl
     assert set(public) == {"manifest_sha256", "version_count", "current_versions", "authorizes_execution"}
     assert public["manifest_sha256"] == sha256(output.read_bytes()).hexdigest() and output.stat().st_mode & 0o777 == 0o600
     assert main(cli + [pin]) == 2 and public["manifest_sha256"] == sha256(output.read_bytes()).hexdigest()
+
+
+def test_operator_captures_only_the_pinned_onprem_files_for_comparison(tmp_path, capsys):
+    inputs = tmp_path / "staged"
+    inputs.mkdir(mode=0o700)
+    origin = (inputs / "payload.dat").resolve()
+    origin.write_bytes(b"same object")
+    origin.chmod(0o600)
+    config = {"version": 1, "tenant_id": "tenant", "application_id": "app", "environment_id": "local-vm", "prefix": "proof/",
+              "files": [{"blob": "proof/a.txt", "file": str(origin), "size": len(b"same object")}]}
+    registration = tmp_path / "source.json"
+    registration.write_text(json.dumps(config))
+    registration.chmod(0o600)
+    output = tmp_path / "origin-manifest.json"
+    pin = sha256(canonical_json(config).encode()).hexdigest()
+    args = ["capture-azure-comparison-source", "--registration", str(registration), "--registration-sha256", pin]
+    assert main(args + ["--output", str(output)]) == 0
+    receipt, source = json.loads(capsys.readouterr().out), json.loads(output.read_text())
+    assert receipt["source_manifest_sha256"] == sha256(output.read_bytes()).hexdigest()
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert source["objects"] == [{"blob": "proof/a.txt", "size": origin.stat().st_size,
+                                  "content_sha256": sha256(b"same object").hexdigest()}]
+    assert str(origin) not in output.read_text()
+    origin.write_bytes(b"same object plus more")
+    denied = tmp_path / "must-not-publish.json"
+    assert main(args + ["--output", str(denied)]) == 2 and not denied.exists()

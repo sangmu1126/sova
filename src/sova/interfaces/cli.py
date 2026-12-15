@@ -117,6 +117,9 @@ def main(argv=None):
     blob_prefix = commands.add_parser("compare-azure-blob-prefix", help="Compare a registered prefix with an independent source manifest")
     for option in ("registration", "registration-sha256", "arm-token-file", "blob-token-file", "ca-file", "source-manifest"):
         blob_prefix.add_argument("--" + option, required=True)
+    blob_source = commands.add_parser("capture-azure-comparison-source", help="Hash independent local files for Azure Blob comparison")
+    for option in ("registration", "registration-sha256", "output"):
+        blob_source.add_argument("--" + option, required=True)
     vault = commands.add_parser("observe-azure-vault-secret", help="Compare one registered Key Vault version without returning its value")
     for option in ("registration", "registration-sha256", "arm-token-file", "vault-token-file", "ca-file", "comparison-key-file"):
         vault.add_argument("--" + option, required=True)
@@ -235,6 +238,11 @@ def main(argv=None):
             result = compare_registered_blob_prefix(args.registration, args.registration_sha256, args.arm_token_file,
                                                     args.blob_token_file, args.ca_file, args.source_manifest)
             print(json.dumps(result, sort_keys=True))
+            return 0
+        if args.command == "capture-azure-comparison-source":
+            from sova.interfaces.azure_blob_source_manifest import capture_blob_source_manifest
+
+            print(json.dumps(capture_blob_source_manifest(args.registration, args.registration_sha256, args.output), sort_keys=True))
             return 0
         if args.command == "observe-azure-vault-secret":
             from sova.interfaces.azure_vault_verification import observe_registered_vault_secret

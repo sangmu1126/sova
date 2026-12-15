@@ -28,12 +28,17 @@ def registered_blob_account(account):
         raise ContractError("Registered Azure account, blob service and private endpoint required")
 
 
-def registered_blob_name(container, blob):
-    if (type(container) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", container)
-            or "--" in container or type(blob) is not str or not 1 <= len(blob.encode("utf-8")) <= 1024
+def registered_blob_path(blob):
+    if (type(blob) is not str or not 1 <= len(blob.encode("utf-8")) <= 1024
             or any(not segment or segment in (".", "..") or segment.endswith(".") for segment in blob.split("/"))
             or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in blob)):
         raise ContractError("Exact Azure Blob name required")
+
+
+def registered_blob_name(container, blob):
+    if (type(container) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", container) or "--" in container):
+        raise ContractError("Exact Azure Blob container required")
+    registered_blob_path(blob)
 
 
 def registered_blob_version(version_id, etag):
