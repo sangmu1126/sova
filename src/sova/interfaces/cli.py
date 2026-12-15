@@ -119,6 +119,12 @@ def main(argv=None):
         audit.add_argument("--" + option, required=True)
     audit.add_argument("--aws-profile")
     audit.add_argument("--azure-token-file")
+    seal_audit = commands.add_parser("seal-lifecycle-audit", help="Encrypt one scoped committed audit snapshot to a private file")
+    for option in ("registration", "registration-sha256", "dsn-file", "recipient-file", "age", "age-sha256", "output"):
+        seal_audit.add_argument("--" + option, required=True)
+    compare_audit = commands.add_parser("compare-lifecycle-audit", help="Verify retained audit rows against a pinned later snapshot")
+    for option in ("baseline", "baseline-sha256", "candidate", "candidate-sha256"):
+        compare_audit.add_argument("--" + option, required=True)
     tls_probe = commands.add_parser(
         "observe-postgres-tls", help="Measure a registered PostgreSQL TLS peer for an independent verifier",
     )
@@ -151,6 +157,19 @@ def main(argv=None):
                 return 2
             print(json.dumps(result, sort_keys=True))
             return 0
+        if args.command in ("seal-lifecycle-audit", "compare-lifecycle-audit"):
+            from sova.interfaces.lifecycle_audit import compare_archives, seal_snapshot
+
+            try:
+                result = (seal_snapshot(args.registration, args.registration_sha256, args.dsn_file,
+                           args.recipient_file, args.age, args.age_sha256, args.output)
+                          if args.command == "seal-lifecycle-audit" else
+                          compare_archives(args.baseline, args.baseline_sha256, args.candidate, args.candidate_sha256))
+            except Exception:
+                print("Sova: scoped lifecycle audit input or capture could not be verified", file=sys.stderr)
+                return 2
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result["state"] in ("sealed", "verified") else 3
         if args.command == "discover-azure-arm":
             from sova.interfaces.azure_inventory import collect_registered_azure
 

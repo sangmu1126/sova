@@ -264,7 +264,7 @@ def main(argv=None):
                                  "core", "scanned-runtime", "harbor-evidence", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
                                  "consultation", "consultation-transition", "consultation-wss",
-                                 "program", "protection", "collector", "subscription", "cutover-budget"),
+                                 "program", "protection", "collector", "subscription", "cutover-budget", "lifecycle-audit-export"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -311,10 +311,15 @@ def main(argv=None):
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
     parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
+    parser.add_argument("--audit-age", type=Path)
+    parser.add_argument("--audit-age-sha256")
+    parser.add_argument("--audit-age-keygen-sha256")
     parser.add_argument("--openbao-sha256")
     parser.add_argument("--encrypted-consultation", action="store_true",
                         help="Verify browser WSS and encrypted attachments in the same transition")
     args = parser.parse_args(argv)
+    if args.suite != "lifecycle-audit-export" and any((args.audit_age, args.audit_age_sha256, args.audit_age_keygen_sha256)):
+        parser.error("The owned audit encryption toolchain is only used by the lifecycle export suite")
     if args.journey_independent_placement and (
             (args.suite, args.journey_case) != ("journey", "complete") or any((
                 args.journey_aws_artifacts, args.journey_gcp_artifacts,
@@ -442,6 +447,17 @@ def main(argv=None):
     elif args.suite == "platform-sessions":
         tests, selector = ("tests/integration/test_postgres_platform_sessions.py",
                            "tests/unit/test_platform_lockout.py"), None
+    elif args.suite == "lifecycle-audit-export":
+        age = args.audit_age
+        if not age or not age.is_absolute() or age.resolve(strict=True) != age:
+            parser.error("An exact local age toolchain is required for lifecycle audit export")
+        for tool, expected in ((age, args.audit_age_sha256), (age.with_name("age-keygen"), args.audit_age_keygen_sha256)):
+            with tool.open("rb") as binary:
+                if file_digest(binary, "sha256").hexdigest() != expected:
+                    parser.error("The lifecycle audit encryption toolchain differs from its pinned digest")
+        tests, selector = ("tests/integration/test_lifecycle_audit_export.py",), None
+        suite_env = {"SOVA_TEST_AUDIT_AGE": str(age), "SOVA_TEST_AUDIT_AGE_SHA256": args.audit_age_sha256,
+                     "SOVA_TEST_AUDIT_AGE_KEYGEN_SHA256": args.audit_age_keygen_sha256}
     elif args.suite == "recovery":
         tests = ("tests/integration/test_postgres_physical_recovery_worker.py",
                  "tests/integration/test_physical_recovery_settlement.py", "tests/integration/test_recovery_status.py")
