@@ -639,6 +639,124 @@ def test_harbor_patch_requires_verified_candidate_when_new_scan_arrives_during_r
     assert state["calls"] == 0
 
 
+def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(postgres_bundle, tmp_path):
+    from sova.adapters.postgres_evidence_observations import observation_text
+    from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
+    from sova.application.service_contracts import example_service_contract
+    from sova.domain import harbor_runtime_evidence
+    from sova.domain.migration_program import bind_program_observation, six_area_program
+    from sova.domain.service_contracts import ServiceContract
+    from sova.qualification.__main__ import main as qualification_cli
+    from sova.service.control_plane import Settings
+    from sova.service.operational_reads import OperationalReadModels
+
+    state, _, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True, indexed=True)
+    candidate = state["harbor_registration"]
+    scope = candidate.sandbox.scope
+    application, tenant = scope.application_id, scope.tenant_id
+    policy = {"rehearsal_sha256": candidate.rehearsal_digest, "registration_sha256": candidate.fingerprint,
+              "image_sha256": candidate.artifact.image_digest}
+    doc = example_service_contract().document
+    doc["metadata"].update(tenant_id=tenant, id=application)
+    doc["spec"]["operations"][harbor_runtime_evidence.POLICY_FIELD] = policy
+    with pytest.raises(ContractError, match="independent migration program gate"):
+        ServiceContract.from_document(doc)
+    doc["spec"]["security"]["program_gate_required"] = True
+
+    def clock():
+        return datetime.now(UTC)
+
+    plane = ControlPlane(lifecycle.connect, clock=clock, settings=Settings(
+        "migration-registry", "migration-worker", "migration-worker-issuer", lambda _: None,
+    ))
+    actors = {name: Principal(name, tenant, frozenset({role})) for name, role in (
+        ("registrar", Role.REGISTRAR), ("auditor", Role.AUDITOR), ("attestor", Role.ATTESTOR),
+    )}
+    contract = plane.register(actors["registrar"], "service_contract", application,
+                              encode(ServiceContract.from_document(doc)), expected_revision=0)
+    run = {"run_id": "harbor-runtime-run", "cutover_operation_id": "harbor-shift", "postcheck_operation_id": "harbor-watch"}
+    issued = clock() - timedelta(seconds=15)
+    deadline = min(candidate.artifact.valid_until, issued + timedelta(minutes=4))
+    revisions = RevisionSet(candidate.artifact.source_digest, candidate.artifact.fingerprint,
+                            candidate.rehearsal_digest, candidate.environment_digest)
+    base = six_area_program(replace(scope, environment_id="source-harbor"), scope, revisions,
+                            issued_at=issued, valid_until=deadline, run=run)
+    signing_key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(signing_key, issuer_id="runtime-observer", key_id="runtime-key")
+    issuers = {item.obligation.verifier_version: "otherwise-unconfigured" for item in base.requirements}
+    issuers[harbor_runtime_evidence.VERIFIER] = signer.issuer_id
+    program = replace(base, verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=contract.digest)
+    repo = PostgresMigrationProgramRepository(lifecycle)
+    with pytest.raises(ContractError, match="exact run"):
+        repo.save_program(replace(program, run_digest=None), actor_id="program-registrar")
+    repo.save_program(program, actor_id="program-registrar")
+    PostgresVerifierRegistry(lifecycle.connect, tenant_id=tenant, application_id=application).publish(VerifierTrustChange(
+        tenant, application, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
+            (scope,), (harbor_runtime_evidence.VERIFIER,), issued, deadline),
+        "runtime-requester", "runtime-approver", "Register dedicated runtime observer", issued, deadline))
+    reader = OperationalReadModels([{"tenant_id": tenant, "application_id": application, "health": None, "cost": None,
+        "migration_program": {"program_sha256": program.fingerprint, "contract_sha256": contract.digest,
+                              "issuers": issuers, "run": run}}])
+    api = create_app(plane, lambda header: actors[header.removeprefix("Bearer ")], operational_reads=reader)
+    url = f"/v1/tenants/{tenant}/applications/{application}"
+    basis = {"method": harbor_runtime_evidence.METHOD, "registration_sha256": candidate.fingerprint,
+             "image_sha256": candidate.artifact.image_digest, "report_sha256": "f" * 64}
+    unsigned_time = clock() - timedelta(seconds=1)
+    runtime_report = {"version": 1, "program_sha256": program.fingerprint, "contract_sha256": contract.digest, "run": run,
+                      "environment_id": scope.environment_id, "resource_id": scope.resource_id,
+                      "registration_sha256": candidate.fingerprint, "image_sha256": candidate.artifact.image_digest,
+                      "observed_at": unsigned_time.isoformat(), "valid_until": (deadline - timedelta(seconds=1)).isoformat()}
+    command = ["sign-harbor-runtime-observation", "--issuer", signer.issuer_id, "--key-id", signer.key_id]
+    for name, payload in (("program", program.document), ("contract", doc), ("runtime-report", runtime_report),
+                          ("run-binding", {"program_sha256": program.fingerprint, "run": run})):
+        private = tmp_path / name
+        private.touch(mode=0o600)
+        private.write_text(json.dumps(payload))
+        command.extend(("--" + name, str(private)))
+    key_file, signed_file = (tmp_path / name for name in ("key", "signed-observation"))
+    key_file.touch(mode=0o600)
+    key_file.write_text(signing_key.private_bytes_raw().hex())
+    command.extend(("--key-file", str(key_file), "--output", str(signed_file)))
+    assert qualification_cli(command + ["--runtime-report-sha256", "0" * 64]) == 2 and not signed_file.exists()
+    report_sha = hashlib.sha256((tmp_path / "runtime-report").read_bytes()).hexdigest()
+    assert qualification_cli(command + ["--runtime-report-sha256", report_sha]) == 0
+    key_file.unlink()
+    with TestClient(api) as client:
+        def submit(index, summary):
+            observed = clock() - timedelta(seconds=1)
+            artifact = bind_program_observation(program, contract.digest, harbor_runtime_evidence.OBLIGATION, summary, run=run)
+            proof = EvidenceRecord(f"runtime-observation-{index}", harbor_runtime_evidence.OBLIGATION, scope, revisions,
+                harbor_runtime_evidence.VERIFIER, observed, deadline - timedelta(seconds=1), R.PASS,
+                harbor_runtime_evidence.METHOD, hashlib.sha256(observation_text(artifact).encode()).hexdigest())
+            payload = {"artifact": artifact, "envelope": signer.sign(proof, issued_at=observed).document}
+            return client.post(url + "/migration-observations", json=payload, headers={"Authorization": "Bearer attestor"})
+
+        def row():
+            reply = client.get(url + "/migration-readiness", headers={"Authorization": "Bearer auditor"})
+            assert reply.status_code == 200
+            report = reply.json()["report"]
+            return next(item for area in report["areas"] for item in area["requirements"]
+                        if item["id"] == harbor_runtime_evidence.OBLIGATION)
+
+        assert submit(1, {"report_sha256": basis["report_sha256"]}).status_code == 422
+        assert submit(2, basis | {"image_sha256": candidate.artifact.image_index_digest}).status_code == 422
+        assert submit(3, basis | {"registration_sha256": "0" * 64}).status_code == 422
+        assert row()["result"] == "unknown"
+        accepted = client.post(url + "/migration-observations", json=json.loads(signed_file.read_text()),
+                               headers={"Authorization": "Bearer attestor"})
+        assert accepted.status_code == 201, accepted.json()
+        assert row()["proof"]["harbor_runtime_evidence"] == {key: basis[key] for key in ("registration_sha256", "image_sha256")}
+        candidate_signer, scans = state["harbor_signed_inputs"]
+        scan = replace(scans[-1], evidence_id="new-uncertain-harbor-scan", result=R.UNKNOWN,
+                       observed_at=clock() - timedelta(seconds=1))
+        receipt = client.post(f"/v1/tenants/{tenant}/attestations",
+            json=candidate_signer.sign(scan, issued_at=scan.observed_at).document, headers={"Authorization": "Bearer attestor"})
+        assert receipt.status_code == 201, receipt.json()
+        current = row()
+        assert current["result"] == "unknown" and current["reason"] == "harbor_candidate_unverified"
+        assert submit(5, basis).status_code == 422
+
+
 def test_live_harbor_kubernetes_manifest_survives_the_stored_patch_approval(
         postgres_bundle, postgres_database, request):
     root = os.environ.get("SOVA_TEST_LOCAL_HARBOR_RUNTIME")

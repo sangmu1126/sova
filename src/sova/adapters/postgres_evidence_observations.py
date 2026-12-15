@@ -15,7 +15,8 @@ from psycopg.types.json import Jsonb
 
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.domain.contracts import ContractError, canonical_json, identifier
-from sova.ports.plans import RepositoryConflict
+from sova.ports.plans import RecordNotFound, RepositoryConflict
+from sova_security.adapters.signed_evidence_codec import decode_envelope
 
 
 def observation_text(observation):
@@ -32,6 +33,29 @@ def lock_app_evidence(conn, tenant, application, *, shared):
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     conn.execute(f"SELECT {lock}(hashtextextended('sova.program.evidence/v1/' || jsonb_build_array(%s::text,%s::text)::text,0))",
                  (tenant, application))
+
+
+def read_current_channel_envelope(conn, scope, *, obligation_id, issuer_id):
+    identifier(obligation_id)
+    identifier(issuer_id)
+    rows = conn.execute(
+        """SELECT evidence_id,key_id,digest,document,program_observed_key
+           FROM sova_control.signed_security_evidence
+           WHERE tenant_id=%s AND application_id=%s AND issuer_id=%s AND program_channel_key=%s COLLATE "C"
+           ORDER BY program_observed_key DESC LIMIT 2""",
+        (scope.tenant_id, scope.application_id, issuer_id, evidence_channel_key(obligation_id, scope, issuer_id)),
+    ).fetchall()
+    if not rows:
+        raise RecordNotFound("Current producer envelope not found")
+    if len(rows) == 2 and rows[0][4] == rows[1][4]:
+        raise ContractError("Ambiguous current producer evidence")
+    evidence_id, key, fingerprint, document, _ = rows[0]
+    envelope = decode_envelope(document)
+    record = envelope.evidence
+    if (record.scope, record.obligation_id, record.evidence_id, envelope.issuer_id, envelope.key_id,
+            envelope.fingerprint) != (scope, obligation_id, evidence_id, issuer_id, key, fingerprint):
+        raise ContractError("Producer channel lookup integrity mismatch")
+    return envelope
 
 
 class PostgresEvidenceObservations:
@@ -69,6 +93,14 @@ class PostgresEvidenceObservations:
         ).fetchone()
         if row != (record.obligation_id, text):
             raise RepositoryConflict("Observation digest already has a different binding")
+        return self._insert_signed_envelope(conn, envelope)
+
+    def _insert_signed_envelope(self, conn, envelope):
+        record = envelope.evidence
+        scope = record.scope
+        if scope.tenant_id != self.tenant_id:
+            raise ContractError("Signed evidence tenant mismatch")
+        base = self.tenant_id, scope.application_id
         inserted = conn.execute(
             """INSERT INTO sova_control.signed_security_evidence
                (tenant_id,application_id,evidence_id,issuer_id,key_id,digest,document)

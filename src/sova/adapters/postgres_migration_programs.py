@@ -11,6 +11,7 @@ from sova_security.adapters.documents import document_hash
 from sova_security.adapters.signed_evidence_codec import decode_envelope
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
+from sova.adapters.harbor_evidence_registry import current_harbor_runtime_candidate
 from sova.adapters.migration_codec import decode_migration_program
 from sova.adapters.postgres_ai_dispatch import read_program_ai_dispatch
 from sova.adapters.postgres_evidence_observations import evidence_channel_key, lock_app_evidence
@@ -29,7 +30,7 @@ from sova.domain.migration_program import (
     CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest,
     require_program_policy_channels, require_program_policy_observation,
 )
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, post_change_slo, retained_restore, telemetry_window
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo, retained_restore, telemetry_window
 from sova.ports.plans import RecordNotFound, RepositoryConflict
 
 
@@ -153,11 +154,11 @@ class PostgresMigrationProgramRepository:
             and record.result == VerificationResult.PASS
         }
         policy_obligations = {azure_blob_parity.OBLIGATION, post_change_slo.OBLIGATION, retained_restore.OBLIGATION,
-                              telemetry_window.OBLIGATION, ai_dispatch_evidence.OBLIGATION}
+                              telemetry_window.OBLIGATION, ai_dispatch_evidence.OBLIGATION, harbor_runtime_evidence.OBLIGATION}
         app = binding.plan.application_id
         rows = conn.execute("""SELECT x.id, x.obligation_id, x.artifact_digest, h.digest, o.document,
                 CASE WHEN x.obligation_id = ANY(%s::text[])
-                       OR (r.canonical::jsonb #> '{spec,operations}') ?| ARRAY['azure_blob_parity','ai_dispatch_evidence'] THEN
+                       OR (r.canonical::jsonb #> '{spec,operations}') ?| ARRAY['azure_blob_parity','ai_dispatch_evidence','harbor_runtime_evidence'] THEN
                     r.canonical::jsonb #> '{spec}' END
                 FROM jsonb_to_recordset(%s::jsonb) AS x(id text, obligation_id text, artifact_digest text)
                 JOIN sova_control.registration_heads h ON h.tenant_id=%s AND h.subject_id=%s
@@ -192,6 +193,12 @@ class PostgresMigrationProgramRepository:
             if obligation == ai_dispatch_evidence.OBLIGATION and ai_dispatch_evidence.applies(record, spec["operations"]):
                 if read_program_ai_dispatch(conn, binding.program, spec["operations"][ai_dispatch_evidence.POLICY_FIELD]) != document["observation"]:
                     raise ContractError("The signed AI evidence differs from the recorded provider attempts for this run")
+                freshness_policy.append((record, spec, document["observation"]))
+            if obligation == harbor_runtime_evidence.OBLIGATION and harbor_runtime_evidence.applies(record, spec["operations"]):
+                reviewed_until = current_harbor_runtime_candidate(conn, self.lifecycle, binding.program,
+                                                                 spec["operations"][harbor_runtime_evidence.POLICY_FIELD])
+                if record.valid_until > reviewed_until:
+                    raise ContractError("The runtime observation outlives its Harbor review")
                 freshness_policy.append((record, spec, document["observation"]))
             if ((obligation == retained_restore.OBLIGATION and retained_restore.applies(record, spec["operations"]))
                     or (obligation == azure_blob_parity.OBLIGATION and azure_blob_parity.applies(record, spec["operations"]))

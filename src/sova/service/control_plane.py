@@ -27,7 +27,7 @@ from sova_security.domain.protection_profiles import production_protection_profi
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.adapters.postgres_change_feed import PostgresChangeFeed
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
-from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations
+from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, lock_app_evidence
 from sova.adapters.postgres_handoff_authority import PostgresHandoffAuthority
 from sova.adapters.postgres_handoff_claims import PostgresHandoffClaims
 from sova.adapters.postgres_operations import PostgresOperationRepository
@@ -651,9 +651,24 @@ class ControlPlane:
             raise ContractError("Placement observations must include the signed plan inventory")
         registry = PostgresVerifierRegistry(self.connect, tenant_id=tenant,
                                             application_id=scope.application_id)
-        SignedEvidenceAuthority(PostgresSignedEvidence(self.connect, tenant_id=tenant),
-                                Ed25519EvidenceVerifier(registry.resolve),
-                                clock=self.clock).ingest(envelope)
+        if envelope.evidence.obligation_id.startswith("sandbox-artifact:"):
+            from sova_security.adapters.documents import document_hash
+
+            with self._lifecycle(tenant).transaction() as conn:
+                conn.execute("SET LOCAL statement_timeout='2500ms'")
+                lock_app_evidence(conn, tenant, scope.application_id, shared=False)
+                lock = document_hash({"tenant": tenant, "app": scope.application_id,
+                                      "issuer": envelope.issuer_id, "key": envelope.key_id})
+                conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (lock,))
+                change = registry._latest(conn, envelope.issuer_id, envelope.key_id)
+                if change is None:
+                    raise ContractError("Current Harbor verifier trust required for this observation")
+                now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                Ed25519EvidenceVerifier(lambda *_: change.trust).verify(envelope, expected_record=envelope.evidence, now=now)
+                PostgresEvidenceObservations(self.connect, tenant_id=tenant)._insert_signed_envelope(conn, envelope)
+        else:
+            SignedEvidenceAuthority(PostgresSignedEvidence(self.connect, tenant_id=tenant),
+                                    Ed25519EvidenceVerifier(registry.resolve), clock=self.clock).ingest(envelope)
         return {"evidence_id": envelope.evidence.evidence_id, "scope": {
             "application_id": scope.application_id, "environment_id": scope.environment_id,
             "resource_id": scope.resource_id}}

@@ -12,7 +12,7 @@ from enum import StrEnum
 import hashlib
 from math import ceil
 
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, post_change_slo, retained_restore, telemetry_window
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo, retained_restore, telemetry_window
 from sova.domain.contracts import (
     ContractError,
     ResourceScope,
@@ -541,6 +541,9 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if ai_dispatch_evidence.applies(record, operations):
         ai_dispatch_evidence.check_observation(observation, operations[ai_dispatch_evidence.POLICY_FIELD], program,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
+    if harbor_runtime_evidence.applies(record, operations):
+        harbor_runtime_evidence.check_observation(observation, operations[harbor_runtime_evidence.POLICY_FIELD], program,
+            observed_at=record.observed_at, captured_after=captured_after)
 
 
 def require_program_policy_channels(program, spec):
@@ -556,6 +559,12 @@ def require_program_policy_channels(program, spec):
         if (not enabled or not program.verifier_issuers or channel is None or channel.area != area
                 or channel.obligation != VerificationObligation(policy.OBLIGATION, program.target_scope, gate, policy.VERIFIER)):
             raise ContractError(f"{title} requires its own pinned destination verification channel")
+    if harbor_runtime_evidence.POLICY_FIELD in spec["operations"]:
+        channel = requirements.get(harbor_runtime_evidence.OBLIGATION)
+        if (program.run_digest is None or not program.verifier_issuers or channel is None or channel.area != MigrationArea.SANDBOX
+                or channel.obligation != VerificationObligation(harbor_runtime_evidence.OBLIGATION, program.target_scope,
+                                                                Gate.STARTUP, harbor_runtime_evidence.VERIFIER)):
+            raise ContractError("Harbor runtime evidence requires the pinned startup verifier and exact run")
 
 
 def _within_client_completion_budget(observation, availability):

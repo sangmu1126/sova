@@ -8,6 +8,7 @@ from psycopg import Error as PostgresError
 from psycopg.types.json import Jsonb
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
+from sova.adapters.harbor_evidence_registry import current_harbor_runtime_candidate
 from sova.adapters.postgres_ai_dispatch import read_program_ai_dispatch
 from sova.adapters.postgres_compiled_plans import PostgresCompiledPlans
 from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations, evidence_channel_key, lock_app_evidence, observation_text
@@ -23,7 +24,7 @@ from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, post_change_slo, retained_restore, telemetry_window
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo, retained_restore, telemetry_window
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
     require_program_policy_channels, require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
@@ -144,6 +145,8 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
                                 "issuer": envelope.issuer_id, "key": envelope.key_id})
     with lifecycle.transaction() as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
+        released_at = (security_hold_snapshot(conn, lifecycle, application)[1]
+                       if record.obligation_id == harbor_runtime_evidence.OBLIGATION else None)
         lock_service_contract(conn, lifecycle.tenant_id, application, shared=True)
         lock_app_evidence(conn, lifecycle.tenant_id, application, shared=False)
         conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (trust_lock,))
@@ -161,18 +164,24 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
             raise ContractError("Observation is outside the registered program channel")
         contract = current.document["spec"]
         require_program_policy_channels(program, contract)
-        persisted = _bound_artifact(record, item.obligation_id, text, spec, program, contract)
+        persisted = _bound_artifact(record, item.obligation_id, text, spec, program, contract, captured_after=released_at)
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
         typed_summary = (post_change_slo.applies(record, contract["availability"])
                          or telemetry_window.applies(record, contract["availability"])
                          or azure_blob_parity.applies(record, contract["operations"])
                          or ai_dispatch_evidence.applies(record, contract["operations"])
+                         or harbor_runtime_evidence.applies(record, contract["operations"])
                          or retained_restore.applies(record, contract["operations"]))
         if ai_dispatch_evidence.applies(record, contract["operations"]) and read_program_ai_dispatch(
             conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD],
         ) != persisted["observation"]:
             raise ContractError("The signed AI summary differs from the same run's recorded provider attempts")
+        if harbor_runtime_evidence.applies(record, contract["operations"]):
+            reviewed_until = current_harbor_runtime_candidate(conn, lifecycle, program,
+                                                             contract["operations"][harbor_runtime_evidence.POLICY_FIELD])
+            if record.valid_until > reviewed_until:
+                raise ContractError("The runtime observation outlives its Harbor review")
         if not typed_summary and (
             item.verifier_version != CLIENT_COMPLETION_VERIFIER or record.result != VerificationResult.PASS
         ):
@@ -195,7 +204,7 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
     if not channels:
         return (), {}, {}, {}, {}
     refs = [_channel_ref(key, scope, issuer) for key, (scope, issuer) in channels.items()]
-    ai_dispatch = None
+    ai_dispatch, harbor_until = None, None
     with (lifecycle.transaction() if connection is None else nullcontext(connection)) as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         rows = conn.execute(
@@ -205,6 +214,13 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
         if (ai_dispatch_evidence.POLICY_FIELD in contract["operations"]
                 and any(row[0] == ai_dispatch_evidence.OBLIGATION for row in rows)):
             ai_dispatch = read_program_ai_dispatch(conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD])
+        if (harbor_runtime_evidence.POLICY_FIELD in contract["operations"]
+                and any(row[0] == harbor_runtime_evidence.OBLIGATION for row in rows)):
+            try:
+                harbor_until = current_harbor_runtime_candidate(conn, lifecycle, program,
+                                                               contract["operations"][harbor_runtime_evidence.POLICY_FIELD])
+            except ContractError:
+                pass
     # UTC is encoded at second or microsecond precision. In the C collation,
     # the UTC suffix sorts before a fractional component of the same second.
     latest, ambiguous = {}, set()
@@ -233,6 +249,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
                                     and ai_dispatch != document["observation"]):
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
+            if harbor_runtime_evidence.applies(record, contract["operations"]) and (
+                    harbor_until is None or record.valid_until > harbor_until):
+                issues[obligation_id] = "harbor_candidate_unverified"
+                continue
             result.append(envelope)
             if record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS:
                 completions[record.evidence_id] = _public_client_completion(document, availability)
@@ -251,6 +271,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if ai_dispatch_evidence.applies(record, contract["operations"]):
                 summaries[record.evidence_id] = {"ai_dispatch_evidence": {
                     "verified_requests": document["observation"]["verified_requests"], "delivery_confirmed": False,
+                }}
+            if harbor_runtime_evidence.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"harbor_runtime_evidence": {
+                    key: document["observation"][key] for key in ("registration_sha256", "image_sha256")
                 }}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"

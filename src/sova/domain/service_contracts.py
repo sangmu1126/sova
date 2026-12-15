@@ -11,7 +11,7 @@ import hashlib
 
 from sova.domain.json_documents import json_document
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier
-from sova.domain import ai_dispatch_evidence, azure_blob_parity
+from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence
 from sova.domain.post_change_slo import check_policy as check_post_change_slo
 from sova.domain.retained_restore import check_policy as check_retained_restore
 from sova.domain.telemetry_window import POLICY_FIELD as TELEMETRY_WINDOW, check_policy as check_telemetry_window
@@ -248,7 +248,8 @@ def _validate(data):
         _texts(value, minimum=0 if key == "ai_inputs" else 1)
     operations = spec["operations"]
     _object(operations, ("restore_test_required", "source_retirement_requires_separate_approval"),
-            ("retained_restore", azure_blob_parity.POLICY_FIELD, ai_dispatch_evidence.POLICY_FIELD))
+            ("retained_restore", azure_blob_parity.POLICY_FIELD, ai_dispatch_evidence.POLICY_FIELD,
+             harbor_runtime_evidence.POLICY_FIELD))
     for field in ("restore_test_required", "source_retirement_requires_separate_approval"):
         _boolean(operations[field])
     if "retained_restore" in operations:
@@ -263,6 +264,10 @@ def _validate(data):
         if security.get("program_gate_required") is not True:
             raise ContractError("AI dispatch evidence requires the independent migration program gate")
         ai_dispatch_evidence.check_policy(operations[ai_dispatch_evidence.POLICY_FIELD])
+    if harbor_runtime_evidence.POLICY_FIELD in operations:
+        if security.get("program_gate_required") is not True:
+            raise ContractError("Harbor runtime evidence requires the independent migration program gate")
+        harbor_runtime_evidence.check_policy(operations[harbor_runtime_evidence.POLICY_FIELD])
     _object(spec["approval"], ("separation_of_duties", "high_risk_handoff"))
     _boolean(spec["approval"]["separation_of_duties"])
     _text(spec["approval"]["high_risk_handoff"])
