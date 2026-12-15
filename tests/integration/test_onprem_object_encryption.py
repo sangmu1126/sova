@@ -1583,6 +1583,7 @@ def test_encrypted_path_soak(request):
     payload = b"a" * 16_384
     start = time.monotonic()
     next_round = start
+    last_probe, max_probe_gap = start, 0.0
     rounds, rotations, not_ready = 0, 0, 0
     unavailable_by_step = {}
     unavailable_by_reason = {}
@@ -1595,6 +1596,8 @@ def test_encrypted_path_soak(request):
             "planned_seconds": seconds,
             "successful_rounds": rounds,
             "key_rotations": rotations,
+            "probe_interval_seconds": interval,
+            "maximum_probe_gap_seconds": round(max_probe_gap, 3),
             "unavailable_rounds": not_ready,
             "unavailable_by_step": unavailable_by_step,
             "unavailable_by_reason": unavailable_by_reason,
@@ -1614,6 +1617,8 @@ def test_encrypted_path_soak(request):
             if now < next_round:
                 time.sleep(min(30, next_round - now, start + seconds - now))
                 continue
+            max_probe_gap = max(max_probe_gap, now - last_probe)
+            last_probe = now
             step = "refresh_app_credential"
             try:
                 replace_token(token_file, app_token())
@@ -1644,7 +1649,10 @@ def test_encrypted_path_soak(request):
                 unavailable_by_reason[reason] = unavailable_by_reason.get(reason, 0) + 1
             snapshot("running")
             next_round = now + interval
+        max_probe_gap = max(max_probe_gap, time.monotonic() - last_probe)
         assert rounds >= 1 and not_ready == 0
+        assert max_probe_gap <= interval * 2, "Encryption soak has an unobserved interval"
+        assert rotations == (rounds - 1) // 12, "The expected key rotations were not verified"
     except BaseException:
         snapshot("failed")
         raise
