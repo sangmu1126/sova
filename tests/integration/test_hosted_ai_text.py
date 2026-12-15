@@ -764,7 +764,7 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
             props = {"endpoint": origin + "/", "disableLocalAuth": True, "publicNetworkAccess": "Disabled"}
             if modes[0] == "endpoint-changed":
                 props["endpoint"] = "https://other.openai.azure.com/"
-            if modes[0] == "public-network":
+            if modes[0] == "public-network" or (modes[0] == "public-after-send" and modes[0] in inference_calls):
                 props["publicNetworkAccess"] = "Enabled"
             doc = {"id": account_id, "type": "Microsoft.CognitiveServices/accounts", "location": "koreacentral",
                    "kind": "OpenAI", "properties": props}
@@ -817,7 +817,7 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
         binding = client.get(url, headers=headers).json()
         cases = ("ok", "manual", "global", "endpoint-changed", "public-network", "model-changed", "auto-upgrade",
                  "incorrect-audience", "link-pending", "link-to-other-account", "address-changed",
-                 "duplicate-address", "wrong-response", "credential-expired-after-send")
+                 "duplicate-address", "wrong-response", "credential-expired-after-send", "public-after-send")
         for mode in cases:
             modes[0] = mode
             if mode == "incorrect-audience":
@@ -828,12 +828,15 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
                        "policy_digest": binding["policy_digest"]}
             reply = client.post(url, json=request, headers=headers)
             assert reply.status_code == (200 if mode in ("ok", "manual") else 422), reply.text
+            if mode == "public-after-send":
+                assert "deployment changed during inference" in reply.text and "Fixture answer" not in reply.text
             at[0] = now
             assert client.post(url, json=request, headers=headers).status_code == 409
             if mode in ("incorrect-audience", "credential-expired-after-send"):
                 token_file("inference-token", OPENAI_SCOPE)
-        assert arm_calls == [account_id, deployment_id, private_endpoint] * len(cases)
-        assert inference_calls == ["ok", "manual", "wrong-response", "credential-expired-after-send"]
+        expected_arm_reads = [account_id, deployment_id, private_endpoint] * (len(cases) + 3)
+        assert arm_calls == expected_arm_reads
+        assert inference_calls == ["ok", "manual", "wrong-response", "credential-expired-after-send", "public-after-send"]
         arm = doc["routes"][0]["transport"]["arm"]
         arm["private_endpoint_address"] = "8.8.8.8"
         paths["route"].write_text(json.dumps(doc))
@@ -849,7 +852,7 @@ def test_azure_text_checks_private_deployment_and_uses_distinct_credentials_befo
             "request_id": "legacy", "text": "Fixture prompt", "deployment_revision": legacy.json()["deployment_revision"],
             "policy_digest": legacy.json()["policy_digest"],
         }).status_code == 422
-        assert arm_calls == [account_id, deployment_id, private_endpoint] * len(cases)
+        assert arm_calls == expected_arm_reads
 
 
 @pytest.mark.postgres_tls

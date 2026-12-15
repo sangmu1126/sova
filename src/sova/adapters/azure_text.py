@@ -49,7 +49,7 @@ class AzureOpenAITextRoute:
                policy_valid_until=None, authorize_send=None):
         import httpx
 
-        started = monotonic()
+        transport_deadline = monotonic() + 15
         bound = self.binding
         if bound.private_endpoint_id is None:
             raise ContractError("A measured Azure Private Link endpoint is required before inference")
@@ -66,7 +66,7 @@ class AzureOpenAITextRoute:
             clock=clock, transport=inventory_transport,
         )
         try:
-            observed = inventory.collect(endpoint.scope, bound)
+            observed = inventory.collect(endpoint.scope, bound, deadline=transport_deadline)
             facts = observed["declarations"]
             if (facts["sku"] != "Standard" or facts["declared_processing_scope"] != "azure_geography"
                     or facts["model_descriptor_sha256"] != self.model_descriptor_sha256
@@ -82,12 +82,12 @@ class AzureOpenAITextRoute:
             current = _require_current(endpoint, clock)
             expires = datetime.fromtimestamp(credential.expires_on, UTC)
             token_lifetime = (expires - current).total_seconds()
-            deadline = min(expires, endpoint.valid_until, bound.valid_until)
+            deadline = min(expires, endpoint.valid_until, bound.valid_until, datetime.fromisoformat(observed["valid_until"]))
             if not 0 < token_lifetime <= 5400:
                 raise ContractError("Current short-lived Azure inference credential required")
             if authorize_send is not None:
                 current = _require_current(endpoint, authorize_send)
-            budget = min(15 - (monotonic() - started), _response_budget(current, deadline, policy_valid_until))
+            budget = min(transport_deadline - monotonic(), _response_budget(current, deadline, policy_valid_until))
             if budget <= 0:
                 raise ContractError("Current short-lived Azure inference credential required")
             response = asyncio.run(_bounded_post(connected + "/openai/v1/chat/completions", {
@@ -95,8 +95,15 @@ class AzureOpenAITextRoute:
                 "max_completion_tokens": self.max_tokens, "messages": [{"role": "user", "content": payload}],
             }, tls=tls, token=credential.token, seconds=budget, transport=inference_transport,
                 host=parts.netloc, tls_name=parts.hostname))
+            budget = _response_budget(_require_current(endpoint, clock), deadline, policy_valid_until)
+            answer = _openai_text(response, model=self.response_model, max_tokens=self.max_tokens)
+            recheck = inventory.collect(endpoint.scope, bound, deadline=min(transport_deadline, monotonic() + budget))
+            if recheck["declarations"] != facts:
+                raise ContractError("Azure private model deployment changed during inference")
+            if monotonic() >= transport_deadline:
+                raise ContractError("Azure model response exceeded its authorized transport window")
             _response_budget(_require_current(endpoint, clock), deadline, policy_valid_until)
-            return _openai_text(response, model=self.response_model, max_tokens=self.max_tokens)
+            return answer
         except ContractError:
             raise
         except (ValueError, TypeError, OSError, OverflowError, KeyError, AttributeError, httpx.HTTPError):
