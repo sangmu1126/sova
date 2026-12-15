@@ -333,8 +333,18 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
         assert w.drive(tenant, app, h["unit"]).next_operation == waiting.next_operation
         for ob in requirements:
             wrong_zone = scenario == "outside" and ob == audit
-            payload = body(ob, zone="forbidden-zone" if wrong_zone else "approved-zone-a",
-                           result=VerificationResult.FAIL if wrong_zone else VerificationResult.PASS)
+            from sova.interfaces.placement_evidence import sign_placement
+
+            inventory = {"category": ob.split(".", 1)[1], "coverage": "complete",
+                         "observed_at": (datetime.now(UTC) - timedelta(milliseconds=1)).isoformat(),
+                         "assets": [{"asset_id": "private-resource", "observation_sha256": "a" * 64,
+                                     "zone": "forbidden-zone" if wrong_zone else "approved-zone-a"}]}
+            detail = plane.plan_detail(p[Role.AUDITOR], app, plan.plan_id)
+            with pytest.raises(ContractError, match="frozen digests"):
+                sign_placement(detail, inventory, expect_plan_digest="f" * 64, signer=signer,
+                               now=datetime.now(UTC), valid_minutes=5)
+            payload = sign_placement(detail, inventory, expect_plan_digest=plan.fingerprint, signer=signer,
+                                     now=datetime.now(UTC), valid_minutes=5)
             receipt = client.post(path, headers=attest_headers, json=payload)
             assert receipt.status_code == 201, receipt.text
             assert client.post(path, headers=attest_headers, json=payload).json() == receipt.json()
@@ -346,10 +356,13 @@ def test_independent_placement_evidence_gates_the_real_worker(postgres_database,
                                                  rotated_at + timedelta(minutes=1)))
             assert report() == dict.fromkeys(requirements, "unknown")
 
-    result = w.drive(tenant, app, h["unit"])
-    expected = {"approved": HandoffState.HANDOFF_COMPLETE, "outside": HandoffState.SAFE_HOLD,
-                "revoked": HandoffState.SOURCE_ACTIVE}
-    assert result.state == expected[scenario], result
+    if scenario == "revoked":
+        with pytest.raises(PlanReevaluationRequired):
+            w.drive(tenant, app, h["unit"])
+        assert plane.status(p[Role.AUDITOR], app, h["unit"])["state"] == HandoffState.SOURCE_ACTIVE
+    else:
+        result = w.drive(tenant, app, h["unit"])
+        assert result.state == (HandoffState.HANDOFF_COMPLETE if scenario == "approved" else HandoffState.SAFE_HOLD)
     assert h["route"].get() == business["names"]["tgt" if scenario == "approved" else "src"]
 
 

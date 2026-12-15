@@ -728,7 +728,7 @@ def main(argv=None):
     if args.suite == "protection":
         sources.extend(repo / path for path in (
             "src/sova/service/api.py", "src/sova/service/control_plane.py", "src/sova/service/placement_observation.py",
-            "src/sova/domain/placement.py", "src/sova/domain/plan_lowering.py",
+            "src/sova/domain/placement.py", "src/sova/domain/plan_lowering.py", "src/sova/interfaces/placement_evidence.py",
         ))
     if args.suite == "subscription":
         sources.extend(repo / "tests" / path for path in (

@@ -48,6 +48,10 @@ def main(argv=None):
     )
     explain.add_argument("plan", help="File with the plan's exact canonical text")
     explain.add_argument("--expect-digest", help="Digest the approver was asked to approve")
+    placement = commands.add_parser("sign-placement-observation", help="Sign one independently collected placement inventory offline")
+    for option in ("plan-details", "expect-plan-digest", "inventory", "issuer", "key-id", "key-file", "output"):
+        placement.add_argument("--" + option, required=True)
+    placement.add_argument("--valid-minutes", type=int, default=15)
     commands.add_parser("dependency-example", help="Print a synthetic shared-write snapshot; coverage stays unverified")
     boundary = commands.add_parser("boundary-analyze", help="Analyze an unsigned local dependency snapshot; never registers or authorizes a unit")
     boundary.add_argument("contract")
@@ -131,6 +135,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         now = datetime.now(timezone.utc)
+        if args.command == "sign-placement-observation":
+            from sova.interfaces.placement_evidence import sign_placement_file
+
+            sign_placement_file(args, now=now)
+            return 0
         if args.command == "collect-cloud-audit":
             from sova.interfaces.cloud_audit import AuditCollectionIncomplete, collect
 
