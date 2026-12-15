@@ -113,3 +113,9 @@
 `072bdb7`의 게이트는 동일 계획의 단계와 최종 `confirmed_applied` 원장 이벤트를 대조한다. 독립 증거의 관측 시각은 단계 응답과 원장 기록 시각 중 늦은 값 이후여야 한다. 실제 TLS PostgreSQL과 HTTPS에서 경로 전환 응답 시각에 서명한 증거를 제출했다. 이전 구현은 안정화로 진행했다. 수정본은 원장 확정 전 관측을 차단했고 확정 이후 새 증거로 안정화했다. 회귀 네 건이 통과했다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc`의 `causal-gate-baseline/results/run.json`와 `causal-gate-fixed/results/run.json`이며 SHA-256은 각각 `a7ee827575517d423c650a7f83a3dcd2e5862efd7083a19755ac8fa315e4aa69`, `96b3bc91a573e0b251a7d5eeeba72aa941d2098e09654933ee53249b0a698684`다. 기준 실행에는 회귀 재현용 시험 파일 하나를 추가했다.
 
 `ee09872`는 승인 시점의 출발지와 목적지 프로필을 현재 등록과 대조한다. 프로필이 바뀌면 이전 게이트와 종합 적격, 비용에 근거한 이전 후보가 보류된다. 기존 실행기는 의존성 변경으로 같은 전환을 중단한다. `c592f4a`의 실제 TLS PostgreSQL 검증에서 두 경로 모두 목적지 활성화·경로 전환 0건을 보였고, 이미 완료된 실행의 환경 등록을 바꾼 뒤에는 이전 영수증을 현재 적격으로 표시하지 않았다. 회귀 다섯 건이 통과했다. `local-dev-records/sova-dec15-next.dGIJIc/environment-current-retest/program/run.json`의 SHA-256은 `549007f6314c6a370448738cec0743d2193d977109fc2303e717771ff4749487`이다. 원문 단계의 작업 자원은 각 실행에서 회수했다.
+
+### 독립 HTTPS 측정의 최종 서명
+
+`python -m sova.qualification sign-post-change-slo`에 `post-change-slo`와 같은 프로그램·계약·실행 및 양쪽 원문과 지문을 전달한다. `--key-file`, `--issuer`, `--key-id`, `--output`에는 독립 발행자와 비공개 출력 경로를 지정한다. 측정값을 다시 집계하고 목적지 구간의 실제 종료 시각을 서명에 사용한다. 등록한 독립 발행자와 일치할 때만 서명 파일을 생성한다. 발행자는 같은 파일을 이전 관측 API에 다시 제출할 수 있다.
+
+`a932966`의 실제 HTTPS·TLS PostgreSQL에서는 양쪽 업무 조회를 각각 열 번 수행했다. 양쪽 모두 오류가 없었고 열 건 모두 500ms 한도 이내였다. 독립 발행자의 서명을 인증 API에서 읽은 뒤만 안정화가 진행됐다. 보안 보류 해제 뒤 기존 결과로는 완료가 복구되지 않았고, 목적지 구간을 새로 측정하고 같은 API에 등록해야 했다. 프로그램 회귀 7개가 통과했고 전용 DB를 제거했다. 일반 보호 관측 일부에는 시험 입력을 사용했다. 실행 원문 `local-dev-records/sova-dec15-next.dGIJIc/post-change-slo-signed.WM4Byr/results/run.json`의 SHA-256은 `92df153bff9343ae03a0f6a51968ac2ae43cd6f0fa539fe907297ffc28caac20`이다.
