@@ -307,15 +307,22 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                                    app, document, expected_revision=0)
                     labels = {"sova_tenant_id": tenant, "sova_application_id": app,
                               "sova_environment_id": "local", "sova_order_run_id": run}
-                    expect_sample, backend, scrape_evidence = resources.enter_context(
+                    expect_sample, backend, scrape_evidence, stop_primary = resources.enter_context(
                         queue_prometheus(tmp_path, image, certificate, port, labels))
                     expect_sample("up", "1")
                     expect_sample("sova_order_intake_accepted_orders", "1")
+                    secondary = tmp_path / "secondary-backend"
+                    secondary.mkdir(mode=0o700)
+                    expect_fallback, fallback, fallback_evidence, _ = resources.enter_context(
+                        queue_prometheus(secondary, image, certificate, port, labels))
+                    expect_fallback("up", "1")
+                    expect_fallback("sova_order_intake_accepted_orders", "1")
                     scrape_evidence["registered_queue_scraped"] = True
+                    scrape_evidence["fallback_configuration_sha256"] = fallback_evidence["configuration_sha256"]
                     registration = {"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
-                                    "prometheus_backend": backend, "order_intake": {
+                                    "prometheus_backend": backend | {"fallback": fallback}, "order_intake": {
                                         "environment_id": "local", "run_id": run, "max_age_seconds": 5,
-                                        "valid_until": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
+                                        "valid_until": (datetime.now(UTC) + timedelta(seconds=120)).isoformat(),
                                     }}
                     models = OperationalReadModels([registration])
                     issuer = Issuer()
@@ -333,7 +340,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                     observed = observe_queue()
                     assert observed["state"] == "observed" and observed["accepted_orders"] == 1
                     assert observed["review_orders"] == observed["confirmed_orders"] == 0
-                    assert not observed["authorizes_execution"] and run not in json.dumps(observed)
+                    assert not observed["authorizes_execution"] and run not in json.dumps(observed) and "query_route" not in observed
                     scrape_evidence["scoped_queue_readback"] = True
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
                     admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer,))
@@ -355,6 +362,16 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                     expect_sample("sova_order_intake_accepted_orders", "1")
                     assert observe_queue()["accepted_orders"] == 1
                     scrape_evidence["rebound_role_scraped"] = True
+                    stop_primary()
+                    failover = observe_queue()
+                    assert failover["query_route"] == "fallback" and failover["accepted_orders"] == 1
+                    scrape_evidence["registered_secondary_served_fresh_metrics_after_primary_stop"] = True
+                    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+                        admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (observer,))
+                    expect_fallback("up", "0")
+                    expect_fallback("sova_order_intake_accepted_orders", None)
+                    assert observe_queue()["state"] == "unavailable"
+                    scrape_evidence["fallback_did_not_mask_queue_authority_revocation"] = True
         finally:
             if process.poll() is None:
                 process.terminate()

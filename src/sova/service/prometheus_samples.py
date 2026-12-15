@@ -1,6 +1,7 @@
 """Read bounded, currently registered sampled metrics over dedicated mTLS."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -37,7 +38,11 @@ _QUEUE_METRICS = {"up", *_QUEUE_VALUES}
 _QUEUE_SCRAPE_SECONDS = 15
 
 
-def check_metrics_backend(spec):
+class _MetricsUnavailable(ContractError):
+    """Transport failure that allows a read from a separately pinned endpoint."""
+
+
+def _check_metrics_endpoint(spec):
     paths = ("ca_file", "certificate_file", "key_file")
     if type(spec) is not dict or set(spec) - {"network_address"} != {"origin", "ca_sha256", *paths}:
         raise ContractError("Exact operator-registered metrics backend required")
@@ -49,6 +54,21 @@ def check_metrics_backend(spec):
         if not origin.netloc.isascii() or "%" in origin.hostname or type(spec["network_address"]) is not str:
             raise ContractError("Exact private metrics server identity required")
         checked_private_address(origin.hostname, spec["network_address"])
+
+
+def check_metrics_backend(spec):
+    if type(spec) is not dict:
+        raise ContractError("Exact operator-registered metrics backend required")
+    _check_metrics_endpoint({key: value for key, value in spec.items() if key != "fallback"})
+    if "fallback" in spec:
+        fallback = spec["fallback"]
+        _check_metrics_endpoint(fallback)
+        primary_name = _require_backend(spec["origin"])
+        fallback_name = _require_backend(fallback["origin"])
+        if (primary_name.hostname, primary_name.port or 443) == (fallback_name.hostname, fallback_name.port or 443):
+            raise ContractError("Metrics fallback must name another registered HTTPS endpoint")
+        if "network_address" not in fallback:
+            checked_private_address(fallback_name.hostname, None)
 
 
 def _context(spec):
@@ -111,6 +131,8 @@ async def _read(client, url, query, timestamp, timeout, *, host=None, tls_name=N
     async with asyncio.timeout(timeout):
         async with client.stream("GET", url, params={"query": query, "time": str(timestamp)},
                                  headers=headers, extensions=extensions) as response:
+            if response.status_code in (502, 503, 504):
+                raise _MetricsUnavailable("Registered endpoint cannot serve this metrics query")
             if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                 raise ContractError("Metrics response unavailable")
             body = bytearray()
@@ -119,6 +141,50 @@ async def _read(client, url, query, timestamp, timeout, *, host=None, tls_name=N
                 if len(body) > _LIMIT:
                     raise ContractError("Metrics response exceeds its bound")
     return json_document(body.decode(), _LIMIT)
+
+
+def _connection_failure(error):
+    while error is not None:
+        if isinstance(error, ssl.SSLError):
+            return False
+        error = error.__cause__
+    return True
+
+
+async def _read_current_route(routes, query, timestamp, *, cutoff, clock):
+    import httpx
+
+    for route, client, address in routes:
+        origin, host, tls_name = address
+        remaining = (cutoff - utc(clock())).total_seconds()
+        if remaining <= 0:
+            break
+        try:
+            return await _read(client, origin + "/api/v1/query", query, timestamp, min(4, remaining),
+                               host=host, tls_name=tls_name), route
+        except (_MetricsUnavailable, TimeoutError, httpx.TimeoutException):
+            continue
+        except httpx.ConnectError as error:
+            if not _connection_failure(error):
+                raise
+    raise _MetricsUnavailable("No registered metrics endpoint responded within the active window")
+
+
+async def _open_routes(stack, spec, context, transport):
+    import httpx
+
+    routes = []
+    for name, endpoint in (("primary", spec), ("fallback", spec.get("fallback"))):
+        if endpoint is None:
+            continue
+        try:
+            tls = context if name == "primary" else _context(endpoint)
+        except (ContractError, ValueError, OSError):
+            continue
+        client = await stack.enter_async_context(httpx.AsyncClient(verify=tls, transport=transport, trust_env=False,
+            follow_redirects=False, limits=httpx.Limits(max_connections=4, max_keepalive_connections=4)))
+        routes.append((name, client, _endpoint(endpoint)))
+    return routes
 
 
 def _rows(document):
@@ -218,9 +284,7 @@ async def _collect(spec, context, bindings, started, clock, transport):
     budget = started + timedelta(seconds=8)
     timestamp = started.timestamp()
     slots = asyncio.Semaphore(4)
-    origin, host, tls_name = _endpoint(spec) if context is not None else (None, None, None)
-
-    async def inspect(client, scope, revision, deadline, health_route=DEFAULT_HEALTH_ROUTE):
+    async def inspect(routes, scope, revision, deadline, health_route=DEFAULT_HEALTH_ROUTE):
         row = {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
                "deployment_digest": revision, "status": "unavailable", "counts": [],
                "alerts": {"evaluation": "unverified", "active": []}}
@@ -229,27 +293,28 @@ async def _collect(spec, context, bindings, started, clock, transport):
             if now >= deadline:
                 return dict(row, status="expired"), None, None
             cutoff = min(deadline, budget)
-            if client is None or not started <= now < cutoff:
+            if not routes or not started <= now < cutoff:
                 return row, None, None
             try:
                 labels = sampled_health_labels(scope, revision, health_route)
-                raw = await _read(client, origin + "/api/v1/query", _query(labels), timestamp,
-                                  min(4, (cutoff - now).total_seconds()), host=host, tls_name=tls_name)
+                raw, route = await _read_current_route(routes, _query(labels), timestamp, cutoff=cutoff, clock=clock)
                 rows, alerts, sample_expiry = _observe(raw, labels, timestamp)
                 finish = utc(clock())
                 fresh_until = min(deadline, sample_expiry) if sample_expiry is not None else deadline
                 if now <= finish < min(cutoff, fresh_until) and fresh_until - started >= timedelta(milliseconds=1):
-                    return (dict(row, status="observed" if rows else "empty", counts=rows, alerts=alerts),
-                            deadline, fresh_until)
+                    output = dict(row, status="observed" if rows else "empty", counts=rows, alerts=alerts)
+                    if route == "fallback":
+                        output["query_route"] = route
+                    return output, deadline, fresh_until
             except (ContractError, httpx.HTTPError, ValueError, OSError):
                 pass
             return row, None, None
 
     if context is None:
-        return [await inspect(None, scope, *binding) for scope, binding in bindings.items()]
-    async with httpx.AsyncClient(verify=context, transport=transport, trust_env=False, follow_redirects=False,
-                                 limits=httpx.Limits(max_connections=4, max_keepalive_connections=4)) as client:
-        return await asyncio.gather(*(inspect(client, scope, *binding) for scope, binding in bindings.items()))
+        return [await inspect((), scope, *binding) for scope, binding in bindings.items()]
+    async with AsyncExitStack() as stack:
+        routes = await _open_routes(stack, spec, context, transport)
+        return await asyncio.gather(*(inspect(routes, scope, *binding) for scope, binding in bindings.items()))
 
 
 def read_prometheus_samples(spec, bindings, *, clock, transport=None):
@@ -265,6 +330,7 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None):
     expires, workloads = latest_view, []
     for row, deadline, sample_expiry in collected:
         if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
+            row.pop("query_route", None)
             row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
                          "alerts": {"evaluation": "unverified", "active": []}}
         elif sample_expiry is not None:
@@ -341,22 +407,22 @@ def read_order_queue(spec, queue, key, *, clock, transport=None):
     async def collect():
         check_metrics_backend(spec)
         context = _context(spec)
-        origin, host, tls_name = _endpoint(spec)
         if "network_address" not in spec:
-            checked_private_address(_require_backend(origin).hostname, None)
-        budget = min(4.0, (cutoff - utc(clock())).total_seconds())
-        if budget <= 0:
-            raise ContractError("Queue registration expired before the metrics query")
-        async with httpx.AsyncClient(verify=context, transport=transport, trust_env=False, follow_redirects=False) as client:
-            return await _read(client, origin + "/api/v1/query", query, started.timestamp(), budget,
-                               host=host, tls_name=tls_name)
+            checked_private_address(_require_backend(spec["origin"]).hostname, None)
+        duration = 8 if "fallback" in spec else 4
+        async with AsyncExitStack() as stack:
+            routes = await _open_routes(stack, spec, context, transport)
+            return await _read_current_route(routes, query, started.timestamp(),
+                                             cutoff=min(cutoff, started + timedelta(seconds=duration)), clock=clock)
 
     try:
-        raw = asyncio.run(collect())
+        raw, route = asyncio.run(collect())
         data, measured, sample_expiry = _queue_values(raw, labels, started, queue["max_age_seconds"])
         finished = utc(clock())
         valid = min(cutoff, sample_expiry, started + timedelta(seconds=20))
         if started <= finished < valid:
+            if route == "fallback":
+                basic["query_route"] = route
             return basic | {"state": "observed", "observed_at": measured.isoformat(), "valid_until": valid.isoformat(), **data}
     except (ContractError, httpx.HTTPError, OverflowError, OSError, ValueError):
         pass

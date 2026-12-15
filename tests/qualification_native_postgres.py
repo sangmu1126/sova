@@ -1134,6 +1134,8 @@ def main(argv=None):
                                     and all(result.get(key) is True for key in (
                                         "registered_queue_scraped", "revocation_marked_unavailable_and_old_samples_hidden",
                                         "rebound_role_scraped", "scoped_queue_readback", "observer_stopped", "container_removed",
+                                        "registered_secondary_served_fresh_metrics_after_primary_stop",
+                                        "fallback_did_not_mask_queue_authority_revocation",
                                     )))
             else:
                 report["passed"] = False

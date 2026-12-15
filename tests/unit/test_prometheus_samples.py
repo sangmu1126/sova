@@ -158,6 +158,44 @@ def test_metrics_transport_loads_private_certificate_and_key_from_verified_files
         _context(spec)
 
 
+@pytest.mark.parametrize(("primary", "expected", "fallback_called"), [
+    (503, "observed", True), (403, "unavailable", False), ("empty", "empty", False),
+    ("partial", "unavailable", False), ("tls-denied", "unavailable", False), ("connection", "observed", True),
+])
+def test_metrics_fallback_never_masks_rejected_or_incomplete_primary_evidence(monkeypatch, primary, expected, fallback_called):
+    from sova.service import prometheus_samples
+
+    monkeypatch.setattr(prometheus_samples, "_context", lambda _: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    def endpoint(port):
+        return {"origin": f"https://127.0.0.1:{port}", "ca_sha256": "a" * 64,
+                **dict.fromkeys(("ca_file", "certificate_file", "key_file"), "/private/pinned.pem")}
+
+    calls = []
+
+    async def backend(request):
+        calls.append(request.url.port)
+        if request.url.port == 9101:
+            if primary == "connection":
+                raise httpx.ConnectError("closed socket")
+            if primary == "tls-denied":
+                raise httpx.ConnectError("TLS verification failed") from ssl.SSLCertVerificationError("wrong host")
+            if primary == "empty":
+                return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector()).encode()))
+            if primary == "partial":
+                return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector(sample())).encode()))
+            return httpx.Response(primary)
+        assert request.url.params["time"] == str(NOW.timestamp())
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(observed_vector(sample())).encode()))
+
+    report = read_prometheus_samples(endpoint(9101) | {"fallback": endpoint(9102)}, {
+        SCOPE: (REVISION, NOW + timedelta(minutes=1)),
+    }, clock=lambda: NOW, transport=httpx.MockTransport(backend))
+    result, = report["workloads"]
+    assert result["status"] == expected
+    assert result.get("query_route") == ("fallback" if fallback_called else None)
+    assert calls == ([9101, 9102] if fallback_called else [9101])
+
+
 @pytest.mark.parametrize("annotation", [
     None,
     {"warnings": ["store timeout"]},

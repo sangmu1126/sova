@@ -92,7 +92,10 @@ def queue_prometheus(tmp_path, image, certificate, port, labels):
                     time.sleep(.15)
                 raise AssertionError(f"Pinned Prometheus did not observe {metric}={expected}")
 
-            yield expect, backend, {"backend_image": image, "configuration_sha256": config_digest}
+            def stop_queries():
+                docker("stop", "--time", "2", owner)
+
+            yield expect, backend, {"backend_image": image, "configuration_sha256": config_digest}, stop_queries
     finally:
         docker("rm", "-f", owner, check=False)
         if docker("ps", "-aq", "--filter", f"label={label}").stdout.strip():
