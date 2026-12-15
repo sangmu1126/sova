@@ -189,3 +189,15 @@ GCP URL map은 같은 프로젝트의 등록된 backend와 지문을 HTTP 확인
 ## 전환 관측 시작 시점의 경보
 
 `924a47d`에서 실제 mTLS Prometheus와 전용 TLS PostgreSQL을 사용했다. 관측 구간이 열릴 때 활성 경보가 있었고 마지막 수집 전에 해제된 경우에는 안전 근거를 발행하지 않았다. 구간 중 수집이 끊기는 경우도 함께 재검증했다. 두 시험이 모두 실행됐고 전용 DB를 제거했다. `telemetry-opening-alert-live/results/run.json`의 SHA-256은 `347db4cf0b4682c3362aca6da8e58b5b5ef42d6996c0f6444457543b9ee678e5`다.
+
+## 전용 AWS EC2와 GCP GCE의 업무 전환과 복귀
+
+`eaacbed`로 개인 AWS EC2를 출발지, 개인 GCP GCE를 목적지로 사용했다. 양쪽 네이티브 AMD64에서 별도 TLS PostgreSQL과 주문 앱을 실행했다. 명령 효과를 독립 조회로 확인한 단계 15개, DB·권한 검사 7개, 실제 HTTP 업무 검사 5개가 통과했다. GCP에서 새로 쓴 주문을 복귀한 AWS 앱과 DB에서 확인했다. 고정 로컬 HTTP 진입점이 각 앱의 TLS 신원을 확인했다. 시험의 쓰기 정지 관측 구간은 순방향 38.84초, 복귀 50.74초였고 업무 연속성 자격은 발급하지 않았다.
+
+양쪽 전용 클라우드 자원과 임시 SSH 키를 제거했다. `current-aws-gcp-round-trip/aws-to-gcp`의 `result.json`, `monitoring.json` SHA-256은 각각 `26121fafd5b57382006670815348ccaba9640d770b15c8ac3d51f9c077d4b6fc`, `aa96f530838c800707748c25cbba7770324e99b18033703a855f96c2418a5130`다.
+
+## 인증된 콘솔에서 현재 근거 만료와 이전 기록 보존
+
+`4bd055f`의 실제 Chromium·Keycloak·Prometheus·TLS PostgreSQL 시험에서 선택한 계획의 프로그램과 실행 ID를 대조했다. 화면 시험에서 브라우저 벽시계를 고정하고 단조 시계만 진행시키자 현재 근거가 숨겨졌고 이전에 사용한 영수증은 조회할 수 있었다. 인증은 PKCE를 사용했고 응답은 실행 권한을 부여하지 않았다. 두 통합 시험과 콘솔 시험 178개, 빌드·포맷을 통과했다. 시험 DB와 인증 컨테이너를 제거했다. `readiness-clock-browser/results/run.json`의 SHA-256은 `00481915f41e5d0c7550ea1caaf0160883896ab614cb8c1714264d19a6566118`이며 브라우저 보고서의 SHA-256은 `61cbf62b47a6b309f66b0a16c396d67508943c917bcde934deec0c95f51b5119`다.
+
+별도로 `d94b3ad`의 핵심 TLS PostgreSQL 시험 323개가 통과했다. 별도 조건이 필요한 5개는 제외했고 전용 DB를 제거했다. `core-native-current/results/run.json`의 SHA-256은 `98d82c47ebc111fe0c291ef656916c46792725d58be38e566b55c445c106aec4`다.
