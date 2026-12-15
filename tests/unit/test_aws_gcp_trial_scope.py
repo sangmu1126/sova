@@ -1,5 +1,6 @@
 """Provider boundaries for the disposable direct cloud qualification."""
 
+from base64 import b64encode
 from importlib import import_module
 import json
 from pathlib import Path
@@ -198,3 +199,25 @@ def test_native_aws_cleanup_runs_even_when_local_key_fails_ownership_check(runne
     assert key.is_dir()
     assert json.loads(path.read_text()) == record
     assert record["local_access_key_absent"] is False and record["aws_cleanup_verified"] is True
+
+
+def test_aws_waits_through_early_non_ascii_console_output_until_the_owned_key(runner, monkeypatch):
+    peer = object.__new__(runner.AWSPeer)
+    peer.run_id = "123456789abc"
+    peer.instances = lambda: [{"InstanceId": "owned-instance"}]
+    peer.ready_endpoint = lambda endpoint: {"State": "create-complete"}
+    expected = "ssh-ed25519 dGVzdGtleQ=="
+    console = f"SOVA_GCP_PACKAGE_READY {peer.run_id}\nSOVA_GCP_HOSTKEY {peer.run_id} {expected}\n"
+    peer.ec2 = SimpleNamespace(get_console_output=Mock(side_effect=[
+        {"Output": None}, {"Output": "Boot in progress \ufffd\u2500"}, {"Output": "unexpected early text"},
+        {"Output": console.replace(peer.run_id, "aabbccddeeff")}, {"Output": b64encode(console.encode()).decode()},
+    ]))
+
+    def wait(read, accept, *, seconds):
+        assert seconds == 480
+        for _ in range(4):
+            assert not accept(read())
+        return read()
+
+    monkeypatch.setattr("aws_direct_trial.wait_for", wait)
+    assert peer.host_key("owned-instance", "owned-endpoint") == expected

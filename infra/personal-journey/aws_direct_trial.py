@@ -1,7 +1,6 @@
 """Provision and dispose a run-scoped EC2 peer for direct AWS and GCP qualification."""
 
 from base64 import b64decode
-from binascii import Error as InvalidBase64
 from contextlib import contextmanager
 import os
 import re
@@ -245,10 +244,12 @@ ssh-keygen -A""")
                 if exc.response["Error"]["Code"] != "IncorrectInstanceState":
                     raise
                 return None
+            if type(output) is not str:
+                return None
             if "SOVA_GCP_" not in output:
                 try:
                     output = b64decode("".join(output.split()), validate=True).decode(errors="replace")
-                except InvalidBase64:
+                except ValueError:
                     return None
             if f"SOVA_GCP_PACKAGE_FAILED {self.run_id}" in output:
                 raise RuntimeError("EC2 Debian package installation failed")
