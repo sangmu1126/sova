@@ -1,7 +1,12 @@
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import ssl
+from threading import Thread
+import time
 
 import pytest
+from qualification_postgres import certificates
 
 from sova.domain.contracts import ContractError
 from sova.domain.environments import LINUX_VM_OCI, VM_READINESS
@@ -26,7 +31,7 @@ def runtime(tmp_path, monkeypatch):
         "client_key_file": str(tmp_path / "key"),
     }, clock=lambda: now)
     seen = []
-    monkeypatch.setattr(observer, "_probe", lambda: seen.append(True) or (200, "orders", binding["image_id"], "target"))
+    monkeypatch.setattr(observer, "_probe", lambda **_: seen.append(True) or (200, "orders", binding["image_id"], "target"))
     return doc, report, observer, {**binding, "app_side": "target"}, now, seen
 
 
@@ -47,8 +52,8 @@ def test_readiness_checks_freshness_and_private_file_permissions(runtime):
     doc, report, observer, binding, now, seen = runtime
     report.write_text(json.dumps(doc))
     assert observer.measure("tenant", "orders", binding)[0]
-    for time in (now + timedelta(seconds=1), now - timedelta(seconds=60)):
-        report.write_text(json.dumps(doc | {"observed_at": time.isoformat()}))
+    for observed_at in (now + timedelta(seconds=1), now - timedelta(seconds=60)):
+        report.write_text(json.dumps(doc | {"observed_at": observed_at.isoformat()}))
         assert not observer.measure("tenant", "orders", binding)[0]
     report.write_text(json.dumps(doc))
     report.chmod(0o644)
@@ -59,9 +64,97 @@ def test_readiness_checks_freshness_and_private_file_permissions(runtime):
 def test_private_edge_cannot_return_the_source_even_with_the_same_image(runtime, monkeypatch):
     doc, report, observer, binding, _, _ = runtime
     report.write_text(json.dumps(doc))
-    monkeypatch.setattr(observer, "_probe", lambda: (200, "orders", binding["image_id"], "source"))
+    monkeypatch.setattr(observer, "_probe", lambda **_: (200, "orders", binding["image_id"], "source"))
     passed, evidence = observer.measure("tenant", "orders", binding)
     assert not passed and evidence["reason"] == "private_edge_unavailable_or_mismatched"
+
+
+def test_vm_readiness_pins_real_mtls_peer_and_respects_the_observation_deadline(tmp_path, monkeypatch):
+    now = datetime.now(UTC)
+    certificates(tmp_path, peer_hostname="registered-vm.test")
+    wrong = tmp_path / "wrong-client-ca"
+    wrong.mkdir(mode=0o700)
+    certificates(wrong)
+    document = tmp_path / "observer.json"
+    document.touch(mode=0o600)
+    artifact, binding = {"application_id": "orders", "side": "target"}, {
+        "environment_id": "vm", "profile_digest": "d" * 64, "image_id": "sha256:" + "a" * 64, "app_side": "target",
+    }
+    requests = []
+    response_kind = "healthy"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            requests.append((self.path, self.headers["Host"], bool(self.connection.getpeercert())))
+            body = json.dumps(artifact).encode()
+            try:
+                self.send_response(200)
+                self.send_header("X-Sova-Deployment", binding["image_id"])
+                if response_kind == "duplicated":
+                    self.send_header("X-Sova-Deployment", binding["image_id"])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if response_kind == "trickle":
+                    for byte in body:
+                        self.wfile.write(bytes((byte,)))
+                        self.wfile.flush()
+                        time.sleep(.05)
+                else:
+                    self.wfile.write(body)
+            except (OSError, ssl.SSLError):
+                pass  # the bounded client may close the fixture connection
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(tmp_path / "server/server.pem", tmp_path / "server/server-key.pem")
+        tls.load_verify_locations(tmp_path / "ca.pem")
+        tls.verify_mode = ssl.CERT_REQUIRED
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        port = server.server_address[1]
+        spec = {"observation_file": str(document), "url": f"https://registered-vm.test:{port}/healthz",
+                "approved_address": "127.0.0.1", "ca_file": str(tmp_path / "ca.pem"),
+                "client_cert_file": str(tmp_path / "client.pem"), "client_key_file": str(tmp_path / "client-key.pem")}
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+        def report(observed):
+            document.write_text(json.dumps({key: value for key, value in binding.items() if key != "app_side"} | {
+                "tenant_id": "tenant", "application_id": "orders", "compute_backend": LINUX_VM_OCI,
+                "container_state": "running", "engine_health": "healthy", "health_status": 200,
+                "runtime_healthy": True, "authorizes_execution": False, "observed_at": observed.isoformat(),
+            }))
+
+        try:
+            report(now)
+            observer = LinuxVmReadiness(spec)
+            passed, evidence = observer.measure("tenant", "orders", binding)
+            assert passed and evidence["peer_binding"] == "pinned_address"
+            assert requests == [("/healthz", f"registered-vm.test:{port}", True)]
+            for altered in (
+                spec | {"url": f"https://incorrect-vm.test:{port}/healthz"},
+                spec | {"ca_file": str(wrong / "ca.pem")},
+                spec | {"client_cert_file": str(wrong / "client.pem"), "client_key_file": str(wrong / "client-key.pem")},
+            ):
+                assert not LinuxVmReadiness(altered).measure("tenant", "orders", binding)[0]
+            assert len(requests) == 1
+            for denied in ("8.8.8.8", "0.0.0.0", "239.0.0.1", "fe80::1%en0", "registered-vm.test"):
+                with pytest.raises(ContractError, match="registered private VM IP"):
+                    LinuxVmReadiness(spec | {"approved_address": denied})
+            response_kind = "duplicated"
+            assert not observer.measure("tenant", "orders", binding)[0]
+            response_kind = "trickle"
+            report(datetime.now(UTC) - timedelta(seconds=59.4))
+            started = time.monotonic()
+            assert not observer.measure("tenant", "orders", binding)[0]
+            assert time.monotonic() - started < 1.2
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+    assert not worker.is_alive()
 
 
 @pytest.mark.parametrize("has_checks, configured, detail", [

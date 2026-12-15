@@ -5,12 +5,16 @@ operator file is a local trust handoff, and cannot authenticate a plan or
 replace registry qualification, independent controls, or change approval.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
-import http.client
+from ipaddress import ip_address
 from pathlib import Path
 import re
 import ssl
+import time
 from urllib.parse import urlsplit
+
+import httpx
 
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.registration.graph_codec import json_document
@@ -24,11 +28,13 @@ _REPORT = {*_SCOPE, "compute_backend", "profile_digest", "image_id",
            "container_state", "health_status", "engine_health", "runtime_healthy", "observed_at",
            "authorizes_execution"}
 _MAX_AGE = timedelta(seconds=60)
+_READ_SECONDS = 3
+_MAX_BODY = 4096
 
 
 class LinuxVmReadiness:
     def __init__(self, spec, *, clock=lambda: datetime.now(UTC)):
-        if type(spec) is not dict or spec.keys() != _FIELDS:
+        if type(spec) is not dict or set(spec) - {"approved_address"} != _FIELDS:
             raise ContractError("Exact VM readiness configuration required")
         for key in _FIELDS - {"url"}:
             path = spec[key]
@@ -45,7 +51,22 @@ class LinuxVmReadiness:
             raise ContractError("Invalid VM readiness HTTPS port") from exc
         if parts.port == 0:
             raise ContractError("Invalid VM readiness HTTPS port")
-        self.hostname, self.path, self.spec, self.clock = parts.hostname, parts.path, dict(spec), clock
+        self.spec, self.clock = dict(spec), clock
+        self.url, self.headers, self.extensions = spec["url"], {
+            "Cache-Control": "no-cache", "Accept-Encoding": "identity", "Connection": "close",
+        }, {}
+        if "approved_address" in spec:
+            try:
+                raw = spec["approved_address"]
+                address = ip_address(raw) if type(raw) is str and "%" not in raw else None
+            except ValueError:
+                address = None
+            if address is None or not address.is_private or address.is_unspecified or address.is_multicast:
+                raise ContractError("A registered private VM IP is required")
+            peer = f"[{address}]" if address.version == 6 else str(address)
+            self.url = f"https://{peer}:{self.port}{parts.path}"
+            self.headers["Host"] = parts.netloc
+            self.extensions["sni_hostname"] = parts.hostname
 
     def for_execution(self, factory):
         def build(tenant, application, adapter_id, revision):
@@ -66,6 +87,7 @@ class LinuxVmReadiness:
             if type(report) is not dict or report.keys() != _REPORT:
                 raise ContractError("Invalid operator observation")
             seen = utc(datetime.fromisoformat(report["observed_at"]))
+            checked_at = utc(self.clock())
             if (
                 tuple(report[key] for key in _SCOPE) != (tenant, application, obligation["environment_id"])
                 or report["profile_digest"] != obligation["profile_digest"]
@@ -77,13 +99,14 @@ class LinuxVmReadiness:
                 or report["authorizes_execution"] is not False
                 or type(report["health_status"]) is not int
                 or not 200 <= report["health_status"] < 300
-                or not seen <= utc(self.clock()) < seen + _MAX_AGE
+                or not seen <= checked_at < seen + _MAX_AGE
             ):
                 raise ContractError("Operator observation is stale or out of scope")
         except (ContractError, OSError, ValueError, TypeError, KeyError):
             return False, {**result, "reason": "vm_observation_missing_invalid_or_stale"}
 
-        status, identity, image, side = self._probe()
+        seconds = min(_READ_SECONDS, (seen + _MAX_AGE - checked_at).total_seconds())
+        status, identity, image, side = self._probe(seconds=seconds)
         if (status != 200 or identity != application or image != obligation["image_id"]
                 or side != obligation["app_side"]):
             return False, {**result, "reason": "private_edge_unavailable_or_mismatched",
@@ -92,10 +115,10 @@ class LinuxVmReadiness:
             return False, {**result, "reason": "vm_observation_expired_during_probe"}
         return True, {**result, "http_status": status, "vm_observed_at": seen.isoformat(),
                       "profile_digest": obligation["profile_digest"], "image_id": image,
-                      "app_side": side}
+                      "app_side": side, "peer_binding": "pinned_address" if self.extensions else "registered_hostname"}
 
-    def _probe(self):
-        connection = None
+    def _probe(self, *, seconds):
+        deadline = time.monotonic() + seconds
         try:
             private_text(self.spec["client_key_file"], limit=16384)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -103,23 +126,27 @@ class LinuxVmReadiness:
             context.load_verify_locations(self.spec["ca_file"])
             context.load_cert_chain(self.spec["client_cert_file"], self.spec["client_key_file"],
                                     password=lambda: "")
-            connection = http.client.HTTPSConnection(
-                self.hostname, self.port, timeout=3, context=context
-            )
-            connection.request("GET", self.path, headers={"Cache-Control": "no-cache", "Connection": "close"})
-            response = connection.getresponse()
-            body = response.read(4097)
-            if response.status != 200 or len(body) > 4096:
-                return response.status, None, None, None
-            marker = response.headers.get_all("X-Sova-Deployment")
-            if marker is None or len(marker) != 1:
-                return response.status, None, None, None
-            document = json_document(body.decode("utf-8"), 4096)
-            if type(document) is not dict:
-                return response.status, None, None, None
-            return response.status, document.get("application_id"), marker[0], document.get("side")
-        except (OSError, http.client.HTTPException, ValueError, UnicodeError):
-            return None, None, None, None
-        finally:
-            if connection is not None:
-                connection.close()
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                return asyncio.run(self._read(context, remaining))
+        except (OSError, httpx.HTTPError, ValueError, UnicodeError):
+            pass
+        return None, None, None, None
+
+    async def _read(self, context, seconds):
+        async with (asyncio.timeout(seconds),
+                    httpx.AsyncClient(verify=context, timeout=seconds, trust_env=False, follow_redirects=False) as client,
+                    client.stream("GET", self.url, headers=self.headers, extensions=self.extensions) as response):
+            status = response.status_code
+            markers = response.headers.get_list("X-Sova-Deployment")
+            if status != 200 or len(markers) != 1 or response.headers.get("content-encoding", "identity") != "identity":
+                return status, None, None, None
+            body = bytearray()
+            async for part in response.aiter_raw():
+                if len(body) + len(part) > _MAX_BODY:
+                    return status, None, None, None
+                body.extend(part)
+        document = json_document(body.decode("utf-8"), _MAX_BODY)
+        if type(document) is not dict:
+            return status, None, None, None
+        return status, document.get("application_id"), markers[0], document.get("side")
