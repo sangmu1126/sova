@@ -13,8 +13,8 @@ in either direction:
     object holds) at the generation whose metadata was read; uploads are
     resumable and streamed; the content headers and user metadata map one to
     one; GCS has no object tags (an empty tag set is the truth); object
-    retention and holds are reported like S3 object lock, so a source using
-    them never verifies as copied; in-progress XML multipart uploads are
+    retention and holds are reported like S3 object lock, so buckets and
+    objects using them require a separate preservation path; in-progress XML multipart uploads are
     listed through the XML API. A resumable upload session opened before the
     fence cannot complete after it: GCS checks the uploader's permission at
     completion (measured: 403), so such sessions need no listing.
@@ -186,9 +186,13 @@ class GcsS3Client:
 
     def get_object_lock_configuration(self, Bucket):  # noqa: N803
         found = self._bucket(Bucket, "GetObjectLockConfiguration")
-        retained = ((found.get("objectRetention") or {}).get("mode") == "Enabled"
-                    or bool(found.get("retentionPolicy")))
-        if not retained:
+        default_hold = found.get("defaultEventBasedHold", False)
+        object_retention = found.get("objectRetention", {})
+        policy = found.get("retentionPolicy", {})
+        if (type(default_hold) is not bool or type(object_retention) is not dict or type(policy) is not dict
+                or (object_retention and object_retention.get("mode") not in ("Enabled", "Disabled"))):
+            raise _error(502, "InvalidRetentionConfiguration", "GetObjectLockConfiguration")
+        if not (default_hold or object_retention.get("mode") == "Enabled" or policy):
             raise _error(404, "ObjectLockConfigurationNotFoundError",
                          "GetObjectLockConfiguration")
         return {"ObjectLockConfiguration": {"ObjectLockEnabled": "Enabled"}}

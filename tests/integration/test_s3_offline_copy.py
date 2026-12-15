@@ -133,6 +133,65 @@ def test_a_destination_without_object_tags_is_not_modified(world, monkeypatch):
         untouched["Body"].close()
 
 
+def test_object_legal_hold_cannot_create_or_copy_to_an_unprotected_bucket(world):
+    source = world.root["source"]
+    locked = world.buckets["source"] + "-locked"
+    source.create_bucket(Bucket=locked, ObjectLockEnabledForBucket=True)
+    source.put_object(Bucket=locked, Key="retained-record", Body=b"retained",
+                      ObjectLockLegalHoldStatus="ON", ChecksumAlgorithm="SHA256")
+    assert source.get_object_legal_hold(Bucket=locked, Key="retained-record")["LegalHold"] == {
+        "Status": "ON"}
+    world.buckets["source"] = locked
+    adapter = world.adapter()
+    with pytest.raises(ContractError, match="dedicated preservation"):
+        apply(adapter, "stage_target")
+    assert world.content("target") is None
+    target, bucket = adapter.sides["target"][:2]
+    target.create_bucket(Bucket=bucket)
+    with pytest.raises(ContractError, match="dedicated preservation"):
+        apply(adapter, "copy_content")
+    assert target.list_objects_v2(Bucket=bucket)["KeyCount"] == 0
+    result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
+    assert result.status == EffectStatus.UNKNOWN
+    assert result.evidence["reason"] == "Bucket retention requires a dedicated preservation path"
+
+
+def test_retention_enabled_after_copy_prevents_activation(s3_stores):
+    world = S3World(s3_stores, versioned=True)
+    run(world, "verify_final_state")
+    adapter = world.adapter()
+    target, bucket = adapter.sides["target"][:2]
+    target.put_object_lock_configuration(Bucket=bucket,
+                                         ObjectLockConfiguration={"ObjectLockEnabled": "Enabled"})
+    with pytest.raises(ContractError, match="dedicated preservation"):
+        apply(adapter, "activate_target")
+    assert not world.can_write("target", "app")
+    assert readback(adapter, "verify_final_state") == EffectStatus.UNKNOWN
+    assert readback(adapter, "activate_target") == EffectStatus.UNKNOWN
+    assert adapter.route.get() == world.route_of("source")
+
+
+@pytest.mark.parametrize("response", [{}, {"ObjectLockConfiguration": {"ObjectLockEnabled": "unknown"}}, 403])
+def test_missing_or_unreadable_retention_does_not_replace_verified_copies(world, monkeypatch, response):
+    run(world, "copy_content")
+    adapter = world.adapter()
+    source, bucket = adapter.sides["source"][:2]
+    source.put_object(Bucket=bucket, Key="isolated-fixture", Body=b"latest")
+
+    def read_retention(**_params):
+        if response == 403:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObjectLockConfiguration")
+        return response
+
+    monkeypatch.setattr(source, "get_object_lock_configuration", read_retention)
+    with pytest.raises(ContractError, match="could not be established"):
+        apply(adapter, "copy_content")
+    assert world.content("source") != world.content("target")
+    result = adapter.readback(command(adapter.adapter_id, "verify_final_state"), datetime.now(UTC))
+    assert result.status == EffectStatus.UNKNOWN
+    assert result.evidence["reason"] == "Bucket retention state could not be established"
+
+
 def test_version_history_a_current_copy_would_lose_is_not_verified(s3_stores):
     world = S3World(s3_stores, versioned=True)
     app = s3_stores["as"]("source", "app")

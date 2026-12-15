@@ -6,8 +6,8 @@ API client (any S3-compatible endpoint, with its own credentials) and its own
 depend on who holds either bucket. Every postcondition is read back from the
 stores themselves:
 
-* stage_target - the target bucket exists with the source's versioning and
-  object-lock state, and every registered writer is denied on it;
+* stage_target - the target bucket exists with the source's versioning, both
+  buckets allow ordinary copies, and every registered writer is denied on it;
 * verify_return_target (failback) - the original source still exists, every
   writer is denied there, and no multipart upload is in progress on it;
 * start_sync - an initial copy while the source still accepts writes, marked
@@ -28,9 +28,9 @@ stores themselves:
   stays denied there, and the source stays denied;
 * commit_route - the route points at the target bucket.
 
-Limits of this reference: current versions only; object-lock retention and
-legal holds are compared but not copied, so a source using them never
-verifies; server-side encryption follows each store's default and is not
+Limits of this reference: current versions only; buckets with object-lock
+retention or legal holds require a separate preservation path; server-side
+encryption follows each store's default and is not
 compared; object ACLs are not copied (access is the bucket's, through
 ``BucketAccess``); every comparison reads each object through this process,
 bounded by ``max_objects``.
@@ -64,6 +64,10 @@ class _UncertainInventory(ContractError):
     """A page has duplicated, missing or malformed object identity."""
 
 
+class _UnsupportedRetention(ContractError):
+    """A bucket's retention prevents a verified ordinary copy."""
+
+
 def _code(error):
     return error.response.get("Error", {}).get("Code", "")
 
@@ -73,6 +77,12 @@ class _ObjectSnapshot:
     fingerprint: dict
     version: str | None
     etag: str | None
+
+
+def _require_unretained_objects(*inventories):
+    if any(snapshot.fingerprint.keys() & _LOCK
+           for inventory in inventories for snapshot in inventory.values()):
+        raise _UnsupportedRetention("Object retention requires a dedicated preservation path")
 
 
 def _object_metadata(response):
@@ -119,6 +129,8 @@ class S3OfflineCopyAdapter:
                                     "max_objects": self.max_objects}
         except _UncertainInventory:
             holds, detail = False, {"reason": "object inventory incomplete or ambiguous"}
+        except _UnsupportedRetention as error:
+            holds, detail = False, {"reason": str(error)}
         return EffectObservation(
             command.scope, command.fingerprint,
             EffectStatus.APPLIED if holds else EffectStatus.UNKNOWN, now,
@@ -157,8 +169,16 @@ class S3OfflineCopyAdapter:
         except ClientError as error:
             if _code(error) == "ObjectLockConfigurationNotFoundError":
                 return "Disabled"
-            raise
-        return config.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled", "Disabled")
+            raise _UnsupportedRetention("Bucket retention state could not be established") from error
+        settings = config.get("ObjectLockConfiguration") if isinstance(config, dict) else None
+        if not isinstance(settings, dict) or settings.get("ObjectLockEnabled") != "Enabled":
+            raise _UnsupportedRetention("Bucket retention state could not be established")
+        return "Enabled"
+
+    def _require_ordinary_copy(self):
+        if self._object_lock("source") == "Enabled" or (
+                self._exists("target") and self._object_lock("target") == "Enabled"):
+            raise _UnsupportedRetention("Bucket retention requires a dedicated preservation path")
 
     def _keys(self, side):
         keys = set()
@@ -236,10 +256,12 @@ class S3OfflineCopyAdapter:
         return list(tags)
 
     def _compare(self):
+        self._require_ordinary_copy()
         source, target = self._inventory("source"), self._inventory("target")
         if source is None or target is None:
             return False, {"source_present": source is not None,
                            "target_present": target is not None}
+        _require_unretained_objects(source, target)
         source = {key: item.fingerprint for key, item in source.items()}
         target = {key: item.fingerprint for key, item in target.items()}
         differing = sum(source.get(key) != target.get(key) for key in set(source) | set(target))
@@ -251,14 +273,13 @@ class S3OfflineCopyAdapter:
 
     # -- actions ---------------------------------------------------------------
     def _stage_target(self):
+        self._require_ordinary_copy()
         client, bucket = self._client("target"), self._bucket("target")
         if not self._exists("target"):
             args = {"Bucket": bucket}
             region = client.meta.region_name
             if region and region != "us-east-1":
                 args["CreateBucketConfiguration"] = {"LocationConstraint": region}
-            if self._object_lock("source") == "Enabled":
-                args["ObjectLockEnabledForBucket"] = True
             try:
                 client.create_bucket(**args)
             except ClientError as error:
@@ -273,8 +294,9 @@ class S3OfflineCopyAdapter:
     def _check_stage_target(self):
         if not self._exists("target"):
             return False, {"target_present": False}
+        self._require_ordinary_copy()
         config = {side: {"versioning": self._versioning(side),
-                         "object_lock": self._object_lock(side)}
+                         "object_lock": "Disabled"}
                   for side in ("source", "target")}
         denied = self._access("target").denied(self.writers)
         return config["source"] == config["target"] and all(denied.values()), {
@@ -296,6 +318,7 @@ class S3OfflineCopyAdapter:
             Tagging={"TagSet": tags + [{"Key": SYNC_TAG, "Value": "initial-copy"}]})
 
     def _check_start_sync(self):
+        self._require_ordinary_copy()
         marked = any(t["Key"] == SYNC_TAG for t in self._sync_tags())
         return marked, {"sync_marked": marked}
 
@@ -316,9 +339,11 @@ class S3OfflineCopyAdapter:
             "source_writers_fenced": denied, "pending_upload_count": len(uploads)}
 
     def _copy(self):
+        self._require_ordinary_copy()
         source, target = self._inventory("source"), self._inventory("target")
         if source is None or target is None:
             raise ContractError("Both buckets must exist to copy")
+        _require_unretained_objects(source, target)
         client, bucket = self._client("target"), self._bucket("target")
         if (getattr(client, "supports_object_tags", True) is False
                 and any(snapshot.fingerprint["tags"] for snapshot in source.values())):
@@ -375,6 +400,7 @@ class S3OfflineCopyAdapter:
                                 "history_loss_accepted": self.accept_history_loss}
 
     def _activate_target(self):
+        self._require_ordinary_copy()
         if not all(self._access("target").denied(self.other_writers).values()):
             raise ContractError("Unexpected object target writer remains")
         fenced, _ = self._check_fence_source_writes()
@@ -383,6 +409,7 @@ class S3OfflineCopyAdapter:
         self._access("target").open_writer(self.app)
 
     def _check_activate_target(self):
+        self._require_ordinary_copy()
         target = self._access("target")
         writable = target.writable_by(self.app)
         others = target.denied(self.other_writers)

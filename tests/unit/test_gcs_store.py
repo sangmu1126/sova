@@ -56,6 +56,7 @@ class Store:
         self.upload_redirect = False
         self.reported_range = "complete"
         self.receipt_overrides = {}
+        self.bucket_metadata = {}
 
     def request(self, method, url, json=None, params=None, timeout=None, data=None,
                 headers=None, stream=False, allow_redirects=True):
@@ -71,7 +72,7 @@ class Store:
             return Response(200, self.policy)
         if url == B and method == "GET":
             return Response(200, {"name": "orders-src", "labels": dict(self.labels),
-                                  "metageneration": str(self.metageneration)})
+                                  "metageneration": str(self.metageneration), **self.bucket_metadata})
         if url == B and method == "PATCH":
             expected = (params or {}).get("ifMetagenerationMatch")
             if expected is not None and expected != str(self.metageneration):
@@ -112,6 +113,33 @@ class Store:
 
 def rest(store):
     return GcpRest(store, "sova-test-project")
+
+
+@pytest.mark.parametrize("metadata", [{"defaultEventBasedHold": True},
+                                      {"objectRetention": {"mode": "Enabled"}},
+                                      {"retentionPolicy": {"retentionPeriod": "30"}}])
+def test_gcs_bucket_retention_includes_automatic_holds(metadata):
+    store = Store()
+    store.bucket_metadata = metadata
+    client = GcsS3Client(rest(store))
+    assert client.get_object_lock_configuration(Bucket="orders-src") == {
+        "ObjectLockConfiguration": {"ObjectLockEnabled": "Enabled"}}
+
+
+@pytest.mark.parametrize(("metadata", "code"), [
+    ({}, "ObjectLockConfigurationNotFoundError"),
+    ({"defaultEventBasedHold": False, "objectRetention": {"mode": "Disabled"}},
+     "ObjectLockConfigurationNotFoundError"),
+    ({"defaultEventBasedHold": "false"}, "InvalidRetentionConfiguration"),
+    ({"objectRetention": {"mode": "unrecognized"}}, "InvalidRetentionConfiguration"),
+    ({"retentionPolicy": None}, "InvalidRetentionConfiguration"),
+])
+def test_gcs_bucket_malformed_retention_is_distinct_from_no_retention(metadata, code):
+    store = Store()
+    store.bucket_metadata = metadata
+    with pytest.raises(ClientError) as rejected:
+        GcsS3Client(rest(store)).get_object_lock_configuration(Bucket="orders-src")
+    assert rejected.value.response["Error"]["Code"] == code
 
 
 class Clock:
