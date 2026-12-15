@@ -11,7 +11,8 @@ from qualification_postgres import certificates
 
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.service.prometheus_samples import (
-    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _context, _observe, _query, _series, read_prometheus_samples, sampled_health_labels,
+    ATTACHMENT_ALERT, ATTACHMENT_ROUTE, _TIME_LABEL, _context, _observe, _query, _series, read_prometheus_samples,
+    sampled_health_labels,
 )
 
 
@@ -30,11 +31,21 @@ def sample(status="200", count="1"):
                                 "http_response_status_code": status}, "value": [NOW.timestamp(), count]}
 
 
+def observed_vector(*rows, when=NOW):
+    timestamps = []
+    for row in rows:
+        metric = dict(row["metric"])
+        metric[_TIME_LABEL] = metric.pop("__name__")
+        timestamps.append({"metric": metric, "value": [row["value"][0], str(when.timestamp())]})
+    return vector(*rows, *timestamps)
+
+
 def test_prometheus_query_is_fixed_scope_and_projects_only_counts():
-    assert _query(LABELS).count('sova_tenant_id="tenant"') == 8
-    assert _query(LABELS).count('http_route="/health"') == 6
-    assert _query(LABELS).count(f'http_route="{ATTACHMENT_ROUTE}"') == 2
-    assert "time() - timestamp" in _query(LABELS)
+    query = _query(LABELS)
+    assert query.count('sova_tenant_id="tenant"') == 24
+    assert query.count('http_route="/health"') == 18
+    assert query.count(f'http_route="{ATTACHMENT_ROUTE}"') == 6
+    assert "time() - timestamp" in query and query.count(_TIME_LABEL) == 4
     assert _series(vector(sample(), sample("502")), LABELS, NOW.timestamp()) == [
         {"http_status": 200, "sampled_count": 1}, {"http_status": 502, "sampled_count": 1},
     ]
@@ -45,13 +56,13 @@ def test_health_alerts_cannot_be_reported_without_a_valid_evaluator_or_across_sc
     evaluator = {"metric": LABELS | {"__name__": "sova_health_alert_evaluation"}, "value": [NOW.timestamp(), "1"]}
     firing = {"metric": LABELS | {"__name__": "ALERTS", "alertname": "SovaSampledHealthErrors", "alertstate": "firing"},
               "value": [NOW.timestamp(), "1"]}
-    assert _observe(vector(sample(), firing), LABELS, NOW.timestamp())[1] == {"evaluation": "unverified", "active": []}
-    assert _observe(vector(sample(), evaluator, firing), LABELS, NOW.timestamp())[1] == {
+    assert _observe(observed_vector(sample(), firing), LABELS, NOW.timestamp())[1] == {"evaluation": "unverified", "active": []}
+    assert _observe(observed_vector(sample(), evaluator, firing), LABELS, NOW.timestamp())[1] == {
         "evaluation": "observed", "active": [{"name": "SovaSampledHealthErrors", "state": "firing"}],
     }
-    assert _observe(vector(evaluator), LABELS, NOW.timestamp())[1] == {"evaluation": "observed", "active": []}
+    assert _observe(observed_vector(evaluator), LABELS, NOW.timestamp())[1] == {"evaluation": "observed", "active": []}
     with pytest.raises(ContractError, match="scope"):
-        _observe(vector(evaluator, firing | {"metric": firing["metric"] | {"sova_resource_id": "foreign"}}),
+        _observe(observed_vector(evaluator, firing | {"metric": firing["metric"] | {"sova_resource_id": "foreign"}}),
                  LABELS, NOW.timestamp())
 
 
@@ -59,14 +70,27 @@ def test_attachment_alert_requires_exact_route_deployment_and_current_evaluation
     evaluator = {"metric": LABELS | {"__name__": "sova_health_alert_evaluation"}, "value": [NOW.timestamp(), "1"]}
     firing = {"metric": LABELS | {"__name__": "ALERTS", "alertname": ATTACHMENT_ALERT, "alertstate": "firing",
                                  "http_route": ATTACHMENT_ROUTE}, "value": [NOW.timestamp(), "1"]}
-    points, alerts = _observe(vector(sample(), evaluator, firing), LABELS, NOW.timestamp())
+    points, alerts, expiry = _observe(observed_vector(sample(), evaluator, firing), LABELS, NOW.timestamp())
     assert points == [{"http_status": 200, "sampled_count": 1}]
     assert alerts == {"evaluation": "observed", "active": [{"name": ATTACHMENT_ALERT, "state": "firing"}]}
-    assert _observe(vector(firing), LABELS, NOW.timestamp())[1] == {"evaluation": "unverified", "active": []}
+    assert expiry == NOW + timedelta(seconds=15)
+    assert _observe(observed_vector(firing), LABELS, NOW.timestamp())[1] == {"evaluation": "unverified", "active": []}
     for mismatch in ({"http_route": "/health"}, {"sova_deployment_digest": "b" * 64}):
         bad = firing | {"metric": firing["metric"] | mismatch}
         with pytest.raises(ContractError, match="scope"):
-            _observe(vector(evaluator, bad), LABELS, NOW.timestamp())
+            _observe(observed_vector(evaluator, bad), LABELS, NOW.timestamp())
+
+
+def test_observation_time_must_be_bound_to_the_value_and_inside_its_window():
+    with pytest.raises(ContractError, match="sample times differ"):
+        _observe(vector(sample()), LABELS, NOW.timestamp())
+    changed = observed_vector(sample())
+    changed["data"]["result"][1]["metric"]["http_response_status_code"] = "502"
+    with pytest.raises(ContractError, match="sample times differ"):
+        _observe(changed, LABELS, NOW.timestamp())
+    for when in (NOW - timedelta(seconds=45), NOW + timedelta(seconds=1)):
+        with pytest.raises(ContractError, match="freshness window"):
+            _observe(observed_vector(sample(), when=when), LABELS, NOW.timestamp())
 
 
 def test_scope_mismatch_and_duplicate_series_cannot_claim_counts():
@@ -141,13 +165,13 @@ def test_both_environments_share_one_query_time_and_an_unverified_peer_cannot_hi
             # with an incomplete alert vector.
             evaluator = {"metric": LABELS | {"__name__": "sova_health_alert_evaluation"},
                          "value": [NOW.timestamp(), "1"]}
-            raw = vector(sample(), evaluator) | annotation
+            raw = observed_vector(sample(), evaluator) | annotation
             return httpx.Response(200, stream=httpx.ByteStream(json.dumps(raw).encode()))
         assert 'sova_environment_id="target"' in query
         assert 'http_route="/healthz"' in query
         ready.set()
         row = sample() | {"metric": sample()["metric"] | {"sova_environment_id": "target", "http_route": "/healthz"}}
-        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector(row)).encode()))
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(observed_vector(row)).encode()))
 
     report = read_prometheus_samples({"origin": "https://metrics.invalid"}, {
         SCOPE: (REVISION, NOW + timedelta(minutes=1)),
@@ -182,7 +206,7 @@ def test_expiring_one_placement_during_the_peer_query_clears_only_its_metrics(mo
             await asyncio.sleep(0)
             row["metric"]["sova_environment_id"] = "target"
             now[0] += timedelta(seconds=2)
-        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(vector(row)).encode()))
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(observed_vector(row)).encode()))
 
     report = read_prometheus_samples({"origin": "https://metrics.invalid"}, {
         SCOPE: (REVISION, NOW + timedelta(seconds=1)), target: (REVISION, NOW + timedelta(seconds=12)),
@@ -192,3 +216,17 @@ def test_expiring_one_placement_during_the_peer_query_clears_only_its_metrics(mo
     assert source["alerts"] == {"evaluation": "unverified", "active": []}
     assert destination["status"] == "observed" and destination["counts"] == [{"http_status": 200, "sampled_count": 1}]
     assert report["valid_until"] == (NOW + timedelta(seconds=12)).isoformat()
+
+
+def test_view_expires_at_sample_window_even_with_newer_placement(monkeypatch):
+    from sova.service import prometheus_samples
+
+    monkeypatch.setattr(prometheus_samples, "check_metrics_backend", lambda _: None)
+    monkeypatch.setattr(prometheus_samples, "_context", lambda _: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    raw = observed_vector(sample(), when=NOW - timedelta(seconds=44))
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=httpx.ByteStream(json.dumps(raw).encode())))
+    report = read_prometheus_samples({"origin": "https://metrics.invalid"}, {
+        SCOPE: (REVISION, NOW + timedelta(minutes=1)),
+    }, clock=lambda: NOW, transport=transport)
+    assert report["workloads"][0]["status"] == "observed"
+    assert report["valid_until"] == (NOW + timedelta(seconds=1)).isoformat()

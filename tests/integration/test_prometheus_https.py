@@ -10,7 +10,7 @@ from threading import Thread
 
 from qualification_postgres import certificates
 from sova.domain.contracts import ResourceScope
-from sova.service.prometheus_samples import read_prometheus_samples, sampled_health_labels
+from sova.service.prometheus_samples import SAMPLED_HEALTH_METRIC, _TIME_LABEL, read_prometheus_samples, sampled_health_labels
 
 
 NOW = datetime(2026, 12, 7, tzinfo=UTC)
@@ -24,10 +24,12 @@ def test_pinned_metrics_connects_without_dns_but_checks_sni_host_and_mutual_tls(
     for path in (ca, certificate, key):
         path.chmod(0o600)
     accepted = []
-    labels = sampled_health_labels(SCOPE, REVISION)
-    row = {"metric": labels | {"__name__": "sova_sampled_http_calls_total", "http_response_status_code": "200"},
+    labels = sampled_health_labels(SCOPE, REVISION) | {"http_response_status_code": "200"}
+    row = {"metric": labels | {"__name__": SAMPLED_HEALTH_METRIC},
            "value": [NOW.timestamp(), "1"]}
-    reply = json.dumps({"status": "success", "data": {"resultType": "vector", "result": [row]}}).encode()
+    observed = {"metric": labels | {_TIME_LABEL: SAMPLED_HEALTH_METRIC},
+                "value": [NOW.timestamp(), str(NOW.timestamp())]}
+    reply = json.dumps({"status": "success", "data": {"resultType": "vector", "result": [row, observed]}}).encode()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

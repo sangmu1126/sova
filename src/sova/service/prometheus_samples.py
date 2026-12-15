@@ -1,7 +1,8 @@
 """Read bounded, currently registered sampled metrics over dedicated mTLS."""
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -26,6 +27,9 @@ ATTACHMENT_ROUTE = "/api/rooms/{room_id}/attachments/{attachment_id}"
 _WINDOW_SECONDS = 45
 _ALERT_WINDOW_SECONDS = 15
 _LIMIT = 32768
+_TIME_LABEL = "sova_observation_timestamp_for"
+_SAMPLE_WINDOWS = {SAMPLED_HEALTH_METRIC: _WINDOW_SECONDS,
+                   ALERT_EVALUATION_METRIC: _ALERT_WINDOW_SECONDS, "ALERTS": _ALERT_WINDOW_SECONDS}
 
 
 def check_metrics_backend(spec):
@@ -65,8 +69,13 @@ def label_matchers(labels):
     return ",".join(key + "=" + json.dumps(value, ensure_ascii=False) for key, value in labels.items())
 
 
-def _currently_sampled(selected, window):
-    return f"({selected} and (time() - timestamp({selected}) <= {window}))"
+def _currently_sampled(selected, metric):
+    timestamp = f"timestamp({selected})"
+    window = _SAMPLE_WINDOWS[metric]
+    age_allowed = f"((time() - {timestamp} < {window}) and ({timestamp} <= time()))"
+    sample = f"({selected} and {age_allowed})"
+    observation = f'label_replace(({timestamp} and {age_allowed}), "{_TIME_LABEL}", "{metric}", "__name__", ".*")'
+    return f"({sample} or {observation})"
 
 
 def _query(labels):
@@ -74,10 +83,9 @@ def _query(labels):
     alerts = 'ALERTS{' + scoped + ',alertname=~"' + "|".join(HEALTH_ALERTS) + '"}'
     attachment = labels | {"http_route": ATTACHMENT_ROUTE}
     attachment_alert = 'ALERTS{' + label_matchers(attachment) + ',alertname="' + ATTACHMENT_ALERT + '"}'
-    return " or ".join((_currently_sampled(SAMPLED_HEALTH_METRIC + "{" + scoped + "}", _WINDOW_SECONDS),
-                        _currently_sampled(ALERT_EVALUATION_METRIC + "{" + scoped + "}", _ALERT_WINDOW_SECONDS),
-                        _currently_sampled(alerts, _ALERT_WINDOW_SECONDS),
-                        _currently_sampled(attachment_alert, _ALERT_WINDOW_SECONDS)))
+    return " or ".join((_currently_sampled(SAMPLED_HEALTH_METRIC + "{" + scoped + "}", SAMPLED_HEALTH_METRIC),
+                        _currently_sampled(ALERT_EVALUATION_METRIC + "{" + scoped + "}", ALERT_EVALUATION_METRIC),
+                        _currently_sampled(alerts, "ALERTS"), _currently_sampled(attachment_alert, "ALERTS")))
 
 
 async def _read(client, url, query, timestamp, timeout, *, host=None, tls_name=None):
@@ -105,7 +113,7 @@ def _rows(document):
     if document.get("warnings", []) != [] or document.get("infos", []) != []:
         raise ContractError("Annotated metrics response cannot establish a complete observation")
     series = data.get("result")
-    if type(series) is not list or len(series) > 16 + len(HEALTH_ALERTS) + 2:
+    if type(series) is not list or len(series) > 2 * (16 + len(HEALTH_ALERTS) + 2):
         raise ContractError("Metrics vector exceeds per-workload limit")
     if any(type(row) is not dict or type(row.get("metric")) is not dict for row in series):
         raise ContractError("Invalid sampled metric row")
@@ -143,11 +151,33 @@ def _observe(document, labels, requested_at):
     active = {}
     evaluated = False
     counters = []
+    values, timestamps = set(), {}
     for row in _rows(document):
-        metric_name = row["metric"].get("__name__")
+        tagged = _TIME_LABEL in row["metric"]
+        metric_name = row["metric"].get(_TIME_LABEL if tagged else "__name__")
+        if type(metric_name) is not str or metric_name not in _SAMPLE_WINDOWS:
+            raise ContractError("Unknown workload metric")
         alert = row["metric"].get("alertname")
         expected = labels | {"http_route": ATTACHMENT_ROUTE} if metric_name == "ALERTS" and alert == ATTACHMENT_ALERT else labels
         metric, value = _row_sample(row, expected, requested_at)
+        fields = {key: label for key, label in metric.items() if key not in ("__name__", _TIME_LABEL)}
+        if len(fields) > 32 or any(type(label) is not str or len(label) > 512 for label in fields.values()):
+            raise ContractError("Invalid metric series labels")
+        key = metric_name, tuple(sorted(fields.items()))
+        if tagged:
+            if "__name__" in metric or key in timestamps or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,9})?", value):
+                raise ContractError("Unknown or ambiguous metric sample time")
+            when = Decimal(value)
+            expires = when + _SAMPLE_WINDOWS[metric_name]
+            query_at = Decimal(str(requested_at))
+            if not when <= query_at < expires:
+                raise ContractError("Metric sample lies outside its freshness window")
+            seconds, micros = divmod(int(expires * 1_000_000), 1_000_000)
+            timestamps[key] = datetime.fromtimestamp(seconds, UTC) + timedelta(microseconds=micros)
+            continue
+        if key in values:
+            raise ContractError("Duplicate metric sample")
+        values.add(key)
         if metric_name == SAMPLED_HEALTH_METRIC:
             counters.append(row)
             continue
@@ -160,8 +190,11 @@ def _observe(document, labels, requested_at):
             raise ContractError("Unknown or ambiguous workload alert observation")
         active[name] = state
     points = _series({"status": "success", "data": {"resultType": "vector", "result": counters}}, labels, requested_at)
-    return points, {"evaluation": "observed" if evaluated else "unverified",
-                    "active": [{"name": name, "state": state} for name, state in sorted(active.items())] if evaluated else []}
+    if values != timestamps.keys():
+        raise ContractError("Metric values and sample times differ")
+    alerts = {"evaluation": "observed" if evaluated else "unverified",
+              "active": [{"name": name, "state": state} for name, state in sorted(active.items())] if evaluated else []}
+    return points, alerts, min(timestamps.values(), default=None)
 
 
 async def _collect(spec, context, bindings, started, clock, transport):
@@ -183,21 +216,23 @@ async def _collect(spec, context, bindings, started, clock, transport):
         async with slots:
             now = utc(clock())
             if now >= deadline:
-                return dict(row, status="expired"), None
+                return dict(row, status="expired"), None, None
             cutoff = min(deadline, budget)
             if client is None or not started <= now < cutoff:
-                return row, None
+                return row, None, None
             try:
                 labels = sampled_health_labels(scope, revision, health_route)
                 raw = await _read(client, origin + "/api/v1/query", _query(labels), timestamp,
                                   min(4, (cutoff - now).total_seconds()), host=host, tls_name=tls_name)
-                rows, alerts = _observe(raw, labels, timestamp)
+                rows, alerts, sample_expiry = _observe(raw, labels, timestamp)
                 finish = utc(clock())
-                if now <= finish < cutoff:
-                    return dict(row, status="observed" if rows else "empty", counts=rows, alerts=alerts), deadline
+                fresh_until = min(deadline, sample_expiry) if sample_expiry is not None else deadline
+                if now <= finish < min(cutoff, fresh_until) and fresh_until - started >= timedelta(milliseconds=1):
+                    return (dict(row, status="observed" if rows else "empty", counts=rows, alerts=alerts),
+                            deadline, fresh_until)
             except (ContractError, httpx.HTTPError, ValueError, OSError):
                 pass
-            return row, None
+            return row, None, None
 
     if context is None:
         return [await inspect(None, scope, *binding) for scope, binding in bindings.items()]
@@ -217,12 +252,12 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None):
     finished = utc(clock())
     latest_view = started + timedelta(seconds=20)
     expires, workloads = latest_view, []
-    for row, deadline in collected:
-        if deadline is not None and not started <= finished < min(deadline, latest_view):
+    for row, deadline, sample_expiry in collected:
+        if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
             row = row | {"status": "expired" if finished >= deadline else "unavailable", "counts": [],
                          "alerts": {"evaluation": "unverified", "active": []}}
-        elif deadline is not None:
-            expires = min(expires, deadline)
+        elif sample_expiry is not None:
+            expires = min(expires, sample_expiry)
         workloads.append(row)
     return {"source": "prometheus_sampled_http", "authorizes_execution": False,
             "observed_at": started.isoformat(), "valid_until": expires.isoformat(),
