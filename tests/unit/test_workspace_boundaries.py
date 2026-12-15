@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sova.domain.contracts import ContractError
-from sova.service.auth import BearerAuthenticator, oidc_url, Unauthenticated
+from sova.service.auth import AuthenticationUnavailable, BearerAuthenticator, oidc_url, Unauthenticated
 from sova.service.http_boundary import RequestBodyBoundary
 from sova.service.web import mount_workspace
 from sova.service.api import create_app
@@ -47,6 +47,7 @@ def test_known_jwks_key_is_refreshed_and_withdrawal_is_observed():
         audience=AUDIENCE,
         fetch_jwks=fetch,
         clock=lambda: clock[0],
+        cache_clock=lambda: clock[0],
         refresh_interval=10,
     )
     assert auth(token).tenant_id == "tenant-a"
@@ -55,6 +56,46 @@ def test_known_jwks_key_is_refreshed_and_withdrawal_is_observed():
     with pytest.raises(Unauthenticated):
         auth(token)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["ambiguous", "malformed", "oversized"])
+def test_invalid_key_refresh_cannot_use_an_old_key_and_recovers_without_restart(kind):
+    issuer = Issuer()
+    trusted = issuer.jwks()
+    document = [trusted]
+    elapsed = [0.0]
+    wall = [1_790_000_000.0]
+    calls = []
+
+    def fetch():
+        calls.append(elapsed[0])
+        return document[0]
+
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=fetch,
+                               clock=lambda: wall[0], cache_clock=lambda: elapsed[0], refresh_interval=10)
+    token = issuer.token("tenant-a", "auditor", iat=int(wall[0]), exp=int(wall[0]) + 300)["authorization"]
+    assert auth(token).tenant_id == "tenant-a"
+    key = trusted["keys"][0]
+    document[0] = {"keys": {"ambiguous": [key, key], "malformed": [key | {"n": []}],
+                             "oversized": [key] * 65}[kind]}
+    elapsed[0] = 10.0
+    wall[0] -= 20.0
+    for _ in range(3):
+        with pytest.raises(AuthenticationUnavailable):
+            auth(token)
+    assert calls == [0.0, 10.0]
+    elapsed[0] += 1.0
+    document[0] = trusted
+    assert auth(token).tenant_id == "tenant-a"
+
+
+@pytest.mark.parametrize("usage", [{"alg": "RS512"}, {"use": "enc"}, {"key_ops": ["sign"]}])
+def test_a_published_key_must_be_registered_for_rs256_verification(usage):
+    issuer = Issuer()
+    keys = {"keys": [issuer.jwks()["keys"][0] | usage]}
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=lambda: keys)
+    with pytest.raises(Unauthenticated):
+        auth(issuer.token("tenant-a", "auditor")["authorization"])
 
 
 @pytest.mark.parametrize("overrides", [

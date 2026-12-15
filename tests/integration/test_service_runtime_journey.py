@@ -1,5 +1,8 @@
 """Real service CLI processes and HTTPS JWKS; no deployed worker/cloud claim."""
 
+import json
+import time
+
 import pytest
 from qualification_runtime import runtime_service_journey
 import test_order_service_journey as journey
@@ -33,6 +36,35 @@ def test_untrusted_jwks_ca_denies_new_identity_until_runtime_configuration_is_fi
         assert response.status_code == 404, response.text  # authenticated; no record
         assert h.jwks.gets > 0
         h.record("untrusted-jwks-ca", denied_status=503, authenticated_after_fix_status=404)
+
+
+def test_runtime_bounds_key_responses_and_recovers_after_issuer_correction(
+        postgres_database, http_business, tmp_path):
+    with runtime_service_journey(postgres_database, http_business, tmp_path,
+                                  case_name="issuer-key-response-validation") as h:
+        path = f"{h.base}/registrations/service_contract/{h.app}"
+        original = h.jwks.document
+        assert h.jwks.gets == 0
+        h.jwks.document = original + b" " * 262_144
+        response = h.call("GET", path)
+        assert response.status_code == 503 and response.json() == {"error": "identity provider unavailable"}
+        key = json.loads(original)["keys"][0]
+        h.jwks.document = json.dumps({"keys": [key, key]}).encode()
+        time.sleep(1.05)
+        response = h.call("GET", path)
+        assert response.status_code == 503 and response.json() == {"error": "identity provider unavailable"}
+        assert h.jwks.gets == 2
+        h.jwks.document = original
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            response = h.call("GET", path)
+            if response.status_code != 503:
+                break
+            time.sleep(0.1)
+        assert response.status_code == 404 and h.jwks.gets == 3
+        assert h.starts == 1
+        h.record("issuer-key-response-validation", oversized=503, ambiguous=503, corrected=404,
+                 issuer_requests=h.jwks.gets, api_starts=h.starts)
 
 
 def test_wrong_database_ca_fails_readiness_and_recovers_only_after_corrected_restart(

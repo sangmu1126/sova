@@ -111,29 +111,18 @@ def migrate(env=os.environ):
 
 
 def serve_api(env=os.environ, *, host="0.0.0.0", port=8080):
-    import httpx
     import uvicorn
 
     from sova.service.api import create_app
-    from sova.service.auth import AuthenticationUnavailable, BearerAuthenticator
+    from sova.service.auth import BearerAuthenticator, fetch_jwks_document
     from sova.service.config import ServiceConfig
     from sova.service.control_plane import ControlPlane
 
     config = ServiceConfig.from_env(env)
     connect = _connect(config)
 
-    def fetch_jwks():
-        try:
-            response = httpx.get(config.jwks_url, timeout=5.0, follow_redirects=False)
-            response.raise_for_status()
-            return response.json()
-        except (httpx.HTTPError, ValueError):
-            # Do not turn a provider/TLS failure into a valid principal or leak
-            # a URL, proxy response or certificate path to the caller.
-            raise AuthenticationUnavailable("Identity provider unavailable") from None
-
     authenticate = BearerAuthenticator(
-        issuer=config.issuer, audience=config.audience, fetch_jwks=fetch_jwks,
+        issuer=config.issuer, audience=config.audience, fetch_jwks=lambda: fetch_jwks_document(config.jwks_url),
         tenant_claim=config.tenant_claim, roles_claim=config.roles_claim,
         role_prefix=config.role_prefix)
     plane = ControlPlane(connect, settings=_settings(config), clock=_clock)

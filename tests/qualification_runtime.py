@@ -42,13 +42,14 @@ class HttpsJwks:
         self.ca = directory / "ca.pem"
         self.gets = 0
         owner = self
-        document = json.dumps(issuer.jwks()).encode()
+        self.document = json.dumps(issuer.jwks()).encode()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 - standard HTTP server interface
                 if self.path != "/jwks":
                     self.send_error(404)
                     return
+                document = owner.document
                 owner.gets += 1
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
