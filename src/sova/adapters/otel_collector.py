@@ -91,7 +91,7 @@ def _add_operational_signals(config, producer, receiver, trace_pipeline, metrics
     connector = "spanmetrics/" + suffix
     events = " or ".join(f'log.event_name == {json.dumps(code)}' for code in OPERATIONAL_EVENTS)
     config["processors"][reject] = {"error_mode": "propagate", "log_conditions": [
-        f"UnixNano(Now()) >= {cutoff}", f"log.time_unix_nano >= {cutoff}", f"not ({events})",
+        f"UnixNano(Now()) >= {cutoff} or log.time_unix_nano >= {cutoff}", f"not ({events})",
     ]}
     config["processors"][clean] = {"error_mode": "propagate", "log_statements": [{
         "context": "log", "statements": [
@@ -248,8 +248,7 @@ def collector_configuration(producers, *, backend_endpoint, now, metrics_backend
         config["processors"][reject] = {
             "error_mode": "propagate",
             "trace_conditions": [
-                f"UnixNano(Now()) >= {cutoff}",
-                f"span.end_time_unix_nano >= {cutoff}",
+                f"UnixNano(Now()) >= {cutoff} or span.end_time_unix_nano >= {cutoff}",
                 "span.kind != SPAN_KIND_SERVER",
                 "Len(span.events) > 0",
                 "Len(span.links) > 0",
