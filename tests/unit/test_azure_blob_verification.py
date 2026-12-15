@@ -11,6 +11,7 @@ import pytest
 from qualification_postgres import certificates
 
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, BLOB_SCOPE, AzureArmBinding, AzureResourceKind
+from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, inventory_azure_blob
 from sova.adapters.azure_blob_verification import AzureBlobReadBinding, verify_azure_blob
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 from sova.interfaces.cli import main
@@ -47,7 +48,7 @@ def registered_blob(now, tmp_path):
     return bound, ca_file
 
 
-def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True):
+def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True, listing=None):
     binding, ca_file = registered_blob
     arm = binding.account
     reads, tokens, at = [], [], [now]
@@ -89,6 +90,8 @@ def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True):
         assert request.method == "GET" and request.url.host == arm.private_endpoint_address
         assert request.headers["authorization"] == "Bearer " + "b" * 32
         assert request.headers["host"] == request.extensions["sni_hostname"] == arm.private_link_host
+        if listing is not None:
+            return listing(request)
         assert request.url.path == f"/{binding.container}/{binding.blob}"
         assert request.url.params.multi_items() == [("versionid", binding.version_id)]
         assert request.headers["if-match"] == binding.etag
@@ -106,12 +109,74 @@ def collect(registered_blob, now, *, mode=None, authorize=lambda *_: True):
         }, stream=Chunks(data))
 
     def verify():
-        return verify_azure_blob(
-            "auditor", binding, ca_file=ca_file, authorize=authorize, clock=lambda: at[0],
+        selected = binding if listing is None else AzureBlobInventoryBinding(binding.account, binding.container, "proof/", 4, binding.ca_sha256)
+        observe = verify_azure_blob if listing is None else inventory_azure_blob
+        return observe(
+            "auditor", selected, ca_file=ca_file, authorize=authorize, clock=lambda: at[0],
             arm_credential=credential(ARM_SCOPE, "a"), blob_credential=credential(BLOB_SCOPE, "b"),
             inventory_transport=httpx.MockTransport(read_arm), blob_transport=httpx.MockTransport(read_blob),
         )
     return verify, reads, tokens
+
+
+def _version_page(marker, next_marker, length, *, name="proof/object.txt", current=True, version="2026-12-14T01:02:03.0000000Z"):
+    return (f'<EnumerationResults ServiceEndpoint="https://sovaproof.blob.core.windows.net/" ContainerName="archive">'
+            f'<Prefix>proof/</Prefix><Marker>{marker}</Marker><MaxResults>{length}</MaxResults><Blobs>'
+            f'<Blob><Name>{name}</Name><VersionId>{version}</VersionId>'
+            f'<IsCurrentVersion>{str(current).lower()}</IsCurrentVersion><Properties><Etag>0xBEEF</Etag>'
+            f'<Content-Length>12</Content-Length><BlobType>BlockBlob</BlobType></Properties></Blob></Blobs>'
+            f'<NextMarker>{next_marker}</NextMarker></EnumerationResults>').encode()
+
+
+def test_private_blob_inventory_walks_the_same_prefix_and_preserves_old_versions(registered_blob, now):
+    pages = []
+
+    def reply(request):
+        marker = request.url.params.get("marker", "")
+        pages.append(marker)
+        params = {"restype": "container", "comp": "list", "include": "versions", "prefix": "proof/",
+                  "maxresults": "4" if marker else "5"}
+        if marker:
+            params["marker"] = "m+=/"
+        assert request.url.path == "/archive" and dict(request.url.params) == params
+        return httpx.Response(200, stream=Chunks(_version_page("m+=/" if marker else "", "" if marker else "m+=/",
+            4 if marker else 5, current=not marker,
+            version="2026-12-14T01:02:03.0000000Z" if not marker else "2026-12-13T01:02:03.0000000Z")))
+
+    verify, reads, tokens = collect(registered_blob, now, listing=reply)
+    manifest = verify()
+    assert pages == ["", "m+=/"] and reads.count("blob") == 2 and tokens == [ARM_SCOPE, BLOB_SCOPE]
+    assert [row["current"] for row in manifest["versions"]] == [False, True]
+    assert manifest["versions"][0]["etag"] == '"0xBEEF"'
+    assert manifest["versions_sha256"] == sha256(canonical_json(manifest["versions"]).encode()).hexdigest()
+    assert manifest["authorizes_execution"] is False
+
+
+@pytest.mark.parametrize("scenario", ["foreign-prefix", "foreign-container", "duplicate", "cycle", "dtd", "redirect", "lost-authorization"])
+def test_blob_inventory_fails_closed_for_partial_or_unbound_pages(registered_blob, now, scenario):
+    pages = []
+
+    def reply(request):
+        pages.append(request)
+        marker = request.url.params.get("marker", "")
+        if not marker:
+            return httpx.Response(200, stream=Chunks(_version_page("", "second", 5)))
+        if scenario == "redirect":
+            return httpx.Response(302, headers={"location": "https://unused.invalid/"})
+        body = _version_page("second", "second" if scenario == "cycle" else "", 4,
+                             name="other/file" if scenario == "foreign-prefix" else "proof/other.txt" if scenario != "duplicate"
+                             else "proof/object.txt")
+        if scenario == "foreign-container":
+            body = body.replace(b'ContainerName="archive"', b'ContainerName="foreign"')
+        if scenario == "dtd":
+            body = b'<!DOCTYPE Blob [<!ENTITY test "invalid">]>' + body
+        return httpx.Response(200, stream=Chunks(body))
+
+    verify, _, _ = collect(registered_blob, now, listing=reply,
+                           authorize=lambda *_: scenario != "lost-authorization" or not pages)
+    with pytest.raises(ContractError):
+        verify()
+    assert len(pages) == (1 if scenario == "lost-authorization" else 2)
 
 
 def test_private_version_evidence_proves_bytes_and_uses_separate_credentials(registered_blob, now):
@@ -180,3 +245,28 @@ def test_cli_requires_exact_registration_digest_and_safe_blob_path(registered_bl
     assert main(args + ["b" * 64]) == 2
     with pytest.raises(ContractError):
         replace(bound, blob="proof/../other")
+
+    inventory = {"version": 1, "arm": data["arm"], "container": bound.container, "prefix": "proof/",
+                 "ca_sha256": bound.ca_sha256, "max_versions": 10}
+    registry.write_text(json.dumps(inventory))
+    output = tmp_path / "manifest.json"
+    cli = ["inventory-azure-blob-versions", *args[1:-1], "--output", str(output), "--registration-sha256"]
+    pin = sha256(canonical_json(inventory).encode()).hexdigest()
+
+    def enumeration_failed(*_args, **_kwargs):
+        raise ContractError("The second page is unavailable")
+
+    monkeypatch.setattr("sova.interfaces.azure_blob_inventory.inventory_azure_blob", enumeration_failed)
+    assert main(cli + [pin]) == 2 and not output.exists()
+    capsys.readouterr()
+
+    def listed(actor, scope, *, authorize, **_):
+        assert scope.prefix == "proof/" and authorize(actor, scope) is True
+        return {"versions": [{"blob": bound.blob, "current": True}]}
+
+    monkeypatch.setattr("sova.interfaces.azure_blob_inventory.inventory_azure_blob", listed)
+    assert main(cli + [pin]) == 0
+    public = json.loads(capsys.readouterr().out)
+    assert set(public) == {"manifest_sha256", "version_count", "current_versions", "authorizes_execution"}
+    assert public["manifest_sha256"] == sha256(output.read_bytes()).hexdigest() and output.stat().st_mode & 0o777 == 0o600
+    assert main(cli + [pin]) == 2 and public["manifest_sha256"] == sha256(output.read_bytes()).hexdigest()

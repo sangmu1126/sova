@@ -14,6 +14,7 @@ import pytest
 
 from qualification_postgres import certificates
 from sova.adapters.azure_arm_inventory import AzureArmBinding, AzureResourceKind
+from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, _list_blob_versions
 from sova.adapters.azure_blob_verification import AzureBlobReadBinding, _read_version
 from sova.adapters.private_https import registered_tls
 from sova.domain.contracts import ResourceScope
@@ -42,10 +43,28 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
     binding = AzureBlobReadBinding(account, "archive", "files/example.txt", "2026-12-14T01:02:03.0000000Z",
                                    '"0xBEEF"', sha256(content).hexdigest(), len(content), sha256(ca.read_bytes()).hexdigest())
     requests = []
+    versioned = AzureBlobInventoryBinding(account, "archive", "files/", 4, binding.ca_sha256)
+    inventory_queries = []
 
     class BlobPeer(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            if url.path == "/archive" and query.get("comp") == ["list"]:
+                inventory_queries.append((self.headers["host"], self.headers["authorization"], query))
+                marker = query.get("marker", [""])[0]
+                row = (f'<Blob><Name>{binding.blob}</Name><VersionId>{binding.version_id}</VersionId>'
+                       f'<IsCurrentVersion>true</IsCurrentVersion><Properties><Content-Length>{binding.size}</Content-Length>'
+                       '<Etag>0xBEEF</Etag><BlobType>BlockBlob</BlobType></Properties></Blob>')
+                page = (f'<EnumerationResults ServiceEndpoint="https://{host}/" ContainerName="archive">'
+                        f'<Prefix>files/</Prefix><Marker>{marker}</Marker><MaxResults>{query["maxresults"][0]}</MaxResults>'
+                        f'<Blobs>{row if not marker else ""}</Blobs><NextMarker>{"m-1" if not marker else ""}</NextMarker>'
+                        '</EnumerationResults>').encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
             requests.append((self.headers["host"], self.headers["authorization"], self.headers["if-match"],
                              url.path, parse_qs(url.query)))
             self.send_response(200)
@@ -78,8 +97,16 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
 
         try:
             verify(binding, ca)
+            client_tls = registered_tls(ca, binding.ca_sha256)
+            result = asyncio.run(_list_blob_versions(versioned, "b" * 32, client_tls, 4,
+                                                       LoopbackTransport(verify=client_tls), lambda: now))
+            assert result == [{"blob": binding.blob, "version_id": binding.version_id, "etag": binding.etag,
+                               "size": binding.size, "current": True}]
             with pytest.raises(httpx.ConnectError):
                 verify(binding, other_ca)
+            bad_tls = registered_tls(other_ca, sha256(other_ca.read_bytes()).hexdigest())
+            with pytest.raises(httpx.ConnectError):
+                asyncio.run(_list_blob_versions(versioned, "b" * 32, bad_tls, 4, LoopbackTransport(verify=bad_tls), lambda: now))
             other_account = replace(account, name="otherproof", scope=replace(account.scope, resource_id=prefix +
                                     "/Microsoft.Storage/storageAccounts/otherproof"))
             with pytest.raises(httpx.ConnectError):
@@ -89,3 +116,5 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
             thread.join(5)
     assert requests == [(host, "Bearer " + "b" * 32, binding.etag, "/archive/files/example.txt",
                          {"versionid": [binding.version_id]})]
+    assert [(query["prefix"], query.get("marker")) for _, _, query in inventory_queries] == [(["files/"], None), (["files/"], ["m-1"])]
+    assert all(name == host and token == "Bearer " + "b" * 32 for name, token, _ in inventory_queries)

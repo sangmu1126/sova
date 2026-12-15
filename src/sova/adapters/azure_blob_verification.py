@@ -22,6 +22,31 @@ _REQUEST_SECONDS = 25
 _API_VERSION = "2023-11-03"
 
 
+def registered_blob_account(account):
+    if (not isinstance(account, AzureArmBinding) or account.kind is not AzureResourceKind.STORAGE_ACCOUNT
+            or not account.inspect_blob_service or account.private_endpoint_id is None):
+        raise ContractError("Registered Azure account, blob service and private endpoint required")
+
+
+def registered_blob_name(container, blob):
+    if (type(container) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", container)
+            or "--" in container or type(blob) is not str or not 1 <= len(blob.encode("utf-8")) <= 1024
+            or any(not segment or segment in (".", "..") or segment.endswith(".") for segment in blob.split("/"))
+            or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in blob)):
+        raise ContractError("Exact Azure Blob name required")
+
+
+def registered_blob_version(version_id, etag):
+    if (type(version_id) is not str
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,7}Z", version_id)
+            or type(etag) is not str or not re.fullmatch(r'"[!-~]{1,120}"', etag) or '"' in etag[1:-1]):
+        raise ContractError("Exact Azure Blob version and ETag required")
+    try:
+        datetime.fromisoformat(version_id)
+    except ValueError as error:
+        raise ContractError("Invalid Azure Blob version timestamp") from error
+
+
 @dataclass(frozen=True, slots=True)
 class AzureBlobReadBinding:
     account: AzureArmBinding
@@ -34,22 +59,11 @@ class AzureBlobReadBinding:
     ca_sha256: str
 
     def __post_init__(self):
-        if (not isinstance(self.account, AzureArmBinding)
-                or self.account.kind is not AzureResourceKind.STORAGE_ACCOUNT
-                or not self.account.inspect_blob_service or self.account.private_endpoint_id is None):
-            raise ContractError("Registered Azure account, blob service and private endpoint required")
-        if (type(self.container) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", self.container)
-                or "--" in self.container or type(self.blob) is not str
-                or not 1 <= len(self.blob.encode("utf-8")) <= 1024
-                or any(not segment or segment in (".", "..") or segment.endswith(".") for segment in self.blob.split("/"))
-                or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in self.blob)):
-            raise ContractError("Exact Azure Blob name required")
-        if (type(self.version_id) is not str
-                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,7}Z", self.version_id)
-                or type(self.etag) is not str or not re.fullmatch(r'"[!-~]{1,120}"', self.etag)
-                or '"' in self.etag[1:-1] or type(self.size) is not int or not 0 <= self.size <= _MAX_BYTES):
-            raise ContractError("Exact Azure Blob version, ETag and bounded byte size required")
-        datetime.fromisoformat(self.version_id)
+        registered_blob_account(self.account)
+        registered_blob_name(self.container, self.blob)
+        registered_blob_version(self.version_id, self.etag)
+        if type(self.size) is not int or not 0 <= self.size <= _MAX_BYTES:
+            raise ContractError("Bounded Azure Blob byte size required")
         digest(self.content_sha256)
         digest(self.ca_sha256)
 
@@ -83,10 +97,8 @@ async def _read_version(binding, token, tls, observed_at, seconds, transport):
         raise ContractError("Azure Blob bytes differ from the registered content")
 
 
-def verify_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_file, authorize,
-                      clock=lambda: datetime.now(UTC), inventory_transport=None, blob_transport=None):
-    if not isinstance(binding, AzureBlobReadBinding):
-        raise ContractError("Typed Azure Blob registration required")
+def observe_blob_data(actor, binding, operation, *, arm_credential, blob_credential, ca_file, authorize,
+                      clock, inventory_transport=None, blob_transport=None):
     account, started = binding.account, monotonic()
     require_accept(authorize, actor, binding)
 
@@ -122,14 +134,33 @@ def verify_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_fil
     budget = min(_REQUEST_SECONDS - (monotonic() - started), (valid_until - now).total_seconds())
     if budget <= 0 or now < datetime.fromisoformat(facts["observed_at"]):
         raise ContractError("No authorized Azure Blob read window remains")
+
+    def require_current():
+        require_accept(authorize, actor, binding)
+        finish = utc(clock())
+        if not now <= finish < valid_until or monotonic() - started >= _REQUEST_SECONDS:
+            raise ContractError("Azure Blob authorization expired during collection")
+        return finish
+
     try:
-        asyncio.run(_read_version(binding, token, tls, now, budget, blob_transport))
+        observation = asyncio.run(operation(token, tls, now, budget, blob_transport, require_current))
     except (httpx.HTTPError, OSError):
         raise ContractError("Azure Blob could not be read within the authorized connection") from None
-    require_accept(authorize, actor, binding)
-    finish = utc(clock())
-    if not now <= finish < valid_until or monotonic() - started >= _REQUEST_SECONDS:
-        raise ContractError("Azure Blob authorization expired during collection")
+    return observation, facts, require_current(), valid_until
+
+
+def verify_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_file, authorize,
+                      clock=lambda: datetime.now(UTC), inventory_transport=None, blob_transport=None):
+    if not isinstance(binding, AzureBlobReadBinding):
+        raise ContractError("Typed Azure Blob registration required")
+    account = binding.account
+
+    async def read(token, tls, now, budget, transport, _current):
+        return await _read_version(binding, token, tls, now, budget, transport)
+
+    _, facts, finish, valid_until = observe_blob_data(actor, binding, read, arm_credential=arm_credential,
+        blob_credential=blob_credential, ca_file=ca_file, authorize=authorize, clock=clock,
+        inventory_transport=inventory_transport, blob_transport=blob_transport)
     version_identity = {"account_id": account.resource_id, "container": binding.container, "blob": binding.blob,
                         "version_id": binding.version_id, "etag": binding.etag}
     result = {
