@@ -408,10 +408,24 @@ def test_registered_url_map_switch_polls_its_own_operation(monkeypatch):
     route.set("target")
     assert route.get() == "target"
     assert [url for method, url, _, _ in world.transport.session.requests if method == "GET"] == [
-        MAP, MAP, MAP_OPERATION, MAP]
+        MAP, MAP, MAP, MAP_OPERATION, MAP, MAP]
+
+
+def test_consistent_http_responses_do_not_verify_a_url_map_that_changed_during_sampling():
+    world = MapWorld()
+
+    def sample():
+        world.map["fingerprint"] = "revision-2"
+        return "source"
+
+    route = world.route()
+    route.observe_one = sample
+    assert route.get() is None
+    assert all(method == "GET" for method, *_ in world.transport.session.requests)
 
 
 @pytest.mark.parametrize("update", [
+    {"fingerprint": None},
     {"defaultService": MAP_BACKENDS["source"].replace(PROJECT, "other-project")},
     {"defaultService": MAP_BACKENDS["source"].replace("/global/", "/regions/us-central1/")},
     {"defaultService": MAP_SCOPE + "/backendBuckets/source"},

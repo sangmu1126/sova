@@ -47,6 +47,25 @@ def test_a_single_registered_forward_can_switch_even_during_a_backend_failure():
     assert len(world.changes) == 1
 
 
+def test_routes_with_a_different_account_or_region_cannot_be_registered():
+    world = LoadBalancer()
+    for changed in (SIDES["target"].replace("000000000000", "111111111111"),
+                    SIDES["target"].replace("us-east-1", "us-east-2")):
+        with pytest.raises(ContractError, match="registered listener account and region"):
+            AlbListenerRoute(world, listener_arn=LISTENER, sides=SIDES | {"target": changed}, observe=lambda: "source")
+
+
+def test_consistent_http_responses_do_not_verify_a_rule_that_changed_during_sampling():
+    world = LoadBalancer()
+
+    def sample():
+        world.marker = "another-rule"
+        return "source"
+
+    assert route(world, observe=sample).get() is None
+    assert world.changes == []
+
+
 @pytest.mark.parametrize("kind", ["additional-rule", "additional-page", "missing-default", "rule-action-mismatch",
                                  "weighted-standby", "sticky-forward"])
 def test_unowned_rule_and_action_shapes_neither_qualify_nor_change(kind):

@@ -39,9 +39,11 @@ class AlbListenerRoute:
             raise ContractError("Listener ARN required")
         if type(sides) is not dict or len(sides) < 2 or len(set(sides.values())) != len(sides):
             raise ContractError("A distinct target group for each side required")
+        listener_scope = listener_arn.rpartition(":")[0]
         for arn in sides.values():
-            if type(arn) is not str or not _ARN.fullmatch(arn) or ":targetgroup/" not in arn:
-                raise ContractError("Target group ARN required")
+            if (type(arn) is not str or not _ARN.fullmatch(arn) or ":targetgroup/" not in arn
+                    or arn.rpartition(":")[0] != listener_scope):
+                raise ContractError("Target group ARN in the registered listener account and region required")
         if not callable(observe) or type(samples) is not int or not 1 <= samples <= 50:
             raise ContractError("An observation probe and a bounded sample count required")
         self.elb, self.listener, self.sides = elbv2, listener_arn, dict(sides)
@@ -94,7 +96,8 @@ class AlbListenerRoute:
             except OSError:
                 answers.append(None)
         served = answers[0] if answers and len(set(answers)) == 1 else None
-        return {"route": configured if served == configured else None,
+        confirmed = configured is not None and served == configured and self._configured() == configured
+        return {"route": configured if confirmed else None,
                 "configured": configured, "answers": answers}
 
     def get(self):

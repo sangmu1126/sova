@@ -51,8 +51,10 @@ class UrlMapRoute:
 
     def _map(self):
         result = self.rest.get(self.url)
+        fingerprint = result.get("fingerprint")
         if (result.get("name") != self.map_name
-                or not self._matches_link(result.get("selfLink"), self.map_path)):
+                or not self._matches_link(result.get("selfLink"), self.map_path)
+                or type(fingerprint) is not str or not 1 <= len(fingerprint) <= 128):
             raise ContractError("URL map response differs from the registered project and map")
         return result
 
@@ -68,7 +70,9 @@ class UrlMapRoute:
                      if self._matches_link(backend, f"{self.scope}/backendServices/{name}")), None), False
 
     def observe(self):
-        configured, _ = self._configured(self._map())
+        before = self._map()
+        configured, _ = self._configured(before)
+        fingerprint = before["fingerprint"]
         answers = []
         for _ in range(self.samples):
             try:
@@ -76,7 +80,11 @@ class UrlMapRoute:
             except OSError:
                 answers.append(None)
         served = answers[0] if answers and len(set(answers)) == 1 else None
-        return {"route": configured if served == configured else None,
+        confirmed = False
+        if configured is not None and served == configured:
+            after = self._map()
+            confirmed = after["fingerprint"] == fingerprint and self._configured(after) == (configured, False)
+        return {"route": configured if confirmed else None,
                 "configured": configured, "answers": answers}
 
     def get(self):
