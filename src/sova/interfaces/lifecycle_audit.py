@@ -13,7 +13,7 @@ from sova.domain.json_documents import json_document
 from sova.interfaces.cloud_audit import connection_factory
 
 
-_LIMIT = 8 * 1024**2
+MAX_SNAPSHOT_BYTES = 8 * 1024**2
 _MAX_ROWS = 4096
 _MAX_INTEGER = 2**53 - 1
 _SCOPE = {"tenant_id", "application_id", "stream_id", "window_start", "window_end"}
@@ -95,20 +95,24 @@ def _checked_snapshot(document):
     return scope, events
 
 
-def compare_archives(baseline_path, baseline_pin, candidate_path, candidate_pin):
-    baseline, first = _pinned_text(baseline_path, baseline_pin, limit=_LIMIT)
-    candidate, second = _pinned_text(candidate_path, candidate_pin, limit=_LIMIT)
-    former, latter = (json_document(raw, _LIMIT) for raw in (baseline, candidate))
+def compare_snapshots(former, latter):
     before_scope, before = _checked_snapshot(former)
     after_scope, after = _checked_snapshot(latter)
-    if before_scope != after_scope or _time(former["observed_at"]) > _time(latter["observed_at"]):
-        raise ContractError("Lifecycle audit verification requires the same scope and an ordered pair of snapshots")
+    if before_scope != after_scope or _time(former["observed_at"]) >= _time(latter["observed_at"]):
+        raise ContractError("Lifecycle audit verification requires a separately captured, later snapshot of the same scope")
     missing = len(before.keys() - after.keys())
     changed = sum(before[key] != after[key] for key in before.keys() & after.keys())
     return {"state": "changed" if missing or changed else "verified" if before else "empty",
             "matched_records": len(before) - missing - changed, "missing_records": missing, "changed_records": changed,
-            "new_records": len(after.keys() - before.keys()), "baseline_sha256": first, "candidate_sha256": second,
+            "new_records": len(after.keys() - before.keys()),
             "provider_coverage": "UNKNOWN", "authorizes_execution": False}
+
+
+def compare_archives(baseline_path, baseline_pin, candidate_path, candidate_pin):
+    baseline, first = _pinned_text(baseline_path, baseline_pin, limit=MAX_SNAPSHOT_BYTES)
+    candidate, second = _pinned_text(candidate_path, candidate_pin, limit=MAX_SNAPSHOT_BYTES)
+    former, latter = (json_document(raw, MAX_SNAPSHOT_BYTES) for raw in (baseline, candidate))
+    return compare_snapshots(former, latter) | {"baseline_sha256": first, "candidate_sha256": second}
 
 
 def _tool_sha256(tool):
@@ -131,7 +135,7 @@ def seal_snapshot(registration_path, registration_pin, dsn_path, recipient_path,
     if not tool.is_absolute() or tool.resolve(strict=True) != tool or _tool_sha256(tool) != digest(age_pin):
         raise ContractError("Pinned absolute age binary required")
     captured = capture_snapshot(connection_factory(dsn_path), scope, max_rows=config["max_rows"])
-    private = canonical_json(captured, limit=_LIMIT).encode()
+    private = canonical_json(captured, limit=MAX_SNAPSHOT_BYTES).encode()
     command = [str(tool), "--encrypt"]
     for recipient in recipients:
         command.extend(("--recipient", recipient))
@@ -141,7 +145,7 @@ def seal_snapshot(registration_path, registration_pin, dsn_path, recipient_path,
     except (OSError, subprocess.TimeoutExpired):
         raise ContractError("The registered encryption tool could not seal the lifecycle audit snapshot") from None
     sealed = result.stdout
-    if (result.returncode or not sealed.startswith(b"age-encryption.org/v1\n") or len(sealed) > _LIMIT + 65536
+    if (result.returncode or not sealed.startswith(b"age-encryption.org/v1\n") or len(sealed) > MAX_SNAPSHOT_BYTES + 65536
             or _tool_sha256(tool) != age_pin):
         raise ContractError("The lifecycle audit snapshot was not sealed by the pinned encryption tool")
     with new_owned_output(output, label="Lifecycle audit") as target:

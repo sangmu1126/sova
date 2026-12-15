@@ -15,7 +15,7 @@ import pytest
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.domain.contracts import ContractError, utc
 from sova.interfaces.cli import main as cli
-from sova.interfaces.lifecycle_audit import capture_snapshot
+from sova.interfaces.lifecycle_audit import capture_snapshot, compare_archives
 from sova.service.schema import grant_lifecycle_audit_export
 
 
@@ -114,6 +114,12 @@ def test_encrypted_audit_snapshot_detects_a_recovered_row_change(audit_export, t
 
     before, first = seal("before")
     same, second = seal("same")
+    copied, copied_pin = private("copied-snapshot.json", before.read_bytes())
+    with pytest.raises(ContractError, match="separately captured"):
+        compare_archives(before, first, copied, copied_pin)
+    reformatted, reformatted_pin = private("reformatted-snapshot.json", before.read_bytes() + b"\n")
+    with pytest.raises(ContractError, match="separately captured"):
+        compare_archives(before, first, reformatted, reformatted_pin)
 
     def compare(path, expected, result):
         assert cli(["compare-lifecycle-audit", "--baseline", str(before), "--baseline-sha256", first,
@@ -129,3 +135,121 @@ def test_encrypted_audit_snapshot_detects_a_recovered_row_change(audit_export, t
     altered, third = seal("altered")
     actual = compare(altered, third, 3)
     assert actual["state"] == "changed" and actual["changed_records"] == 1 and actual["missing_records"] == 0
+
+
+def test_destination_audit_continuity_uses_the_current_run_and_nonempty_pinned_snapshot(
+        audit_export, postgres_database, tmp_path, capsys):
+    from dataclasses import asdict, replace
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from fastapi.testclient import TestClient
+    from oidc_fixture import AUDIENCE, ISSUER, Issuer
+    from qualification_private_files import private_file
+
+    from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+    from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
+    from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
+    from sova.adapters.registration.registry_codec import encode
+    from sova.application.service_contracts import example_service_contract
+    from sova.domain import audit_continuity
+    from sova.domain.contracts import ResourceScope
+    from sova.domain.evidence import Gate, RevisionSet, VerificationObligation
+    from sova.domain.migration_program import MigrationArea, ProgramRequirement, six_area_program
+    from sova.domain.service_contracts import ServiceContract
+    from sova.domain.signed_evidence import VerifierTrust
+    from sova.domain.verifier_registry import VerifierTrustChange
+    from sova.qualification.__main__ import main as qualification
+    from sova.service.api import create_app
+    from sova.service.auth import BearerAuthenticator
+    from sova.service.control_plane import ControlPlane, Principal, Role, Settings
+    from sova.service.operational_reads import OperationalReadModels
+
+    dsn, _, reader, scope = audit_export
+    _, runtime = postgres_database
+    tenant, app = scope["tenant_id"], scope["application_id"]
+    source = ResourceScope(tenant, app, "source", "active-audit")
+    target = ResourceScope(tenant, app, "target", "destination-audit")
+    baseline = json.dumps(capture_snapshot(reader, scope, max_rows=4))
+    issued = datetime.now(UTC)
+    expiry = issued + timedelta(minutes=2)
+    content = example_service_contract().document
+    content["metadata"].update(tenant_id=tenant, id=app)
+    content["spec"]["security"]["program_gate_required"] = True
+    content["spec"]["operations"][audit_continuity.POLICY_FIELD] = {
+        "baseline_sha256": sha256(baseline.encode()).hexdigest(), "stream_id": scope["stream_id"],
+        "minimum_records": 2, "maximum_age_seconds": 90,
+    }
+    contract = ServiceContract.from_document(content)
+
+    def connect():
+        return psycopg.connect(dsn, user=runtime)
+
+    clock = lambda: datetime.now(UTC)  # noqa: E731
+    plane = ControlPlane(connect, clock=clock, settings=Settings("registration", "audit-worker", "worker", lambda _: None))
+    plane.register(Principal("registrar", tenant, frozenset({Role.REGISTRAR})), "service_contract", app,
+                   encode(contract), expected_revision=0)
+    run = {"run_id": "audit-test-run", "cutover_operation_id": "audit-cutover", "postcheck_operation_id": "audit-watch"}
+    base = six_area_program(source, target, RevisionSet(*("a" * 64,) * 4), issued_at=issued, valid_until=expiry, run=run)
+    requirement = ProgramRequirement(MigrationArea.DESTINATION,
+        VerificationObligation(audit_continuity.OBLIGATION, target, Gate.PROTECTION, audit_continuity.VERIFIER),
+        "Compare retained and destination audit rows")
+    key = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(key, issuer_id="audit-verifier", key_id="scoped-audit-key")
+    issuers = {item.obligation.verifier_version: "other-verifier" for item in base.requirements}
+    issuers[audit_continuity.VERIFIER] = signer.issuer_id
+    options = {"verifier_issuers": tuple(sorted(issuers.items())), "service_contract_digest": contract.fingerprint}
+    programs = PostgresMigrationProgramRepository(PostgresLifecycleRepository(connect, tenant_id=tenant))
+    with pytest.raises(ContractError, match="own pinned destination verification channel"):
+        programs.save_program(replace(base, verifier_issuers=tuple(sorted(
+            (key, value) for key, value in issuers.items() if key != audit_continuity.VERIFIER)),
+            service_contract_digest=contract.fingerprint), actor_id="audit-registrar")
+    program = replace(base, requirements=base.requirements + (requirement,), **options)
+    programs.save_program(program, actor_id="audit-registrar")
+    PostgresVerifierRegistry(connect, tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
+        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+            (audit_continuity.VERIFIER,), issued, expiry), "audit-requester", "audit-approver",
+        "Register scoped audit verifier", issued, expiry))
+
+    def file(name, value):
+        return private_file(tmp_path / name, value)
+
+    binding = {"program_sha256": program.fingerprint, "run": run}
+    after = capture_snapshot(reader, scope, max_rows=4)
+    candidate = binding | {"version": 1, "contract_sha256": contract.fingerprint, "target": asdict(target), "snapshot": after}
+    signed_file = tmp_path / "signed-audit"
+    command = ["sign-audit-continuity", "--program", str(file("program", json.dumps(program.document))),
+        "--contract", str(file("contract", contract.canonical)), "--run-binding", str(file("run", json.dumps(binding))),
+        "--audit-baseline", str(file("baseline", baseline)), "--issuer", signer.issuer_id, "--key-id", signer.key_id,
+        "--key-file", str(file("key", key.private_bytes_raw().hex())), "--output", str(signed_file), "--audit-candidate"]
+
+    def sign(name, value, code):
+        path = file(name, json.dumps(value))
+        assert qualification(command + [str(path), "--audit-candidate-sha256", sha256(path.read_bytes()).hexdigest()]) == code
+        return capsys.readouterr().out
+
+    assert sign("old", candidate | {"snapshot": json.loads(baseline)}, 2) == ""
+    assert sign("foreign-run", candidate | {"run": run | {"run_id": "other"}}, 2) == ""
+    truncated = after | {"events": after["events"][:1]}
+    assert sign("missing-row", candidate | {"snapshot": truncated}, 2) == ""
+    assert not signed_file.exists()
+    assert json.loads(sign("target", candidate, 0))["signed"]
+    signed = json.loads(signed_file.read_text())
+    assert "restricted-operator" not in signed_file.read_text()
+    entries = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None,
+        "migration_program": binding | {"contract_sha256": contract.fingerprint, "issuers": issuers}}])
+    oidc = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oidc.jwks)
+    root = f"/v1/tenants/{tenant}/applications/{app}"
+    with TestClient(create_app(plane, auth, operational_reads=entries)) as api:
+        audit = oidc.token(tenant, "auditor")
+        publish = root + "/migration-observations"
+        assert api.post(publish, json=signed, headers=audit).status_code == 403
+        response = api.post(publish, json=signed, headers=oidc.token(tenant, "attestor"))
+        assert response.status_code == 201 and response.json()["authorizes_execution"] is False
+        result = api.get(root + "/migration-readiness", headers=audit)
+        assert result.status_code == 200 and "restricted-operator" not in result.text
+        row = next(row for area in result.json()["report"]["areas"] for row in area["requirements"]
+                   if row["id"] == audit_continuity.OBLIGATION)
+        assert row["result"] == "pass"
+        assert row["proof"]["audit_continuity"] == {"matched_records": 2, "new_records": 0, "provider_coverage": "UNKNOWN"}

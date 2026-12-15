@@ -141,10 +141,27 @@ sova compare-lifecycle-audit --baseline /private/baseline.json \
   --candidate-sha256 "$AUDIT_RECOVERED_SHA256"
 ```
 
-내보내기는 평문 스냅샷을 파일로 만들지 않는다. 복구 검증자는 전용 비공개 작업 공간에서만 보존본을 복호화하고, 고정해 둔 평문 지문과 같은 범위의 후속 스냅샷을 대조한다. 관측한 기록의 누락이나 변경이 있으면 `changed`이고 기존 기록이 0건이면 `empty`다. 늦게 나타난 신규 기록은 별도로 센다. 결과에는 공급자 감사 완전성 `UNKNOWN`과 실행 권한 없음이 포함된다.
+내보내기는 평문 스냅샷을 파일로 만들지 않는다. 복구 검증자는 전용 비공개 작업 공간에서만 보존본을 복호화하고, 고정해 둔 평문 지문과 같은 범위의 후속 스냅샷을 대조한다. 저장한 스냅샷을 다시 복사하거나 재포맷해도 후속 관측으로 인정하지 않는다. 관측한 기록의 누락이나 변경이 있으면 `changed`이고 기존 기록이 0건이면 `empty`다. 늦게 나타난 신규 기록은 별도로 센다. 결과에는 공급자 감사 완전성 `UNKNOWN`과 실행 권한 없음이 포함된다.
 
 `4c4a5e2`로 실제 TLS PostgreSQL과 고정한 age에서 전용 권한 거부, 암호화·복호화, 누락·변경 대조 시험 2개를 통과했다. 실운영 장기 보존 정책과 클라우드별 감사 로그의 완전성은 별도 검증 대상이다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/lifecycle-audit-sealed-hybrid.d9TRJ3/results`의 실행 보고서 SHA-256은 `ee9797eb0edc2039d4ee941a2e60db54a0f915f864dcba26d08e88445c9b304a`다. [age 키 형식](https://github.com/FiloSottile/age/blob/main/doc/age.1.ronn)
 
 `828cb2c`의 통합 시험에서 원본 PostgreSQL의 닫힌 범위에서 원장 두 건을 암호화하고 전용 보존 저장소에 기록했다. 저장소 재시작 후 정확한 버전을 회수하고, 별도 PostgreSQL을 WAL의 지정 시점에 멈춘 채 권한이 제한된 검증자로 다시 읽었다. 초기 백업의 기록 한 건과 WAL의 기록 한 건이 일치했다. 같은 테넌트에서 복구 시점 뒤에 기록한 한 건, 다른 테넌트에서 기록한 한 건, 비범위 원장에 대한 조회를 배제했다. 전용 저장소·볼륨·DB를 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/retained-audit-pitr.Ex91sh/results/run.json`의 SHA-256은 `6c705b0d080c3973112944b51b141e54dc9e12241431bb5f4bda42ad9ed93044`다.
 
 원본 내보내기 함수는 권한 바인딩에 행 잠금을 사용한다. PostgreSQL 복구 대기 상태에서는 시험용으로 별도 제공한 범위 제한 조회를 사용했다. 운영 복구본에서는 격리된 네트워크와 독립 인증으로 같은 조회 범위를 등록한다. 공급자 관리 감사의 수집 완전성은 계속 미확인이다. [PostgreSQL 복구 대기 서버의 읽기와 행 잠금 제약](https://www.postgresql.org/docs/17/hot-standby.html)
+
+### 이전 계획에서 목적지 감사 기록 대조
+
+계약의 `operations.audit_continuity`에 기준 스냅샷의 `baseline_sha256`, `stream_id`, `minimum_records`, `maximum_age_seconds`를 등록한다. 프로그램에는 목적지에 속한 `destination:audit-continuity` 보호 단계와 별도 검증자 `destination-audit-continuity-v1`를 등록한다. 이 항목은 복구 또는 이전 전에 확보한 원장 스냅샷과 대상 환경에서 같은 조회 범위로 별도 수집한 스냅샷을 비교한다.
+
+목적지의 독립 검증자는 암호화 원문을 보호된 곳에 보존한다. 서명할 때 목적지 스냅샷을 `version`, `program_sha256`, `contract_sha256`, `run`, `target`, `snapshot`에 담은 비공개 파일을 준비한다. `target`에는 프로그램에 등록한 목적지 앱과 환경·리소스가 들어간다.
+
+```sh
+python -m sova.qualification sign-audit-continuity \
+  --program /private/program.json --contract /private/contract.json \
+  --run-binding /private/run.json --audit-baseline /private/baseline.json \
+  --audit-candidate /private/audit-readback.json --audit-candidate-sha256 "$AUDIT_READBACK_SHA256" \
+  --key-file /private/audit-verifier.ed25519 --issuer "$AUDIT_ISSUER" \
+  --key-id "$AUDIT_KEY_ID" --output /private/signed-audit.json
+```
+
+기존 기록이 빠지거나 바뀌면 차단한다. 목적지에서 늦게 수집한 별도 기록은 수만 표시한다. 샘플이 오래되거나 보안 보류를 해제하면 다시 관측해야 한다. `publish-observation`으로 제출하는 서명에는 감사 행과 계정 이름이 들어가지 않는다. 이 판정에서 공급자 전체 감사 수집 범위는 계속 미확인으로 표시한다.

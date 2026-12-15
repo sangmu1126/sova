@@ -14,6 +14,7 @@ from math import ceil
 
 from sova.domain import (
     ai_dispatch_evidence,
+    audit_continuity,
     azure_blob_parity,
     harbor_runtime_evidence,
     post_change_slo,
@@ -555,13 +556,17 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if priced_comparison.applies(record, operations):
         priced_comparison.check_observation(observation, operations[priced_comparison.POLICY_FIELD], program, availability,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
+    if audit_continuity.applies(record, operations):
+        audit_continuity.check_observation(observation, operations[audit_continuity.POLICY_FIELD], program,
+            observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
 
 
 def require_program_publication_summary(record, spec, observation):
     availability, operations = spec["availability"], spec["operations"]
     if (post_change_slo.applies(record, availability) or telemetry_window.applies(record, availability)
             or any(policy.applies(record, operations) for policy in (
-                azure_blob_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison, retained_restore,
+                azure_blob_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison,
+                retained_restore, audit_continuity,
             )) or (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS)):
         return
     if type(observation) is not dict or observation.keys() != {"report_sha256"}:
@@ -574,6 +579,7 @@ def require_program_policy_channels(program, spec):
     for policy, area, gate, title in (
         (azure_blob_parity, MigrationArea.DESTINATION, Gate.PROTECTION, "Azure Blob parity"),
         (ai_dispatch_evidence, MigrationArea.AI_RESIDENCY, Gate.BEHAVIOR, "AI dispatch evidence"),
+        (audit_continuity, MigrationArea.DESTINATION, Gate.PROTECTION, "Audit continuity"),
     ):
         enabled = policy.POLICY_FIELD in spec["operations"]
         channel = requirements.get(policy.OBLIGATION)

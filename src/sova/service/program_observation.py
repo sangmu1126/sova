@@ -25,7 +25,7 @@ from sova.domain.json_documents import json_document
 from sova.domain.migration_phases import MigrationPhase
 from sova.domain.plan_compiler import MAX_PLAN_BYTES
 from sova.domain import (
-    ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, post_change_slo,
+    ai_dispatch_evidence, audit_continuity, azure_blob_parity, harbor_runtime_evidence, post_change_slo,
     priced_comparison, retained_restore, telemetry_window,
 )
 from sova.domain.migration_program import (
@@ -150,7 +150,9 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
     with lifecycle.transaction() as conn:
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         released_at = (security_hold_snapshot(conn, lifecycle, application)[1]
-                       if record.obligation_id in (harbor_runtime_evidence.OBLIGATION, priced_comparison.OBLIGATION)
+                       if record.obligation_id in (
+                           harbor_runtime_evidence.OBLIGATION, priced_comparison.OBLIGATION, audit_continuity.OBLIGATION,
+                       )
                        else None)
         lock_service_contract(conn, lifecycle.tenant_id, application, shared=True)
         lock_app_evidence(conn, lifecycle.tenant_id, application, shared=False)
@@ -272,6 +274,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if priced_comparison.applies(record, contract["operations"]):
                 summaries[record.evidence_id] = {"priced_comparison": {
                     key: document["observation"][key] for key in ("record_sha256", "currency", "period_hours", "horizon_hours")
+                }}
+            if audit_continuity.applies(record, contract["operations"]):
+                summaries[record.evidence_id] = {"audit_continuity": {
+                    key: document["observation"][key] for key in ("matched_records", "new_records", "provider_coverage")
                 }}
         except (ContractError, KeyError, TypeError, ValueError):
             issues[obligation_id] = "unverified_evidence_binding"

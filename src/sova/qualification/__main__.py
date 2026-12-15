@@ -281,6 +281,7 @@ def main(argv=None):
     signed_harbor = sub.add_parser("sign-harbor-runtime-observation", help="Sign a pinned running image report for this migration run")
     signed_harbor_kube = sub.add_parser("sign-harbor-kubernetes-runtime", help="Sign a pinned Kubernetes rollout collector result")
     signed_cost = sub.add_parser("sign-priced-comparison", help="Sign the exact enrolled cost estimate for this migration run")
+    signed_audit = sub.add_parser("sign-audit-continuity", help="Sign the destination audit snapshot comparison")
     telemetry = sub.add_parser("measure-telemetry-window", help="Capture a short registered two-environment metrics window")
     signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
     fresh_delivery = sub.add_parser("measure-publish-telemetry-window", help="Measure, sign and submit one fresh window")
@@ -289,13 +290,13 @@ def main(argv=None):
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
                              fresh_delivery, sealed_delivery, blob, signed_blob, ai_ids, signed_ai, signed_harbor, signed_harbor_kube,
-                             signed_cost, observation_delivery):
+                             signed_cost, signed_audit, observation_delivery):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
     for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_ai, signed_harbor,
-                          signed_harbor_kube, signed_cost):
+                          signed_harbor_kube, signed_cost, signed_audit):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
@@ -313,6 +314,9 @@ def main(argv=None):
     signed_harbor_kube.add_argument("--runtime-snapshot", type=Path, required=True)
     signed_harbor_kube.add_argument("--runtime-snapshot-sha256", required=True)
     signed_cost.add_argument("--cost-quotes", type=Path, required=True)
+    signed_audit.add_argument("--audit-baseline", type=Path, required=True)
+    signed_audit.add_argument("--audit-candidate", type=Path, required=True)
+    signed_audit.add_argument("--audit-candidate-sha256", required=True)
     telemetry.add_argument("--output", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
@@ -393,6 +397,17 @@ def main(argv=None):
             artifact, expires = read_priced_comparison(args, reference, contract, program, now=now)
             summary = sign_program_artifact(args, program, artifact, channel=priced_comparison,
                 observed_at=now.isoformat(), expires=expires, now=now)
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "sign-audit-continuity":
+            from sova.domain import audit_continuity
+            from sova.qualification.audit_continuity import read as read_audit_continuity
+
+            now = datetime.now(UTC)
+            reference, contract, program = enrolled_program(args, now=now)
+            artifact, observed, expires = read_audit_continuity(args, reference, contract, program, now=now)
+            summary = sign_program_artifact(args, program, artifact, channel=audit_continuity,
+                observed_at=observed.isoformat(), expires=expires, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command == "measure-slo-window":

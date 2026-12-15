@@ -11,7 +11,7 @@ import hashlib
 
 from sova.domain.json_documents import json_document
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, harbor_runtime_evidence, priced_comparison
+from sova.domain import ai_dispatch_evidence, audit_continuity, azure_blob_parity, harbor_runtime_evidence, priced_comparison
 from sova.domain.post_change_slo import check_policy as check_post_change_slo
 from sova.domain.retained_restore import check_policy as check_retained_restore
 from sova.domain.telemetry_window import POLICY_FIELD as TELEMETRY_WINDOW, check_policy as check_telemetry_window
@@ -249,7 +249,7 @@ def _validate(data):
     operations = spec["operations"]
     _object(operations, ("restore_test_required", "source_retirement_requires_separate_approval"),
             ("retained_restore", azure_blob_parity.POLICY_FIELD, ai_dispatch_evidence.POLICY_FIELD,
-             harbor_runtime_evidence.POLICY_FIELD, priced_comparison.POLICY_FIELD))
+             harbor_runtime_evidence.POLICY_FIELD, priced_comparison.POLICY_FIELD, audit_continuity.POLICY_FIELD))
     for field in ("restore_test_required", "source_retirement_requires_separate_approval"):
         _boolean(operations[field])
     if "retained_restore" in operations:
@@ -272,6 +272,10 @@ def _validate(data):
         if security.get("program_gate_required") is not True:
             raise ContractError("Priced comparison requires the independent migration program gate")
         priced_comparison.check_policy(operations[priced_comparison.POLICY_FIELD], availability)
+    if audit_continuity.POLICY_FIELD in operations:
+        if security.get("program_gate_required") is not True:
+            raise ContractError("Audit continuity requires the independent migration program gate")
+        audit_continuity.check_policy(operations[audit_continuity.POLICY_FIELD])
     _object(spec["approval"], ("separation_of_duties", "high_risk_handoff"))
     _boolean(spec["approval"]["separation_of_duties"])
     _text(spec["approval"]["high_risk_handoff"])
