@@ -2,8 +2,9 @@
 
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+import fcntl
 from hashlib import file_digest, sha256
 import json
 import os
@@ -74,6 +75,10 @@ def read_cleanup_receipts(output):
     if (type(original) is not dict or original.get("direction") not in ("aws-to-gcp", "gcp-to-aws")
             or original.get("operational_qualification") is not False):
         raise ValueError("A recorded managed trial is required")
+    if type(original.get("passed")) is not bool or type(original.get("completed_at")) is not str:
+        raise ValueError("Only a completed managed trial can start combined cleanup reconciliation")
+    if datetime.fromisoformat(original["completed_at"]).utcoffset() is None:
+        raise ValueError("The managed trial must have a verifiable completion time")
     for record, scope, authority, expected in (
         (aws_record, "personal-private-rds-postgres", "account", ACCOUNT),
         (gcp_record, "personal-private-cloud-sql-psc", "project", PROJECT),
@@ -85,8 +90,23 @@ def read_cleanup_receipts(output):
     return sha256(run.encode()).hexdigest(), aws_record, gcp_record
 
 
+@contextmanager
+def cleanup_lock(output):
+    descriptor = os.open(output / ".cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def reconcile_cleanup(output):
-    source, aws_record, gcp_record = read_cleanup_receipts(output)
+    read_cleanup_receipts(output)
+    with cleanup_lock(output):
+        return _reconcile_cleanup(output, *read_cleanup_receipts(output))
+
+
+def _reconcile_cleanup(output, source, aws_record, gcp_record):
     aws_dir, gcp_dir = output / "aws", output / "gcp"
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, signal.SIG_IGN)

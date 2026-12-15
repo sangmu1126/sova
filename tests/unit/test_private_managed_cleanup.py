@@ -40,7 +40,8 @@ def test_cleanup_receipt_rejects_replaced_scope_before_readback(managed, tmp_pat
     for directory in (aws, gcp):
         directory.mkdir(mode=0o700)
 
-    original = '{"direction":"gcp-to-aws","operational_qualification":false,"aws_cleanup_verified":false}'
+    original = ('{"direction":"gcp-to-aws","operational_qualification":false,"aws_cleanup_verified":false,'
+                '"passed":false,"completed_at":"2026-12-15T07:42:00Z"}')
     path = tmp_path / "run.json"
     path.touch(mode=0o600)
     path.write_text(original)
@@ -55,6 +56,13 @@ def test_cleanup_receipt_rejects_replaced_scope_before_readback(managed, tmp_pat
 
     digest, *_ = managed.read_cleanup_receipts(tmp_path)
     assert digest == sha256(original.encode()).hexdigest()
+    with managed.cleanup_lock(tmp_path), pytest.raises(BlockingIOError):
+        with managed.cleanup_lock(tmp_path):
+            pytest.fail("A second reconciliation obtained the same lock")
+    path.write_text(json.dumps(json.loads(original) | {"passed": None}))
+    with pytest.raises(ValueError, match="completed managed trial"):
+        managed.read_cleanup_receipts(tmp_path)
+    path.write_text(original)
     (gcp / "run.json").write_text(json.dumps(records[gcp] | {"project": "wrong-project", "provisioning_started": True}))
     with pytest.raises(ValueError, match="run-owned"):
         managed.read_cleanup_receipts(tmp_path)
