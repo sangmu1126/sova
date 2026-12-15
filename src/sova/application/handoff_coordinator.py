@@ -42,6 +42,7 @@ from sova.domain.handoff_authority import (
     start,
 )
 from sova.domain.plan_compiler import PlanRevision
+from sova.domain.placement import PLACEMENT_VERIFIER
 from sova.domain.plans import LifecyclePlan
 
 _LEDGER = {
@@ -76,6 +77,10 @@ def rollback_recovery_obligation(record, outcome):
 
 class ProtectionBlocked(ContractError):
     """The registered cutover protection policy is not currently satisfied."""
+
+
+class PlacementEvidencePending(ContractError):
+    """Staging settled and the independent observer has not provided usable proof."""
 
 
 def activation_budget_failure(document, *, pause_started_at, now):
@@ -132,11 +137,18 @@ class SignedObligationEvidence:
 
 
 class HandoffCoordinator:
-    def __init__(self, *, store, evidence, changes, clock, protection=None, program_gate=None):
+    def __init__(self, *, store, evidence, changes, clock, protection=None, program_gate=None,
+                 placement_evidence=None):
         if not all(callable(f) for f in (evidence, changes, clock)):
             raise ContractError("Evidence source, change impact source, and clock required")
         self.store, self.evidence, self.changes, self.clock = store, evidence, changes, clock
         self.protection, self.program_gate = protection, program_gate
+        self.placement_evidence = placement_evidence
+
+    def _observation(self, plan, obligation):
+        if obligation.verifier_version == PLACEMENT_VERIFIER:
+            return self.placement_evidence(plan, obligation) if self.placement_evidence else ()
+        return self.evidence(obligation)
 
     @staticmethod
     def _check(revision, plan):
@@ -181,7 +193,7 @@ class HandoffCoordinator:
         if {o.obligation_id for o in obligations} != required:
             raise ContractError("Operation requires an obligation the plan lacks")
         # Evidence predating a change that affects it no longer counts (INV-08).
-        evidence = tuple(item for o in obligations for item in self.evidence(o)
+        evidence = tuple(item for o in obligations for item in self._observation(plan, o)
                          if impact.evidence_counts(o.obligation_id, item.observed_at))
         ids = [e.evidence_id for e in evidence]
         if len(ids) != len(set(ids)):
@@ -217,6 +229,10 @@ class HandoffCoordinator:
                 # breach (§19.1), never a silent "not yet satisfied".
                 outcome = EffectOutcome.CONTRACT_BREACH
                 action = _bounded("verification_failed:" + ",".join(failed))
+            elif any(o.verifier_version == PLACEMENT_VERIFIER
+                     and verdicts.get(o.obligation_id) == VerificationResult.UNKNOWN
+                     for o in plan.obligations):
+                raise PlacementEvidencePending("Fresh independent placement observation is required")
             satisfied = frozenset(o for o, r in verdicts.items()
                                   if r == VerificationResult.PASS)
         after = complete_operation(record, revision, operation_id=operation_id,

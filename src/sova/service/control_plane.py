@@ -48,11 +48,13 @@ from sova.application.signed_evidence import SignedEvidenceAuthority
 from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.migration_program import MigrationProgramReference
 from sova.domain.operations import OperationRequest
+from sova.domain.placement import PLACEMENT_KIND, PLACEMENT_VERIFIER
 from sova.domain.plan_compiler import compile_revision, compile_failback
 from sova.domain.plan_lowering import lower_plan
 from sova.domain.plans import PlanApproval, PlanPurpose
 from sova.ports.plans import RecordNotFound, RepositoryConflict
 from sova.service.recovery_status import read_status
+from sova.service.placement_observation import PlacementObservations
 from sova.service import workspace
 
 
@@ -160,6 +162,7 @@ class Settings:
     max_approval: timedelta = timedelta(hours=4)
     protection_evidence_issuer: str | None = None
     recovery_evidence_issuer: str | None = None
+    placement_evidence_issuer: str | None = None
 
     def __post_init__(self):
         if self.protection_evidence_issuer is not None:
@@ -172,6 +175,13 @@ class Settings:
             identifier(self.recovery_evidence_issuer, "recovery evidence issuer")
             if self.recovery_evidence_issuer in (self.evidence_issuer, self.protection_evidence_issuer):
                 raise ContractError("Recovery issuer must be independent")
+        if self.evidence_verifier == PLACEMENT_VERIFIER:
+            raise ContractError("Placement verifier version is reserved")
+        if self.placement_evidence_issuer is not None:
+            identifier(self.placement_evidence_issuer, "placement evidence issuer")
+            if self.placement_evidence_issuer in (self.evidence_issuer, self.protection_evidence_issuer,
+                                                  self.recovery_evidence_issuer):
+                raise ContractError("Placement issuer must be independent")
 
 
 class ControlPlane:
@@ -194,7 +204,12 @@ class ControlPlane:
 
     def _verifiers(self, revision):
         kinds = {o["kind"] for o in json.loads(revision.canonical)["obligations"]}
-        return {k: self.settings.evidence_verifier for k in kinds}
+        return {kind: PLACEMENT_VERIFIER if kind == PLACEMENT_KIND and self.settings.placement_evidence_issuer
+                else self.settings.evidence_verifier for kind in kinds}
+
+    def _placement(self, lifecycle, application_id):
+        return PlacementObservations(lifecycle, application_id, issuer=self.settings.placement_evidence_issuer,
+                                     clock=self.clock)
 
     def _changes(self, tenant):
         return ChangeImpactSource(feed=PostgresChangeFeed(self.connect, tenant_id=tenant),
@@ -248,8 +263,11 @@ class ControlPlane:
                 PostgresRegistrations(connect, tenant_id=tenant), document, gate,
                 worker_issuer=self.settings.evidence_issuer, connection=connection,
             )
+        placement = self._placement(PostgresLifecycleRepository(connect, tenant_id=tenant, clock=self.clock),
+                                    application_id)
         return HandoffCoordinator(store=store, evidence=evidence, changes=changes, clock=self.clock,
-                                  protection=protection, program_gate=program_gate), store
+                                  protection=protection, program_gate=program_gate,
+                                  placement_evidence=placement.current), store
 
     # -- registry ------------------------------------------------------------------
     def identity(self, principal):
@@ -602,6 +620,9 @@ class ControlPlane:
         scope = envelope.evidence.scope
         if scope.tenant_id != tenant:
             raise Forbidden("The attestation belongs to another tenant")
+        if (envelope.evidence.verifier_version == PLACEMENT_VERIFIER
+                or envelope.issuer_id == self.settings.placement_evidence_issuer):
+            raise ContractError("Placement observations must include the signed plan inventory")
         registry = PostgresVerifierRegistry(self.connect, tenant_id=tenant,
                                             application_id=scope.application_id)
         SignedEvidenceAuthority(PostgresSignedEvidence(self.connect, tenant_id=tenant),
@@ -610,6 +631,42 @@ class ControlPlane:
         return {"evidence_id": envelope.evidence.evidence_id, "scope": {
             "application_id": scope.application_id, "environment_id": scope.environment_id,
             "resource_id": scope.resource_id}}
+
+    def publish_placement_observation(self, principal, application_id, plan_id, body):
+        tenant = self._require(principal, Role.ATTESTOR)
+        application = identifier(application_id, "application_id")
+        identifier(plan_id, "plan_id")
+        if type(body) is not dict or set(body) != {"envelope", "artifact"}:
+            raise ContractError("A signed placement envelope and its inventory are required")
+        envelope = decode_envelope(body["envelope"])
+        scope = envelope.evidence.scope
+        if (scope.tenant_id, scope.application_id) != (tenant, application):
+            raise Forbidden("Signed placement scope differs from the application")
+        return self._placement(self._lifecycle(tenant), application).publish(
+            plan_id, envelope, body["artifact"], actor=principal.subject)
+
+    def placement_observations(self, principal, application_id, plan_id):
+        tenant = self._require(principal, *WORKSPACE_ROLES)
+        lifecycle = self._lifecycle(tenant)
+        plan = lifecycle.get_plan(identifier(application_id, "application_id"), identifier(plan_id, "plan_id"))
+        placement = self._placement(lifecycle, application_id)
+        requirements = placement.requirements(plan)
+        items = []
+        for obligation in plan.obligations:
+            if obligation.verifier_version != PLACEMENT_VERIFIER:
+                continue
+            rule = requirements[obligation.obligation_id]
+            current = placement.current(plan, obligation, requirement=rule)
+            record = current[0] if current else None
+            items.append({"obligation_id": obligation.obligation_id, "verifier": obligation.verifier_version,
+                          "category": rule["category"], "allowed_zones": rule["allowed_zones"],
+                          "environment_id": obligation.scope.environment_id,
+                          "resource_id": obligation.scope.resource_id,
+                          "observation_result": str(record.result) if record else "unknown",
+                          "evidence_id": record.evidence_id if record else None,
+                          "valid_until": record.valid_until.isoformat() if record else None})
+        return {"plan_digest": plan.fingerprint, "compiled_digest": plan.origin_plan_digest,
+                "requirements": items, "authorizes_execution": False}
 
     # -- planning ------------------------------------------------------------------
     def _recompile(self, tenant, request):

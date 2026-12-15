@@ -522,7 +522,7 @@ def main(argv=None):
         tests, selector, suite_timeout = ("tests/integration/test_service_runtime_journey.py",), None, 420
     elif args.suite == "protection":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_service_control_plane.py")
-        selector = "protection or test_revocation_after_route_reservation"
+        selector = "protection or independent_placement or test_revocation_after_route_reservation"
         suite_timeout = 300
     elif args.suite == "harbor-evidence":
         tests = ("tests/integration/test_postgres_security_patch.py",)
@@ -720,10 +720,15 @@ def main(argv=None):
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
             "tests/integration/test_order_intake.py", "tests/postgres_business.py",
         ))
-    if args.suite == "cutover-budget":
+    if args.suite in ("cutover-budget", "protection"):
         sources.extend(repo / path for path in (
             "src/sova/service/worker.py", "src/sova/application/handoff_coordinator.py",
             "src/sova/adapters/postgres_effects.py", "tests/postgres_business.py", "tests/qualification_timing.py",
+        ))
+    if args.suite == "protection":
+        sources.extend(repo / path for path in (
+            "src/sova/service/api.py", "src/sova/service/control_plane.py", "src/sova/service/placement_observation.py",
+            "src/sova/domain/placement.py", "src/sova/domain/plan_lowering.py",
         ))
     if args.suite == "subscription":
         sources.extend(repo / "tests" / path for path in (

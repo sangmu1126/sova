@@ -79,6 +79,7 @@ class LedgerConfig:
     witness_s3: dict
     protection_evidence_issuer: str | None = field(default=None, kw_only=True)
     recovery_evidence_issuer: str | None = field(default=None, kw_only=True)
+    placement_evidence_issuer: str | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_env(cls, env=os.environ):
@@ -92,7 +93,8 @@ class LedgerConfig:
             witness_s3=(json.loads(_secret("SOVA_WITNESS_S3_FILE", env))
                         if witness.startswith("s3://") else {}),
             protection_evidence_issuer=env.get("SOVA_PROTECTION_EVIDENCE_ISSUER"),
-            recovery_evidence_issuer=env.get("SOVA_RECOVERY_EVIDENCE_ISSUER"))
+            recovery_evidence_issuer=env.get("SOVA_RECOVERY_EVIDENCE_ISSUER"),
+            placement_evidence_issuer=env.get("SOVA_PLACEMENT_EVIDENCE_ISSUER"))
 
     def witness_for(self):
         """tenant -> the authority witness every process of this deployment shares."""

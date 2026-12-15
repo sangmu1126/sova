@@ -55,6 +55,7 @@ from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, Migration
 from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.handoff_authority import HandoffState
+from sova.domain.placement import PLACEMENT_ARTIFACT, PLACEMENT_VERIFIER
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.verifier_registry import VerifierTrustChange
 from sova.ports.plans import RepositoryConflict
@@ -91,7 +92,7 @@ def protection_for(tenant, app, now):
 
 
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
-             program_gate=False, service_level_policy=None):
+             program_gate=False, service_level_policy=None, independent_placement=False):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = "tenant-" + uuid4().hex
@@ -134,6 +135,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
                         evidence_verifier="handoff-verifier-1",
                         evidence_issuer="handoff-producer",
                         protection_evidence_issuer="protection-fixture" if protected else None,
+                        placement_evidence_issuer="placement-producer" if independent_placement else None,
                         witness_for=lambda t: FileAuthorityWitness(witness_dir / f"{t}.log",
                                                                    tenant_id=t))
     plane = ControlPlane(connect, settings=settings, clock=clock)
@@ -156,7 +158,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         app, compiled["plan_id"])
     key = Ed25519PrivateKey.generate()
     signer = Ed25519EvidenceSigner(key, issuer_id="handoff-producer", key_id="k1")
-    scopes = tuple(sorted({o.scope for o in plan.obligations},
+    scopes = tuple(sorted({o.scope for o in plan.obligations if o.verifier_version == settings.evidence_verifier},
                           key=lambda x: (x.environment_id, x.resource_id)))
     approved = datetime.now(UTC) - timedelta(seconds=1)
     registry.publish(VerifierTrustChange(
@@ -261,6 +263,85 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     assert record.state == HandoffState.HANDOFF_COMPLETE, (record.reason, record.held_from)
     assert h["route"].get() == business["names"]["tgt"]
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])  # done: nothing to take
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_independent_placement_evidence_gates_the_real_worker(postgres_database, now, business, tmp_path, outside):
+    from oidc_fixture import AUDIENCE, ISSUER, Issuer
+    from sova.service.auth import BearerAuthenticator
+
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path, independent_placement=True)
+    plane, p, app, tenant, plan = (h[key] for key in ("plane", "people", "app", "tenant", "plan"))
+    w = worker(h, "worker-a")
+    requirements = {o.obligation_id: o for o in plan.obligations if o.verifier_version == PLACEMENT_VERIFIER}
+    assert set(requirements) == {"residency.business_data", "residency.backups", "residency.audit"}
+    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="placement-producer", key_id="placement-key")
+    registry = PostgresVerifierRegistry(h["connect"], tenant_id=tenant, application_id=app)
+    approved = datetime.now(UTC) - timedelta(seconds=1)
+    trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex,
+                          tuple(sorted({o.scope for o in requirements.values()}, key=lambda o: o.resource_id)),
+                          (PLACEMENT_VERIFIER,), approved - timedelta(minutes=1), approved + timedelta(hours=1))
+    registry.publish(VerifierTrustChange(tenant, app, 1, trust, "security-requester", "security-approver",
+                                         "Independent placement observer", approved, approved + timedelta(minutes=1)))
+
+    def body(obligation_id, *, coverage="complete", zone="approved-zone-a", result=VerificationResult.PASS,
+             producer=signer, wrong_plan=False, expired=False):
+        ob = requirements[obligation_id]
+        at = datetime.now(UTC) - (timedelta(seconds=2) if expired else timedelta(milliseconds=1))
+        artifact = {"schema": PLACEMENT_ARTIFACT, "plan_digest": "e" * 64 if wrong_plan else plan.fingerprint,
+                    "compiled_digest": plan.origin_plan_digest, "category": obligation_id.split(".", 1)[1],
+                    "coverage": coverage, "assets": [{"asset_id": "private-resource", "zone": zone,
+                                                       "observation_sha256": "a" * 64}]}
+        record = EvidenceRecord("placement-" + uuid4().hex, obligation_id, ob.scope, plan.revisions,
+                                PLACEMENT_VERIFIER, at, at + (timedelta(seconds=1) if expired else timedelta(minutes=3)),
+                                result, PLACEMENT_ARTIFACT, sha256(observation_text(artifact).encode()).hexdigest())
+        return {"envelope": producer.sign(record, issued_at=at).document, "artifact": artifact}
+
+    waiting = w.drive(tenant, app, h["unit"])
+    assert waiting.next_operation == 0 and waiting.state == HandoffState.SOURCE_ACTIVE
+    assert h["route"].get() == business["names"]["src"]
+    assert not any(row["obligation_id"].startswith("residency.") for row in plane.evidence(p[Role.AUDITOR], app)["evidence"])
+
+    oid = Issuer()
+    authenticator = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=oid.jwks)
+    path = f"/v1/tenants/{tenant}/applications/{app}/plans/{plan.plan_id}/placement-observations"
+    audit_headers, attest_headers = oid.token(tenant, "auditor"), oid.token(tenant, "attestor")
+    with TestClient(create_app(plane, authenticator)) as client:
+        def report():
+            response = client.get(path, headers=audit_headers)
+            assert response.status_code == 200
+            assert response.json()["authorizes_execution"] is False
+            return {row["obligation_id"]: row["observation_result"] for row in response.json()["requirements"]}
+
+        audit = "residency.audit"
+        assert report() == dict.fromkeys(requirements, "unknown")
+        assert client.post(path, headers=audit_headers, json=body(audit)).status_code == 403
+        assert client.post(path, headers=oid.token("wrong-tenant", "attestor"), json=body(audit)).status_code == 403
+        for invalid in (body(audit, producer=h["signer"]), body(audit, wrong_plan=True),
+                        body(audit, expired=True), body(audit, coverage="incomplete"),
+                        body(audit, zone="forbidden-zone")):
+            assert client.post(path, headers=attest_headers, json=invalid).status_code == 400
+        forged = body(audit)
+        forged["artifact"]["assets"][0]["observation_sha256"] = "b" * 64
+        assert client.post(path, headers=attest_headers, json=forged).status_code == 400
+        with pytest.raises(ContractError, match="plan inventory"):
+            plane.attest(p[Role.ATTESTOR], body(audit)["envelope"])
+
+        unknown = body(audit, coverage="incomplete", result=VerificationResult.UNKNOWN)
+        assert client.post(path, headers=attest_headers, json=unknown).status_code == 201
+        assert w.drive(tenant, app, h["unit"]).next_operation == waiting.next_operation
+        for ob in requirements:
+            wrong_zone = outside and ob == audit
+            payload = body(ob, zone="forbidden-zone" if wrong_zone else "approved-zone-a",
+                           result=VerificationResult.FAIL if wrong_zone else VerificationResult.PASS)
+            receipt = client.post(path, headers=attest_headers, json=payload)
+            assert receipt.status_code == 201, receipt.text
+            assert client.post(path, headers=attest_headers, json=payload).json() == receipt.json()
+        assert report() == {ob: "fail" if outside and ob == audit else "pass" for ob in requirements}
+
+    result = w.drive(tenant, app, h["unit"])
+    assert result.state == (HandoffState.SAFE_HOLD if outside else HandoffState.HANDOFF_COMPLETE), result
+    assert h["route"].get() == business["names"]["src" if outside else "tgt"]
 
 
 def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_database, now, tmp_path, request, intake_roles, capsys):

@@ -17,6 +17,7 @@ import json
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json, identifier
 from sova.domain.environments import VM_READINESS
 from sova.domain.evidence import Gate, RevisionSet, VerificationObligation
+from sova.domain.placement import PLACEMENT_KIND, PLACEMENT_VERIFIER
 from sova.domain.plan_compiler import PlanRevision
 from sova.domain.plans import LifecyclePlan, PlanApproval, PlanPurpose, PlanStep
 
@@ -45,7 +46,7 @@ _SIDE = {
 
 # Existing verification gates; the plan's step binding travels in parameters.
 _GATES = {
-    "placement_evidence": Gate.REQUIREMENTS,
+    PLACEMENT_KIND: Gate.REQUIREMENTS,
     "independent_write_denial_probe": Gate.PREFLIGHT,
     "external_result_lookup": Gate.PREFLIGHT,
     "final_content_comparison": Gate.DATA,
@@ -143,7 +144,9 @@ def lower_plan(revision, *, created_by, verifiers):
             o["id"],
             ResourceScope(tenant, app, environment[
                 "target" if o["kind"] == VM_READINESS else step_side[o["required_at"]]
-            ], unit),
+            ], "placement-" + revision.digest if (
+                o["kind"] == PLACEMENT_KIND and verifiers[o["kind"]] == PLACEMENT_VERIFIER
+            ) else unit),
             _GATES[o["kind"]],
             verifiers[o["kind"]],
         )

@@ -44,10 +44,13 @@ from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.ed25519_evidence import Ed25519EvidenceVerifier
 from sova.application.effects import EffectExecutor, UncertainEffect
 from sova.application.execution_recovery import ExecutionRecovery
-from sova.application.handoff_coordinator import _BLOCKED, CUTOVER_PROTECTION_STEPS, ProtectionBlocked, activation_budget_failure
+from sova.application.handoff_coordinator import (
+    _BLOCKED, CUTOVER_PROTECTION_STEPS, PlacementEvidencePending, ProtectionBlocked, activation_budget_failure,
+)
 from sova.application.signed_evidence import SignedEvidenceAuthority
 from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, identifier, utc
 from sova.domain.evidence import EvidenceRecord, VerificationResult
+from sova.domain.placement import PLACEMENT_VERIFIER
 from sova.domain.handoff_authority import HandoffState
 from sova.ports.execution import ExecutionBusy, RecoveryRequired
 from sova.ports.operations import LeaseLost
@@ -179,6 +182,8 @@ class HandoffWorker:
     def _prove(self, lifecycle, application_id, plan, obligation_id, passed, observation):
         connect, tenant = lifecycle.connect, lifecycle.tenant_id
         o = next(x for x in plan.obligations if x.obligation_id == obligation_id)
+        if o.verifier_version != self.settings.evidence_verifier:
+            raise ContractError("Worker cannot publish for an independent verifier")
         observed = utc(self.clock()) - timedelta(milliseconds=1)
         # The observation is kept, under the digest the signed record names, so
         # what was measured can be read and checked against the signature.
@@ -307,6 +312,9 @@ class HandoffWorker:
               ownership, lease, coordinator, record, op, obligations, recovered, execution):
         """One step: its effect (or the recovered one), its measured evidence,
         the authority advanced. Returns (record, recovered, execution, stop)."""
+        independent = {item.obligation_id for item in plan.obligations if item.verifier_version == PLACEMENT_VERIFIER}
+        measure_at_step = [obligations[oid] for oid in op["required_evidence"] if oid not in independent
+                           and obligations[oid]["required_at"] == op["operation_id"]]
         verify_execution = getattr(self.catalog, "verify_execution", None)
         if verify_execution is not None:
             bound = op.get("adapter") or next(item["adapter"] for item in doc["operations"] if item.get("adapter"))
@@ -351,29 +359,27 @@ class HandoffWorker:
                 return (coordinator.advance_from_ledger(revision, plan, effect=held,
                                                         actor_id=self.owner_id),
                         recovered, execution, True)
-        elif execution is None and any(
-                obligations[i]["required_at"] == op["operation_id"]
-                for i in op["required_evidence"]):
+        elif execution is None and measure_at_step:
             adapter_op = next(o for o in doc["operations"] if o["adapter"])
             execution = self.catalog.build(tenant, application_id,
                                            adapter_op["adapter"]["adapter_id"], revision)
         times = None
-        for oid in op["required_evidence"]:
-            if obligations[oid]["required_at"] != op["operation_id"]:
-                continue  # measured at an earlier step; re-checked, not re-taken
-            obligation = obligations[oid]
+        for obligation in measure_at_step:
             if obligation["kind"] == "measured_budget" and times is None:
                 times = self._confirmed_budget_times(lifecycle, plan)
             passed, observation = execution.measure(obligation, times if times is not None else {})
-            self._prove(lifecycle, application_id, plan, oid, passed, observation)
+            self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
         if op["kind"] == "record_activation_intent":
             held = coordinator.hold_if_activation_budget_expired(
                 revision, plan, actor_id=self.owner_id, **self._current_write_window(lifecycle, plan),
             )
             if held is not None:
                 return held, recovered, execution, True
-        record = coordinator.advance_from_ledger(revision, plan, effect=effect,
-                                                 actor_id=self.owner_id)
+        try:
+            record = coordinator.advance_from_ledger(revision, plan, effect=effect, actor_id=self.owner_id)
+        except PlacementEvidencePending:
+            # The prior effect stays in the journal. The next pass reuses readback.
+            return record, recovered, execution, True
         return record, recovered, execution, record.state == HandoffState.SAFE_HOLD
 
     # -- the process -----------------------------------------------------------------------

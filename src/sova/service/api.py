@@ -185,6 +185,14 @@ def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=Non
     def plan_independence(application: str, plan: str, who=Depends(principal)):
         return plane.plan_independence(who, application, plan)
 
+    @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/placement-observations")
+    def placement_observations(application: str, plan: str, who=Depends(principal)):
+        return plane.placement_observations(who, application, plan)
+
+    @app.post("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/placement-observations", status_code=201)
+    def publish_placement_observation(application: str, plan: str, body: dict = Body(...), who=Depends(principal)):
+        return plane.publish_placement_observation(who, application, plan, body)
+
     @app.get("/v1/tenants/{tenant}/registrations/{kind}/{subject}")
     def registration(kind: str, subject: str, who=Depends(principal)):
         found = plane.registration(who, kind, subject)
