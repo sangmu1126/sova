@@ -5,7 +5,21 @@ import json
 
 import httpx
 
-from qualification_intake_client import launch_offered_slots, poll_status_batches
+from qualification_intake_client import launch_offered_slots, linux_cpu_counters, poll_status_batches
+
+
+def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
+    thread, group = (tmp_path / name for name in ("schedstat", "cpu.stat"))
+    assert linux_cpu_counters(thread=thread, group=group) == {}
+    thread.write_text("1001 203 14\n")
+    group.write_text("usage_usec 1213\nnr_periods 20\nnr_throttled 3\nthrottled_usec 21\n")
+    assert linux_cpu_counters(thread=thread, group=group) == {
+        "event_loop_run_ns": 1001, "event_loop_wait_ns": 203, "event_loop_scheduling_periods": 14,
+        "cgroup_usage_us": 1213, "cgroup_throttled_periods": 3, "cgroup_throttled_us": 21,
+    }
+    thread.write_text("malformed counters\n")
+    group.write_text("usage_usec -1213\nnr_throttled 3\nthrottled_usec unknown\n")
+    assert linux_cpu_counters(thread=thread, group=group) == {"cgroup_throttled_periods": 3}
 
 
 def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending():

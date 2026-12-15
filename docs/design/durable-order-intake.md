@@ -330,3 +330,9 @@ A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이
 `efaad7e`에서 예약 시각→타이머 실행과 타이머 실행→발행 작업 시작을 나눠 기록했다. 두 구간의 p95는 각각 5.32ms와 1.39ms였다. 첫 전송이 가장 늦었던 경우까지 시험 설정의 250ms 안에 들어왔다. 서로 다른 시각에 한 번씩 실행한 관측이며 쓰기 정지 시간의 차이에는 당시 부하가 포함된다. 각 실행에서 기능 시험 15개와 전용 자원 정리를 확인했다.
 
 원문은 `local-dev-records/sova-dec16.2lR2SZ/{baseline-250ms,absolute-timer-250ms}`에 있다. 실행 보고서 SHA-256은 각각 `0a1d8d048d4db8ca8932001b05ac72d0fd04d500406912a98b77d7f933b1e2c9`과 `50f5a5cfce562adf29e9cffbd5613801af0d77779c3fb186e2cb57b1b085e659`다.
+
+같은 설정의 `8324124`에서 예약 간격을 125ms로 줄였다. 주문 3,600건 모두 최초 접수·확정됐고 독립 목적지의 금액과 영수증이 일치했다. 최초 전송 시간 기준은 3,595건이 지켰다. 다섯 지연 요청은 모두 기존 연결을 사용했다. 가장 늦은 요청은 타이머 실행까지 100.91ms, 작업 시작까지 추가 11.78ms, 작업 시작 후 첫 전송까지 170.96ms가 걸렸다. 쓰기 정지 상한은 885ms이고 지속 부하 시간 기준은 미충족이다. 기능 시험 15개가 통과했고 전용 DB와 발행기·접수 서버를 정리했다.
+
+원문은 `local-dev-records/sova-dec16.2lR2SZ/absolute-timer-125ms`에 있다. 실행·업무 보고서 SHA-256은 `60ebc17b80a58b7d9313d0be7883f5cff30536ec5e83ef838de05a064e8734d3`, `0512feb5a3d182fcfce587b1a48b69f440ccf149a2c0d9ab68d657b323f3c48e`다.
+
+Linux 발행기별로 작업 전후의 스레드 실행·대기와 컨테이너 CPU 사용·제한을 읽는다. 읽을 수 있는 카운터의 차이만 결과에 기록한다. 전송 기한 판정은 같은 시계에서 실제 요청 본문을 전송한 시각으로 계산하고, CPU 카운터는 이 실행의 지연을 조사할 때 사용한다. [Linux 스케줄링 통계](https://www.kernel.org/doc/html/latest/scheduler/sched-stats.html) · [CPU 그룹 통계](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#cpu-interface-files)

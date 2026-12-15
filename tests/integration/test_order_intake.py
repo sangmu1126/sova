@@ -778,6 +778,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     if linux_image:
         copyfile(ca, events_dir / "intake-ca.pem")
     linux_clock_evidence = None
+    linux_cpu_evidence = []
 
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
@@ -897,6 +898,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 expected = {f"cutover-{number:03d}" for number in range(shard, count, client_count)}
                 if set(shard_timings) != expected or not set(shard_final) <= expected:
                     raise RuntimeError("An intake client did not submit its exact assigned requests")
+                if linux_image:
+                    linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
                 timings.update(shard_timings)
                 final.update(shard_final)
             return timings, final
@@ -1019,6 +1022,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "client_runtime": "linux-containers" if linux_image else "native-processes" if separate_client else "same-process",
                "linux_client_image": linux_image,
                "linux_client_clock_boundaries": linux_clock_evidence,
+               "linux_client_cpu_counters": linux_cpu_evidence,
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),

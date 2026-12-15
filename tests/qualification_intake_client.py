@@ -31,6 +31,30 @@ def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
 
 
+def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=Path("/sys/fs/cgroup/cpu.stat")):
+    counters = {}
+    try:
+        with thread.open() as source:
+            fields = source.read(256).split()
+        if len(fields) == 3 and all(re.fullmatch(r"[0-9]{1,20}", value) for value in fields):
+            counters.update(event_loop_run_ns=int(fields[0]), event_loop_wait_ns=int(fields[1]),
+                            event_loop_scheduling_periods=int(fields[2]))
+    except OSError:
+        pass
+    try:
+        with group.open() as source:
+            lines = source.read(4096).splitlines()
+        names = {"usage_usec": "cgroup_usage_us", "nr_throttled": "cgroup_throttled_periods",
+                 "throttled_usec": "cgroup_throttled_us"}
+        for line in lines:
+            fields = line.split()
+            if len(fields) == 2 and fields[0] in names and re.fullmatch(r"[0-9]{1,20}", fields[1]):
+                counters[names[fields[0]]] = int(fields[1])
+    except OSError:
+        pass
+    return counters
+
+
 def retry_delay(response, default):
     value = response.headers.get("retry-after", "")
     return min(4, max(1, int(value))) if value.isascii() and value.isdecimal() and len(value) <= 2 else default
@@ -324,9 +348,14 @@ def main():
             marked_source_confirmation = True
 
     async def run():
+        before = linux_cpu_counters() if clock == "linux-container" else {}
         outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                        synchronize_start=synchronize_start)
         if clock == "linux-container":
+            after = linux_cpu_counters()
+            delta = {key: after[key] - value for key, value in before.items() if after.get(key, -1) >= value}
+            with (directory / f"client-{shard}.cpu-counters").open("x") as output:
+                json.dump(delta, output, sort_keys=True)
             (directory / f"client-{shard}.work-complete").touch(exist_ok=False)
             await answer_clock_probes(directory, shard, "after", directory / "clock-finished")
         return outcome
