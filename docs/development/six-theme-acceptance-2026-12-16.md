@@ -82,3 +82,17 @@ Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 �
 ## 중간에 끊긴 관측의 이전 근거 발행 차단
 
 `822ede1`에서 1초 간격으로 수집하는 실제 mTLS Prometheus와 TLS PostgreSQL을 사용했다. 허용 간격 2,100ms인 관측 구간에서 목적지 카운터와 경보 평가 표본을 잠시 누락시킨 뒤 수집을 복구했다. 마지막 표본은 정상이고 활성 경보는 없었지만 두 표본의 최대 간격이 기준을 넘어 근거 발행을 거부했다. 실제 수집 시험 2개, Python 단위 시험 36개, 콘솔 시험 176개를 통과했고 전용 DB를 제거했다. `bounded-scrape-window/results/run.json`의 SHA-256은 `909a81535ebbd61c4a36cd5c9f8bc57920f82a1882911127169d857eeb5b42c7`이다.
+
+## 두 아키텍처에서 주문 앱·PostgreSQL·HAProxy 실행
+
+이전 빌드는 AMD64를 요청해도 ARM64 기반 이미지를 사용해 OCI 설정의 아키텍처와 실제 실행 파일이 달라질 수 있었다. `f2f1617`은 두 아키텍처를 포함하는 공식 이미지 인덱스를 고정하고 빌드 중 패키지 아키텍처를 대조한다. 의도적으로 ARM64 기반을 지정한 AMD64 빌드에서 거부를 확인했다. [Docker 빌드 검사](https://docs.docker.com/build/checks/)
+
+같은 Apple Silicon 호스트에서 새 이미지 여섯 개를 빌드했다. ARM64는 직접 실행했고 AMD64는 에뮬레이션에서 실행했다. 모든 이미지에서 실제 아키텍처, 비루트 계정과 OCI manifest를 확인했다. 앱은 psycopg 바이너리와 앱 모듈을 불러왔고 PostgreSQL 17.12와 HAProxy 3.4.8은 버전 명령이 성공했다. 고정 Trivy DB에서 여섯 이미지 모두 미분류를 포함한 발견 0건이며 예외는 쓰지 않았다. 이번에 가져온 로컬 이미지 여섯 개를 정리했다.
+
+| 대상 | AMD64 검사 영수증 SHA-256 | ARM64 검사 영수증 SHA-256 |
+| --- | --- | --- |
+| 주문 앱 | `af33a2cab8f6a79c7ce32e3ccc9f6f20dbbe2f279d9af0aaac0a6ec4ed1d1707` | `059d1d3a27559e5577096461982608a569b5489349dd811815e6fbc6cfc2dcfd` |
+| PostgreSQL | `59f1a72ca93129fe48227208517b156b1671c523544b2c3261783c38ccd849c7` | `481adf73c3f0ec7ca48d34677c73cff2b8d0ecf66b91087f2d342133473cbc92` |
+| HAProxy | `d8e915283e88f7d81c1d8966a5a0cf9ae18897588459cde67fcfc7ccae4d258b` | `d322af4c95c9fb1d6abd2afe680bf8014734aecaa903665121a14b484cd4cb0d` |
+
+원문은 `canary-image-matrix-requalified`의 환경·이미지별 `scan-summary.json`이다. 이번에 확인한 실행 범위는 바이너리와 패키지의 아키텍처 및 기동이다. 공급자별 연결과 업무 검증은 해당 이전 실행의 기록을 따른다.
