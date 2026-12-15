@@ -640,6 +640,11 @@ def test_harbor_patch_requires_verified_candidate_when_new_scan_arrives_during_r
 
 
 def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(postgres_bundle, tmp_path):
+    state, _, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True, indexed=True)
+    verify_migration_runtime_snapshot(state, lifecycle, tmp_path)
+
+
+def verify_migration_runtime_snapshot(state, lifecycle, tmp_path, *, observe=None):
     from sova.adapters.postgres_evidence_observations import observation_text
     from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
     from sova.application.service_contracts import example_service_contract
@@ -650,7 +655,6 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     from sova.service.control_plane import Settings
     from sova.service.operational_reads import OperationalReadModels
 
-    state, _, _, _, _, _, lifecycle = prepare_patch(postgres_bundle, harbor=True, indexed=True)
     candidate = state["harbor_registration"]
     scope = candidate.sandbox.scope
     application, tenant = scope.application_id, scope.tenant_id
@@ -701,13 +705,19 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     url = f"/v1/tenants/{tenant}/applications/{application}"
     basis = {"method": harbor_runtime_evidence.METHOD, "registration_sha256": candidate.fingerprint,
              "image_sha256": candidate.artifact.image_digest, "report_sha256": "f" * 64}
-    unsigned_time = clock() - timedelta(seconds=1)
-    runtime_report = {"version": 1, "program_sha256": program.fingerprint, "contract_sha256": contract.digest, "run": run,
-                      "environment_id": scope.environment_id, "resource_id": scope.resource_id,
-                      "registration_sha256": candidate.fingerprint, "image_sha256": candidate.artifact.image_digest,
-                      "observed_at": unsigned_time.isoformat(), "valid_until": (deadline - timedelta(seconds=1)).isoformat()}
-    command = ["sign-harbor-runtime-observation", "--issuer", signer.issuer_id, "--key-id", signer.key_id]
-    for name, payload in (("program", program.document), ("contract", doc), ("runtime-report", runtime_report),
+    context = {"version": 1, "program_sha256": program.fingerprint, "contract_sha256": contract.digest, "run": run}
+    if observe is None:
+        kind, filename = "sign-harbor-runtime-observation", "runtime-report"
+        unsigned_time = clock() - timedelta(seconds=1)
+        runtime_report = context | {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
+            "registration_sha256": candidate.fingerprint, "image_sha256": candidate.artifact.image_digest,
+            "observed_at": unsigned_time.isoformat(), "valid_until": (deadline - timedelta(seconds=1)).isoformat()}
+    else:
+        kind, filename = "sign-harbor-kubernetes-runtime", "runtime-snapshot"
+        snapshot = observe()
+        runtime_report = context | {"snapshot": snapshot.document}
+    command = [kind, "--issuer", signer.issuer_id, "--key-id", signer.key_id]
+    for name, payload in (("program", program.document), ("contract", doc), (filename, runtime_report),
                           ("run-binding", {"program_sha256": program.fingerprint, "run": run})):
         private = tmp_path / name
         private.touch(mode=0o600)
@@ -717,9 +727,10 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
     key_file.touch(mode=0o600)
     key_file.write_text(signing_key.private_bytes_raw().hex())
     command.extend(("--key-file", str(key_file), "--output", str(signed_file)))
-    assert qualification_cli(command + ["--runtime-report-sha256", "0" * 64]) == 2 and not signed_file.exists()
-    report_sha = hashlib.sha256((tmp_path / "runtime-report").read_bytes()).hexdigest()
-    assert qualification_cli(command + ["--runtime-report-sha256", report_sha]) == 0
+    sha_option = "--" + filename + "-sha256"
+    assert qualification_cli(command + [sha_option, "0" * 64]) == 2 and not signed_file.exists()
+    report_sha = hashlib.sha256((tmp_path / filename).read_bytes()).hexdigest()
+    assert qualification_cli(command + [sha_option, report_sha]) == 0
     key_file.unlink()
     with TestClient(api) as client:
         def submit(index, summary):
@@ -746,6 +757,9 @@ def test_harbor_patch_requires_verified_candidate_for_the_migration_runtime(post
                                headers={"Authorization": "Bearer attestor"})
         assert accepted.status_code == 201, accepted.json()
         assert row()["proof"]["harbor_runtime_evidence"] == {key: basis[key] for key in ("registration_sha256", "image_sha256")}
+        if observe is not None:
+            return {"same_run_harbor_runtime_pass": True, "runtime_snapshot_sha256": report_sha,
+                    "runtime_image_sha256": candidate.artifact.image_digest}
         candidate_signer, scans = state["harbor_signed_inputs"]
         scan = replace(scans[-1], evidence_id="new-uncertain-harbor-scan", result=R.UNKNOWN,
                        observed_at=clock() - timedelta(seconds=1))
@@ -840,7 +854,7 @@ def test_live_harbor_kubernetes_manifest_survives_the_stored_patch_approval(
 
 
 def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
-        postgres_bundle, postgres_database, request):
+        postgres_bundle, postgres_database, request, tmp_path):
     root = os.environ.get("SOVA_TEST_LOCAL_SCANNED_RUNTIME")
     if not root:
         pytest.skip("Explicit offline scanner and run-owned kind qualification required")
@@ -923,6 +937,8 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
         deployment.restore_previous(execution.effect.command)
     assert deployment.observe(execution.effect.command).observed_image_digests == (deployment.new_digest,)
     assert deployment.health() == deployment.base_body
+    runtime_proof = (verify_migration_runtime_snapshot(state, lifecycle, tmp_path,
+                     observe=lambda: deployment.observe(execution.effect.command)) if real_harbor else {})
     if orders:
         with deployment.business_client() as customer:
             earlier = customer.get("/orders", params={"customer": "canary-customer", "idempotency_key": "before-patch"})
@@ -959,6 +975,7 @@ def test_scanner_backed_kubernetes_remediation_and_vulnerable_rollback_refusal(
             result["harbor_candidate_readback_checks"] = candidate_checks
             result["harbor_candidate_readback_granted_execution"] = False
             result["harbor_registered_candidate_applied"] = True
+            result.update(runtime_proof)
     path.write_text(json.dumps(result, indent=2) + "\n")
 
 

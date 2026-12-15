@@ -1413,7 +1413,11 @@ def main(argv=None):
                     report["passed"] = report["passed"] and recorded.get("business_receipts_verified") is True
                 if args.scanner_order_harbor:
                     report["harbor_registered_candidate_applied"] = recorded.get("harbor_registered_candidate_applied") is True
-                    report["passed"] = report["passed"] and report["harbor_registered_candidate_applied"]
+                    report["same_run_harbor_runtime_pass"] = (recorded.get("same_run_harbor_runtime_pass") is True
+                        and recorded.get("runtime_image_sha256") == recorded.get("runtime_manifest")
+                        and re.fullmatch(r"[a-f0-9]{64}", recorded.get("runtime_snapshot_sha256", "")) is not None)
+                    report["passed"] = (report["passed"] and report["harbor_registered_candidate_applied"]
+                                        and report["same_run_harbor_runtime_pass"])
                 report["scanner_runtime_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         result = output / "durable-order-independent-arrivals.json"
         if args.suite == "intake" and result.is_file():

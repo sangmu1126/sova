@@ -273,18 +273,19 @@ def main(argv=None):
     ai_ids = sub.add_parser("ai-dispatch-request-ids", help="Show the approved probe request IDs for the migration run")
     signed_ai = sub.add_parser("sign-ai-dispatch-receipts", help="Sign pinned auditor receipts for AI provider attempts")
     signed_harbor = sub.add_parser("sign-harbor-runtime-observation", help="Sign a pinned running image report for this migration run")
+    signed_harbor_kube = sub.add_parser("sign-harbor-kubernetes-runtime", help="Sign a pinned Kubernetes rollout collector result")
     telemetry = sub.add_parser("measure-telemetry-window", help="Capture a short registered two-environment metrics window")
     signed_telemetry = sub.add_parser("sign-telemetry-window", help="Sign a current pinned metrics window")
     fresh_delivery = sub.add_parser("measure-publish-telemetry-window", help="Measure, sign and submit one fresh window")
     sealed_delivery = sub.add_parser("publish-telemetry-window", help="Submit the exact unexpired, sealed window")
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
-                             fresh_delivery, sealed_delivery, blob, signed_blob, ai_ids, signed_ai, signed_harbor):
+                             fresh_delivery, sealed_delivery, blob, signed_blob, ai_ids, signed_ai, signed_harbor, signed_harbor_kube):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_ai, signed_harbor):
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_ai, signed_harbor, signed_harbor_kube):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
@@ -299,6 +300,8 @@ def main(argv=None):
     signed_ai.add_argument("--ai-receipts-sha256", required=True)
     signed_harbor.add_argument("--runtime-report", type=Path, required=True)
     signed_harbor.add_argument("--runtime-report-sha256", required=True)
+    signed_harbor_kube.add_argument("--runtime-snapshot", type=Path, required=True)
+    signed_harbor_kube.add_argument("--runtime-snapshot-sha256", required=True)
     telemetry.add_argument("--output", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report", type=Path, required=True)
     signed_telemetry.add_argument("--telemetry-report-sha256", required=True)
@@ -356,13 +359,14 @@ def main(argv=None):
                     observed_at=artifact["observation"]["last_validated_at"], expires=expiry, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
-        if args.command == "sign-harbor-runtime-observation":
+        if args.command in ("sign-harbor-runtime-observation", "sign-harbor-kubernetes-runtime"):
             from sova.domain import harbor_runtime_evidence
-            from sova.qualification.harbor_runtime_report import read
+            from sova.qualification.harbor_runtime_report import read, read_kubernetes_snapshot
 
             now = datetime.now(UTC)
             reference, contract, program = enrolled_program(args, now=now)
-            artifact, observed, expires = read(args, reference, contract, program, now=now)
+            read_report = read_kubernetes_snapshot if args.command == "sign-harbor-kubernetes-runtime" else read
+            artifact, observed, expires = read_report(args, reference, contract, program, now=now)
             summary = sign_program_artifact(args, program, artifact, channel=harbor_runtime_evidence,
                 observed_at=observed.isoformat(), expires=expires, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
