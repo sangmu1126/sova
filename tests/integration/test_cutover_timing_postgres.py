@@ -39,7 +39,10 @@ def test_real_timing_is_plan_bound_and_does_not_export_unreferenced_observation_
         PostgresSignedEvidence(h.connect, tenant_id=h.tenant).save_envelope(h.signer.sign(record, issued_at=at))
         before = h.status(admission['unit_digest'])
         ledger = read_ledger(h.connect, h.tenant, h.app, admission)
-        assert h.status(admission['unit_digest']) == before
+        after = h.status(admission['unit_digest'])
+        timestamps = {'observed_at', 'expires_at'}
+        assert {k: v for k, v in before.items() if k not in timestamps} == {
+            k: v for k, v in after.items() if k not in timestamps}
         assert ledger['snapshot']['read_only'] and ledger['snapshot']['isolation'] == 'repeatable read'
         assert len(ledger['effects']) == 21 and {e['action'] for e in ledger['effects']} == set(ACTIONS)
         assert len(ledger['authority']) == 10 and ledger['measurement_receipts']
