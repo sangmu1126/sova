@@ -7,7 +7,6 @@ replace registry qualification, independent controls, or change approval.
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address, ip_network
 from pathlib import Path
 import re
 import ssl
@@ -17,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from sova.adapters.kubernetes.https import private_text
+from sova.adapters.private_https import address_origin, checked_private_address
 from sova.adapters.registration.graph_codec import json_document
 from sova.domain.contracts import ContractError, utc
 from sova.domain.environments import LINUX_VM_OCI, VM_READINESS
@@ -30,9 +30,6 @@ _REPORT = {*_SCOPE, "compute_backend", "profile_digest", "image_id",
 _MAX_AGE = timedelta(seconds=60)
 _READ_SECONDS = 3
 _MAX_BODY = 4096
-_APPROVED_NETWORKS = tuple(ip_network(cidr) for cidr in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128",
-))
 
 
 class LinuxVmReadiness:
@@ -60,14 +57,12 @@ class LinuxVmReadiness:
         }, {}
         if "approved_address" in spec:
             try:
-                raw = spec["approved_address"]
-                address = ip_address(raw) if type(raw) is str and "%" not in raw else None
-            except ValueError:
-                address = None
-            if address is None or not any(address in network for network in _APPROVED_NETWORKS):
-                raise ContractError("A registered private VM IP is required")
-            peer = f"[{address}]" if address.version == 6 else str(address)
-            self.url = f"https://{peer}:{self.port}{parts.path}"
+                if type(spec["approved_address"]) is not str:
+                    raise ContractError("Private address field must be explicit")
+                address = checked_private_address(parts.hostname, spec["approved_address"])
+            except ContractError:
+                raise ContractError("A registered private VM IP is required") from None
+            self.url = address_origin(parts, address) + parts.path
             self.headers["Host"] = parts.netloc
             self.extensions["sni_hostname"] = parts.hostname
 
