@@ -31,6 +31,7 @@ from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
+from sova.adapters.s3_inventory import inventory_identifier, inventory_pages
 from sova.domain.contracts import ContractError, canonical_json, digest, identifier, utc
 
 _GENESIS = "0" * 64
@@ -77,21 +78,18 @@ class S3ObjectLockAuthorityWitness:
 
     def _versions(self, prefix):
         versions = {}
-        pages = self.client.get_paginator("list_object_versions").paginate(
-            Bucket=self.bucket, Prefix=prefix)
-        for page in pages:
-            if page.get("DeleteMarkers"):
+        pages = inventory_pages(self.client, self.bucket, "list_object_versions", "Versions", "DeleteMarkers",
+                                prefix=prefix)
+        for entries, delete_markers in pages:
+            if delete_markers:
                 raise ContractError("Authority witness entry was hidden by a delete marker")
-            entries = page.get("Versions", ())
-            if not entries and page.get("IsTruncated"):
-                raise ContractError("Authority witness version listing did not advance")
             for version in entries:
-                key, version_id = version.get("Key"), version.get("VersionId")
-                if (not isinstance(key, str) or not isinstance(version_id, str)
-                        or not version_id or version_id == "null"):
-                    raise ContractError("Authority witness entry missing its version")
-                if key in versions:
-                    raise ContractError("Authority witness entry was rewritten")
+                key = inventory_identifier(version, "Key")
+                version_id = inventory_identifier(version, "VersionId")
+                if not key.startswith(prefix) or version_id == "null":
+                    raise ContractError("Authority witness entry does not match its version scope")
+                if version.get("IsLatest") is not True or key in versions:
+                    raise ContractError("Authority witness entry was rewritten or its latest version is missing")
                 versions[key] = version_id
                 if len(versions) > self.max_entries:
                     raise ContractError("Authority witness longer than its bound")
@@ -207,5 +205,6 @@ class S3ObjectLockAuthorityWitness:
         return versions[key]
 
     def latest(self, application_id, unit_digest):
+        self.require_locked_bucket()
         _, _, latest = self._chain(application_id, unit_digest)
         return latest

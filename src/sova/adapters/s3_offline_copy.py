@@ -41,9 +41,10 @@ from contextlib import closing
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from botocore.exceptions import ClientError, PaginationError
+from botocore.exceptions import ClientError
 
 from sova.adapters.evidence_bounds import bounded
+from sova.adapters.s3_inventory import S3InventoryError, inventory_identifier, inventory_pages
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
 
 ACTIONS = frozenset({"stage_target", "verify_return_target", "start_sync", "pause_admission",
@@ -54,16 +55,10 @@ _HEADERS = ("ContentType", "CacheControl", "ContentDisposition", "ContentEncodin
             "ContentLanguage")
 _LOCK = ("ObjectLockMode", "ObjectLockRetainUntilDate", "ObjectLockLegalHoldStatus")
 _CHUNK = 1 << 20
-_MAX_PAGES = 1024
-_MAX_ROWS_PER_PAGE = 1000
 
 
 class _TooMany(ContractError):
     """More objects than this adapter is bounded to read."""
-
-
-class _UncertainInventory(ContractError):
-    """A page has duplicated, missing or malformed object identity."""
 
 
 class _UnsupportedRetention(ContractError):
@@ -129,7 +124,7 @@ class S3OfflineCopyAdapter:
         except _TooMany:
             holds, detail = False, {"reason": "object bound exceeded",
                                     "max_objects": self.max_objects}
-        except _UncertainInventory:
+        except S3InventoryError:
             holds, detail = False, {"reason": "object inventory incomplete or ambiguous"}
         except _UnsupportedRetention as error:
             holds, detail = False, {"reason": str(error)}
@@ -184,42 +179,15 @@ class S3OfflineCopyAdapter:
 
     def _keys(self, side):
         keys = set()
-        for (rows,) in self._inventory_pages(side, "list_objects_v2", "Contents"):
+        for (rows,) in inventory_pages(self._client(side), self._bucket(side), "list_objects_v2", "Contents"):
             for row in rows:
-                key = self._row_identifier(row, "Key")
+                key = inventory_identifier(row, "Key")
                 if key in keys:
-                    raise _UncertainInventory("Object listing does not identify each object once")
+                    raise S3InventoryError("Object listing does not identify each object once")
                 keys.add(key)
                 if len(keys) > self.max_objects:
                     raise _TooMany
         return sorted(keys)
-
-    def _inventory_pages(self, side, operation, *fields):
-        bucket = self._bucket(side)
-        name_field = "Bucket" if operation == "list_multipart_uploads" else "Name"
-        pages = self._client(side).get_paginator(operation).paginate(Bucket=bucket)
-        truncated = True
-        try:
-            for index, page in enumerate(pages, start=1):
-                if (not truncated or index > _MAX_PAGES or type(page) is not dict
-                        or page.get(name_field) != bucket or type(page.get("IsTruncated")) is not bool):
-                    raise _UncertainInventory("Object inventory page identity or completeness differs")
-                rows = [page.get(field, []) for field in fields]
-                if any(type(group) is not list for group in rows) or sum(map(len, rows)) > _MAX_ROWS_PER_PAGE:
-                    raise _UncertainInventory("Object inventory page size or shape differs")
-                truncated = page["IsTruncated"]
-                yield rows
-        except PaginationError as error:
-            raise _UncertainInventory("Object inventory cursor could not advance") from error
-        if truncated:
-            raise _UncertainInventory("Object inventory ended before its final page")
-
-    @staticmethod
-    def _row_identifier(row, field):
-        value = row.get(field) if type(row) is dict else None
-        if type(value) is not str or not 1 <= len(value) <= 2048:
-            raise _UncertainInventory("An object inventory row lacks its identity")
-        return value
 
     def _object(self, side, key):
         client, bucket = self._client(side), self._bucket(side)
@@ -253,13 +221,13 @@ class S3OfflineCopyAdapter:
 
     def _uploads(self, side):
         if not self._exists(side):
-            raise _UncertainInventory("Cannot verify pending uploads on a missing bucket")
+            raise S3InventoryError("Cannot verify pending uploads on a missing bucket")
         uploads = set()
-        for (rows,) in self._inventory_pages(side, "list_multipart_uploads", "Uploads"):
+        for (rows,) in inventory_pages(self._client(side), self._bucket(side), "list_multipart_uploads", "Uploads"):
             for row in rows:
-                upload = (self._row_identifier(row, "Key"), self._row_identifier(row, "UploadId"))
+                upload = (inventory_identifier(row, "Key"), inventory_identifier(row, "UploadId"))
                 if upload in uploads:
-                    raise _UncertainInventory("Object inventory repeated an in-progress upload")
+                    raise S3InventoryError("Object inventory repeated an in-progress upload")
                 uploads.add(upload)
         return len(uploads)
 
@@ -267,13 +235,14 @@ class S3OfflineCopyAdapter:
         """Noncurrent versions and delete markers a current-state copy loses."""
         versions, latest, active = set(), set(), set()
         noncurrent = markers = 0
-        for objects, deletions in self._inventory_pages(side, "list_object_versions", "Versions", "DeleteMarkers"):
+        pages = inventory_pages(self._client(side), self._bucket(side), "list_object_versions", "Versions", "DeleteMarkers")
+        for objects, deletions in pages:
             for rows, deleted in ((objects, False), (deletions, True)):
                 for row in rows:
-                    key, version = (self._row_identifier(row, field) for field in ("Key", "VersionId"))
+                    key, version = (inventory_identifier(row, field) for field in ("Key", "VersionId"))
                     current = row.get("IsLatest")
                     if type(current) is not bool or (key, version) in versions or (current and key in latest):
-                        raise _UncertainInventory("Object inventory version identity or order differs")
+                        raise S3InventoryError("Object inventory version identity or order differs")
                     versions.add((key, version))
                     markers += deleted
                     noncurrent += not deleted and not current
@@ -282,7 +251,7 @@ class S3OfflineCopyAdapter:
                         if not deleted:
                             active.add(key)
         if active != active_keys:
-            raise _UncertainInventory("Current objects and latest versions differ")
+            raise S3InventoryError("Current objects and latest versions differ")
         return {"noncurrent_versions": noncurrent, "delete_markers": markers}
 
     def _sync_tags(self):

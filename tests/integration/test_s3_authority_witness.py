@@ -93,6 +93,28 @@ def test_a_hidden_tail_stops_the_witness(store):
         w.append(APP, UNIT, "transition", {"revision": 3})
 
 
+def test_an_incomplete_listing_cannot_return_an_older_authority_record(store, monkeypatch):
+    w = witness(store)
+    w.append(APP, UNIT, "opened", {"revision": 1})
+    w.append(APP, UNIT, "transition", {"revision": 2})
+    client, bucket = store
+    assert w.latest(APP, UNIT) == {"revision": 2}
+
+    class PrematurelyTerminatedListing:
+        def paginate(self, **params):
+            first = client.list_object_versions(MaxKeys=1, **params)
+            assert first["Name"] == bucket and first["IsTruncated"] is True
+            assert len(first["Versions"]) == 1
+            yield first
+
+    monkeypatch.setattr(client, "get_paginator", lambda _operation: PrematurelyTerminatedListing())
+    with pytest.raises(ContractError, match="before its final page"):
+        w.latest(APP, UNIT)
+    with pytest.raises(ContractError, match="before its final page"):
+        w.append(APP, UNIT, "transition", {"revision": 3})
+    assert len(versions(store)) == 2
+
+
 def test_a_rewritten_entry_stops_the_witness(store):
     w = witness(store)
     w.append(APP, UNIT, "opened", {"revision": 1})
