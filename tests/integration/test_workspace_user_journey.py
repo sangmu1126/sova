@@ -19,7 +19,7 @@ from qualification_fixture_clock import observed_database_time
 from qualification_orders import observe
 from qualification_runtime import RuntimeJourney, private_file
 from qualification_worker import WorkerProcess
-from qualification_workspace_cloud import read_workspace_source
+from qualification_workspace_cloud import read_workspace_cloud_peer, require_workspace_cloud_pair
 from qualification_workspace_oidc import identity_provider
 from qualification_workspace_orders import fenced_order_probe, wait_for_route_confirmation, write_gate_timing
 from test_order_http_handoff import http_business as http_business  # noqa: F401
@@ -48,17 +48,33 @@ def checkpoint(path, process, timeout=60):
     raise AssertionError("Browser checkpoint timed out")
 
 
+def confirm_cloud_app(client, edge, cloud, side, profile, report):
+    probe = client.client.get(edge.origin + "/healthz")
+    assert probe.status_code == 200 and probe.headers["x-sova-side"] == side
+    assert probe.headers["x-sova-deployment"] == cloud["app_digest"]
+    assert client.journal.scope["run_id"] == cloud["run"]
+    report[f"run_owned_{cloud['provider']}_app_verified"] = True
+    report[f"physical_{side}_profile"] = {
+        "provider": profile.provider, "backend": profile.compute_backend, "architecture": profile.architecture,
+    }
+
+
 @pytest.mark.parametrize("outcome", ("complete", "unknown", "failback"))
 def test_browser_registers_compiles_independently_approves_and_observes_real_effects(
         postgres_database, tmp_path, outcome, intake_roles, telemetry_database, request):
     assert os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"), "Explicit browser driver required"
     separate_databases = os.environ.get("SOVA_TEST_INDEPENDENT_WORKSPACE_DATABASES") == "1"
-    cloud_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_CONFIG")
-    cloud = read_workspace_source(cloud_path) if cloud_path else None
+    source_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_SOURCE")
+    target_path = os.environ.get("SOVA_TEST_WORKSPACE_CLOUD_TARGET")
+    cloud = read_workspace_cloud_peer(source_path, "source") if source_path else None
+    cloud_target = read_workspace_cloud_peer(target_path, "target") if target_path else None
     linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
     if cloud:
         assert separate_databases and os.environ.get("SOVA_TEST_WORKSPACE_HAPROXY")
-    business = (independent_business(postgres_database[0], cloud_source=cloud) if separate_databases
+    if cloud_target:
+        require_workspace_cloud_pair(cloud, cloud_target)
+        assert not linux
+    business = (independent_business(postgres_database[0], cloud_source=cloud, cloud_target=cloud_target) if separate_databases
                 else request.getfixturevalue("http_business"))
     h = RuntimeJourney(postgres_database, business, tmp_path, tenant=cloud["tenant"] if cloud else None)
     h.case_name = "workspace-user-journey-" + outcome
@@ -125,15 +141,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     assert edge is not None
                     report["linux_target_app_ready"] = True
                 if cloud:
-                    probe = client.client.get(edge.origin + "/healthz")
-                    assert probe.status_code == 200 and probe.headers["x-sova-side"] == "source"
-                    assert probe.headers["x-sova-deployment"] == cloud["app_digest"]
-                    assert journal.scope["run_id"] == cloud["run"]
-                    report[f"run_owned_{cloud['provider']}_app_verified"] = True
-                    report["physical_source_profile"] = {
-                        "provider": w["source"].provider, "backend": w["source"].compute_backend,
-                        "architecture": w["source"].architecture,
-                    }
+                    confirm_cloud_app(client, edge, cloud, "source", w["source"], report)
                 assert client.submit(OrderIntent("before", "ui-customer", "before", "10")) == 200
                 browser = subprocess.Popen([os.environ["SOVA_TEST_RECOVERY_BROWSER_NODE"],
                     str(Path(__file__).resolve().parents[1] / "qualification_workspace_browser.mjs")],
@@ -185,6 +193,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     if edge:
                         edge.restart(business["names"]["tgt"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("target")
+                    if cloud_target:
+                        confirm_cloud_app(client, edge, cloud_target, "target", w["target"], report)
                     if linux:
                         began = time.time_ns()
                         probe = client.client.get(edge.origin + "/healthz")
@@ -257,6 +267,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     if edge:
                         edge.restart(business["names"]["src"])
                         report["stable_haproxy_edge"]["verified_restarts"].append("source")
+                    if cloud_target:
+                        confirm_cloud_app(client, edge, cloud, "source", w["source"], report)
+                        report["original_cloud_app_verified_after_failback"] = True
                     assert client.submit(OrderIntent("returned", "ui-customer", "returned", "40")) == 200
                     assert client.lookup(OrderIntent("after", "ui-customer", "after", "30")) == 200
                     durable.assert_returned_order()

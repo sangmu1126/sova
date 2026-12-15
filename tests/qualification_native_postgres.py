@@ -11,6 +11,7 @@ import platform
 import re
 import shlex
 from pathlib import Path
+from secrets import token_urlsafe
 import signal
 import socket
 import subprocess
@@ -287,6 +288,9 @@ def main(argv=None):
     cloud_source = parser.add_mutually_exclusive_group()
     cloud_source.add_argument("--journey-aws-artifacts", type=Path)
     cloud_source.add_argument("--journey-gcp-artifacts", type=Path)
+    cloud_target = parser.add_mutually_exclusive_group()
+    cloud_target.add_argument("--journey-target-aws-artifacts", type=Path)
+    cloud_target.add_argument("--journey-target-gcp-artifacts", type=Path)
     parser.add_argument("--journey-allow-temporary-aws-role", action="store_true")
     parser.add_argument("--journey-haproxy", type=Path)
     parser.add_argument("--journey-haproxy-sha256")
@@ -328,17 +332,29 @@ def main(argv=None):
                 pinned_postgres_image(linux_db)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    if args.journey_allow_temporary_aws_role and not args.journey_aws_artifacts:
-        parser.error("Temporary AWS role setup is limited to a run-owned AWS source")
-    cloud_output = args.journey_aws_artifacts or args.journey_gcp_artifacts
-    cloud_provider = None
-    if cloud_output:
-        cloud_provider = "aws" if args.journey_aws_artifacts else "gcp"
-        if (args.suite != "journey" or not linux_db or not args.journey_haproxy
-                or not cloud_output.is_absolute() or cloud_output.exists()
-                or cloud_output.parent.resolve(strict=True) != cloud_output.parent
-                or cloud_output == args.artifacts.resolve()):
-            parser.error("A cloud browser journey requires Linux target, HAProxy and a fresh private cloud output directory")
+    clouds = {}
+    for side, aws, gcp in (
+        ("source", args.journey_aws_artifacts, args.journey_gcp_artifacts),
+        ("target", args.journey_target_aws_artifacts, args.journey_target_gcp_artifacts),
+    ):
+        destination = aws or gcp
+        if destination is None:
+            continue
+        if (args.suite != "journey" or not args.journey_haproxy
+                or not destination.is_absolute() or destination.exists()
+                or destination.parent.resolve(strict=True) != destination.parent
+                or destination == args.artifacts.resolve()):
+            parser.error("Cloud browser journeys require HAProxy and fresh absolute cloud receipt directories")
+        clouds[side] = ("aws" if aws else "gcp", destination)
+    providers = {provider for provider, _ in clouds.values()}
+    if "target" in clouds and (len(providers) != 2 or linux_db
+                               or clouds["source"][1] == clouds["target"][1]
+                               or args.journey_case not in ("complete", "failback")):
+        parser.error("A cloud-to-cloud browser journey requires two distinct providers and receipt directories")
+    if "source" in clouds and "target" not in clouds and not linux_db:
+        parser.error("A single cloud source requires the separately configured Linux target")
+    if args.journey_allow_temporary_aws_role and "aws" not in providers:
+        parser.error("Temporary AWS role setup requires a run-owned AWS peer")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -671,9 +687,12 @@ def main(argv=None):
         if linux_db_build:
             report["linux_target_postgres_oci"] = linux_db_build
             sources.append(repo / "examples/order-canary/Postgres.Dockerfile")
-        if cloud_output:
-            provider_name = {"aws": "AWS EC2", "gcp": "GCP Compute Engine"}[cloud_provider]
-            report["runtime"] = f"owned {provider_name} app and PostgreSQL, local Linux VM data target, native control database"
+        if clouds:
+            names = {"aws": "AWS EC2", "gcp": "GCP Compute Engine"}
+            source_name = names[clouds["source"][0]]
+            target_name = (names[clouds["target"][0]] + " app and PostgreSQL"
+                           if "target" in clouds else "local Linux VM target")
+            report["runtime"] = f"owned {source_name} app and PostgreSQL, {target_name}, native control database"
             sources.extend(repo / "infra/personal-journey" / name for name in (
                 "aws_native_trial.py", "aws_direct_trial.py", "gcp_native_trial.py", "gcp_rke2_canary.py",
                 "gcp_trial_source.py", "qualify_aws_gcp.py", "workspace_source_orders.py",
@@ -775,7 +794,7 @@ def main(argv=None):
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, interrupt)
-    cloud_receipt = None
+    cloud_receipts = {}
     try:
         with (
             TemporaryDirectory(prefix="sova-qualification-pg-", dir="/tmp") as temp,
@@ -803,8 +822,7 @@ def main(argv=None):
                     stopped=stopped,
                     transport_denials=transport_denials,
                 )
-                for side in sides if not ((side == "target" and linux_db)
-                                           or (side == "source" and cloud_output))
+                for side in sides if side not in clouds and not (side == "target" and linux_db)
             }
             linux_network = None
             if linux_db:
@@ -816,14 +834,16 @@ def main(argv=None):
                 )
                 if linux_db_build:
                     report["linux_target_postgres_nonroot_verified"] = True
-            cloud_config = None
-            if cloud_output:
-                from qualification_workspace_cloud import start_workspace_cloud_source
+            cloud_configs = {}
+            if clouds:
+                from qualification_workspace_cloud import start_workspace_cloud_peer
 
-                servers["source"], cloud_config, cloud_receipt = start_workspace_cloud_source(
-                    root, stack, provider=cloud_provider, artifacts=cloud_output,
-                    allow_temporary_role=args.journey_allow_temporary_aws_role,
-                )
+                run, token = "workspace-" + uuid4().hex, token_urlsafe(40)
+                for side, (provider, destination) in clouds.items():
+                    servers[side], cloud_configs[side], cloud_receipts[side] = start_workspace_cloud_peer(
+                        root, stack, provider=provider, side=side, artifacts=destination, run=run, token=token,
+                        allow_temporary_role=args.journey_allow_temporary_aws_role and provider == "aws",
+                    )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
                 "PYTHONPATH": os.pathsep.join(
@@ -862,8 +882,8 @@ def main(argv=None):
             if args.suite == "authority":
                 local.update(SOVA_TEST_AUTHORITY_SOURCE_DSN=servers["authority-source"],
                              SOVA_TEST_AUTHORITY_TARGET_DSN=servers["authority-target"])
-            if cloud_config:
-                local["SOVA_TEST_WORKSPACE_CLOUD_CONFIG"] = str(cloud_config)
+            for side, path in cloud_configs.items():
+                local[f"SOVA_TEST_WORKSPACE_CLOUD_{side.upper()}"] = str(path)
             if linux_app:
                 local["SOVA_TEST_WORKSPACE_LINUX_APP"] = json.dumps(linux_app | {"network": linux_network})
             target_monitor = None
@@ -900,11 +920,11 @@ def main(argv=None):
                 finally:
                     report["clock_checks"] = monitor.stop()
         report["database_files_removed"] = not root.exists()
-        expected_local = set(sides) - ({"source"} if cloud_output else set())
-        if cloud_output:
-            report["cloud_resources_created"] = bool(cloud_receipt and cloud_receipt["provisioning_started"])
-            cleanup_key = f"{cloud_provider}_cleanup_verified"
-            report[cleanup_key] = bool(cloud_receipt and cloud_receipt[cleanup_key])
+        expected_local = set(sides) - clouds.keys()
+        report["cloud_resources_created"] = any(receipt["provisioning_started"] for receipt in cloud_receipts.values())
+        for side, (provider, _) in clouds.items():
+            cleanup_key = f"{provider}_cleanup_verified"
+            report[cleanup_key] = cloud_receipts.get(side, {}).get(cleanup_key) is True
         result_file = output / "results.xml"
         test_fields = ("tests", "skipped", "failures", "errors")
         counts = dict.fromkeys(test_fields, 0)
@@ -919,7 +939,7 @@ def main(argv=None):
                             and counts["tests"] > counts["skipped"] and not (counts["failures"] or counts["errors"])
                             and report["database_files_removed"] and stopped == transport_denials
                             and set(stopped) == expected_local and all(stopped.values())
-                            and (not cloud_output or report[f"{cloud_provider}_cleanup_verified"]))
+                            and all(report[f"{provider}_cleanup_verified"] for provider in providers))
         if identity_owner and report["passed"]:
             if args.suite == "journey":
                 case = f"workspace-user-journey-{args.journey_case}"
@@ -945,14 +965,20 @@ def main(argv=None):
                         "tls": True, "verified_restarts": restarts[args.journey_case],
                     }
                     report["stable_haproxy_edge"] = edge
-                    if cloud_output:
-                        verified = f"run_owned_{cloud_provider}_app_verified"
+                    for side, (provider, _) in clouds.items():
+                        verified = f"run_owned_{provider}_app_verified"
                         report[verified] = journey.get(verified) is True
-                        report["physical_source_profile"] = journey.get("physical_source_profile")
-                        expected_backend = {"aws": "ec2", "gcp": "gce"}[cloud_provider]
-                        browser_verified = (browser_verified and report[verified] and report["physical_source_profile"] == {
-                            "provider": cloud_provider, "backend": expected_backend, "architecture": "amd64",
+                        profile = f"physical_{side}_profile"
+                        report[profile] = journey.get(profile)
+                        expected_backend = {"aws": "ec2", "gcp": "gce"}[provider]
+                        browser_verified = (browser_verified and report[verified] and report[profile] == {
+                            "provider": provider, "backend": expected_backend, "architecture": "amd64",
                         })
+                    if "target" in clouds and args.journey_case == "failback":
+                        report["original_cloud_app_verified_after_failback"] = (
+                            journey.get("original_cloud_app_verified_after_failback") is True
+                        )
+                        browser_verified &= report["original_cloud_app_verified_after_failback"]
                     if linux_app:
                         report["linux_target_app_verified"] = journey.get("linux_target_app_verified") is True
                         browser_verified = browser_verified and (
@@ -1229,16 +1255,23 @@ def main(argv=None):
         report["supervisor_failure_type"] = type(error).__name__
         raise
     finally:
-        if cloud_output and cloud_receipt is None and (cloud_output / "result.json").is_file():
-            from sova.adapters.kubernetes.https import private_text
+        for side, (provider, destination) in clouds.items():
+            cleanup_key = f"{provider}_cleanup_verified"
+            receipt = cloud_receipts.get(side)
+            if receipt is None and (receipt_file := destination / "result.json").is_file():
+                from sova.adapters.kubernetes.https import private_text
 
-            try:
-                early_receipt = json.loads(private_text(cloud_output / "result.json", limit=65536))
-                if early_receipt.get("scope") == f"{cloud_provider}-native-linux-vm":
-                    report["cloud_provisioning_attempted"] = early_receipt.get("provisioning_started") is True
-                    report[f"{cloud_provider}_cleanup_verified"] = early_receipt.get(f"{cloud_provider}_cleanup_verified") is True
-            except (OSError, ValueError, AttributeError):
-                report[f"{cloud_provider}_cleanup_verified"] = False
+                try:
+                    early = json.loads(private_text(receipt_file, limit=65536))
+                    if type(early) is dict and early.get("scope") == f"{provider}-native-linux-vm":
+                        receipt = early
+                except (OSError, ValueError):
+                    pass
+            if receipt is not None:
+                report["cloud_resources_created"] |= receipt.get("provisioning_started") is True
+                report[cleanup_key] = receipt.get(cleanup_key) is True
+            else:
+                report[cleanup_key] = False
         if identity_owner:
             try:
                 report["orphaned_identity_removed"] = remove_owned_workspace_identity(identity_owner)

@@ -101,10 +101,10 @@ def workspace_edge(handoff, scope, token, binary):
         failure_log = handoff.directory / "edge-postgres-failures.jsonl"
         names = handoff.business["names"]
         endpoints = {}
-        cloud = handoff.business.get("workspace_cloud_source")
         linux = os.environ.get("SOVA_TEST_WORKSPACE_LINUX_APP")
         for side, database in (("source", names["src"]), ("target", names["tgt"])):
-            if cloud and side == "source":
+            cloud = handoff.business.get(f"workspace_cloud_{side}")
+            if cloud:
                 endpoints[side] = (f"127.0.0.1:{cloud['app_port']}", cloud["app_ca"], cloud["app_name"])
                 continue
             tls = root / side

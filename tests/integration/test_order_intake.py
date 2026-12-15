@@ -755,7 +755,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert tls_handshakes or prewarm_writers
 
 
-def independent_business(control_dsn, *, cloud_source=None):
+def independent_business(control_dsn, *, cloud_source=None, cloud_target=None):
     databases = {side: os.environ.get(f"SOVA_TEST_ORDER_INDEPENDENT_{side.upper()}_DSN")
                  for side in ("source", "target")}
     if not all(databases.values()):
@@ -780,23 +780,30 @@ def independent_business(control_dsn, *, cloud_source=None):
     names = {kind: f"{kind}_orders_{suffix}" for kind in ("src", "tgt", "scratch", "other")}
     if cloud_source:
         names["src"] = cloud_source["database"]
+    if cloud_target:
+        names["tgt"] = cloud_target["database"]
     hosts = {names["src"]: databases["source"]} | {name: databases["target"] for key, name in names.items() if key != "src"}
+    cloud_peers = {"source": cloud_source, "target": cloud_target}
     app, batch, reader = (f"intake_{role}_{suffix}" for role in ("app", "batch", "replication"))
     if cloud_source:
         app = cloud_source["role"]
     passwords = {role: uuid4().hex + uuid4().hex for role in (app, batch)}
     if cloud_source:
         passwords[app] = cloud_source["password"]
+    peer_passwords = {"source": passwords, "target": passwords}
+    if cloud_target:
+        peer_passwords["target"] = {app: cloud_target["password"], batch: uuid4().hex + uuid4().hex}
     for side, dsn in databases.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
-            for role, password in passwords.items():
-                if cloud_source and side == "source" and role == app:
+            for role, password in peer_passwords[side].items():
+                if cloud_peers[side] and role == app:
                     continue
                 conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
                     sql.Identifier(role), sql.Literal(password)))
+    precreated = {peer["database"] for peer in cloud_peers.values() if peer}
     for name, dsn in hosts.items():
         with psycopg.connect(dsn, autocommit=True) as conn:
-            if not cloud_source or name != names["src"]:
+            if name not in precreated:
                 conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             if name == names["other"]:
                 conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
@@ -806,13 +813,22 @@ def independent_business(control_dsn, *, cloud_source=None):
     def connect(database):
         return psycopg.connect(hosts[database], dbname=database)
 
-    def connect_as(database, role):
-        return psycopg.connect(hosts[database], dbname=database, user=role, password=passwords[role])
+    database_passwords = {
+        name: peer_passwords["target"] for key, name in names.items() if cloud_target and key != "src"
+    }
 
-    if cloud_source:
-        with connect(names["src"]) as conn:
+    def connect_as(database, role):
+        password = database_passwords.get(database, passwords)[role]
+        return psycopg.connect(hosts[database], dbname=database, user=role, password=password)
+
+    for database in precreated:
+        with connect(database) as conn:
             if conn.execute("SELECT count(*) FROM orders").fetchone() != (0,):
-                raise RuntimeError("Expected a fresh run-owned cloud source database")
+                raise RuntimeError("Expected a fresh run-owned cloud order database")
+    if cloud_target:
+        with connect(names["tgt"]) as conn:
+            if conn.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname=%s", (app,)).fetchone() != (False,):
+                raise RuntimeError("The private target writer must remain closed before approval")
     prepare_business(names, app, batch, connect, connect_as, schema_on=(names["src"], names["tgt"], names["scratch"]))
     with connect(names["src"]) as conn:
         conn.execute("SELECT setval('public.order_number_seq',(SELECT max(id)+1 FROM orders),false)")
@@ -830,7 +846,8 @@ def independent_business(control_dsn, *, cloud_source=None):
         return make_conninfo(os.environ["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"], dbname=database, user=reader)
 
     return {"names": names, "app": app, "batch": batch, "connect": connect, "connect_as": connect_as,
-            "admin_dsns": hosts, "role_passwords": passwords, "workspace_cloud_source": cloud_source,
+            "admin_dsns": hosts, "role_passwords": passwords, "database_role_passwords": database_passwords,
+            "workspace_cloud_source": cloud_source, "workspace_cloud_target": cloud_target,
             "replication_conninfo": replication, "replication_role": None if cloud_source else reader}
 
 

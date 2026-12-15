@@ -110,18 +110,24 @@ def child(path):
     names = spec["names"]
     db_config = json.loads(Path(spec["business_dsns_file"]).read_text())
     connections, passwords = db_config["databases"], db_config["passwords"]
-    if passwords and set(passwords) != {spec["app_role"], spec["batch_role"]}:
+    per_database = db_config["database_passwords"]
+    roles = {spec["app_role"], spec["batch_role"]}
+    if passwords and set(passwords) != roles:
         raise ValueError("Exact run-owned business role credentials required")
     if type(connections) is not dict or set(connections) != set(names.values()):
         raise ValueError("Exact run-owned database registrations are required")
+    if (type(per_database) is not dict or set(per_database) - connections.keys()
+            or any(type(row) is not dict or set(row) != roles for row in per_database.values())):
+        raise ValueError("Database-specific credentials must belong to registered business roles")
 
     def connect(database, **options):
         if spec["tag_requests"]:
             options.setdefault("application_name", spec["owner"])
         return psycopg.connect(connections[database], dbname=database, **options)
     def connect_as(database, role):
-        if passwords:
-            return connect(database, user=role, password=passwords[role])
+        registered = per_database.get(database, passwords)
+        if registered:
+            return connect(database, user=role, password=registered[role])
         return connect(database, user=role)
 
     registration = spec["route_registration"]
@@ -192,6 +198,7 @@ class WorkerProcess:
             database_dsns = dict.fromkeys(names.values(), shared_dsn)
         connections = private_file(h.directory / (label + ".dsns"), json.dumps({
             "databases": database_dsns, "passwords": h.business.get("role_passwords", {}),
+            "database_passwords": h.business.get("database_role_passwords", {}),
         }))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
