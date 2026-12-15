@@ -143,7 +143,7 @@ def test_a_service_scaled_back_up_outside_the_plan_reads_unknown(cloud_run_app, 
 SIDES = {"orders_src": "198.51.100.10", "orders_tgt": "203.0.113.20"}
 
 
-def test_commit_route_switches_the_name_at_every_authoritative_server(dns_zone):
+def test_commit_route_switches_the_name_at_every_authoritative_server(dns_zone, monkeypatch):
     zone = dns_zone
     record = "orders." + zone["name"]
     route = CloudDnsRoute(zone["rest"], zone=zone["zone"], name=record, sides=SIDES, ttl=60)
@@ -153,6 +153,8 @@ def test_commit_route_switches_the_name_at_every_authoritative_server(dns_zone):
         "postgres-offline-copy", connect=lambda database: None, source_db="orders_src",
         target_db="orders_tgt", app_role="orders_app", tables=(("orders", "id"),),
         schema_sql="", route=route)
+    # This case isolates real DNS. The database gate has its own integration suite.
+    monkeypatch.setattr(adapter, "_check_activate_target", lambda: (True, {}))
     cmd = command(adapter, "commit_route", "edge")
     adapter.validate(cmd)
     adapter.apply(cmd)
@@ -180,7 +182,10 @@ def test_an_edit_in_between_is_refused_and_an_outside_change_reads_unknown(dns_z
     while route.get() is not None or route.observe()["answer"] != ["192.0.2.99"]:
         assert time.monotonic() < deadline
         time.sleep(2)  # neither side: the name serves something else
-    route._record = lambda: stale  # a switch prepared from the earlier read
+    with pytest.raises(ContractError, match="precondition"):
+        route.set("orders_tgt")
+    route._record = lambda: stale  # a switch prepared before the outside change
+    route.resolver = lambda *_: ("NOERROR", True, [SIDES["orders_src"]])
     with pytest.raises(ContractError, match="changed in between"):
         route.set("orders_tgt")
 

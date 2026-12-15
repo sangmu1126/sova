@@ -27,6 +27,12 @@ API = "https://dns.googleapis.com/dns/v1"
 _ZONE = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _NAME = re.compile(r"(?=.{1,253}\.?$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?")
 _IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)")
+_SIMPLE_ADDRESS_FIELDS = {"name", "type", "ttl", "rrdatas"}
+_READ_ONLY_RECORD_FIELDS = {"kind", "signatureRrdatas"}
+
+
+class _UnsupportedRouteRecord(ContractError):
+    pass
 
 
 class CloudDnsRoute:
@@ -68,7 +74,18 @@ class CloudDnsRoute:
         return self._servers
 
     def _record(self):
-        return self.rest.get(self._url(f"/rrsets/{self.name}/A"), missing_ok=True)
+        record = self.rest.get(self._url(f"/rrsets/{self.name}/A"), missing_ok=True)
+        if record is None:
+            return None
+        addresses = record.get("rrdatas")
+        ttl = record.get("ttl")
+        if (set(record) - _READ_ONLY_RECORD_FIELDS != _SIMPLE_ADDRESS_FIELDS
+                or record["name"] != self.name or record["type"] != "A"
+                or type(ttl) is not int or not 1 <= ttl <= 86400 or type(addresses) is not list
+                or len(addresses) != 1 or type(addresses[0]) is not str
+                or not _IPV4.fullmatch(addresses[0])):
+            raise _UnsupportedRouteRecord("Only a simple Cloud DNS A record with one IPv4 address is supported")
+        return {field: record[field] for field in _SIMPLE_ADDRESS_FIELDS}
 
     def _change_done(self):
         if self.last_change is None:
@@ -89,7 +106,11 @@ class CloudDnsRoute:
 
     def observe(self):
         done = self._change_done()
-        record = self._record()
+        try:
+            record = self._record()
+        except _UnsupportedRouteRecord:
+            return {"route": None, "answer": None, "configured": None, "servers": self._answers(),
+                    "change_done": done, "ttl": None, "reason": "unsupported_record"}
         configured = sorted((record or {}).get("rrdatas", ()))
         answers = self._answers()
         agreed = {tuple(a.get("addresses", ())) for a in answers.values()
@@ -110,14 +131,24 @@ class CloudDnsRoute:
         if ref not in self.sides:
             raise ContractError("Unknown route side")
         current = self._record()
+        answers = self._answers()
+        if current is None:
+            confirmed = all(a.get("authoritative") and a.get("code") in {"NOERROR", "NXDOMAIN"}
+                            and a.get("addresses") == [] for a in answers.values())
+        else:
+            addresses = current["rrdatas"]
+            confirmed = addresses[0] in self.sides.values() and all(
+                a.get("authoritative") and a.get("code") == "NOERROR"
+                and a.get("addresses") == addresses for a in answers.values())
+        if not confirmed or not self._change_done():
+            raise ContractError("Cloud DNS precondition failed: configured and authoritative routes do not match a registered side or an empty name")
         wanted = {"name": self.name, "type": "A", "ttl": self.ttl,
                   "rrdatas": [self.sides[ref]]}
-        if current is not None and current.get("rrdatas") == wanted["rrdatas"] \
-                and current.get("ttl") == self.ttl:
+        if current == wanted:
             return  # already pointing there
         change = {"additions": [wanted]}
         if current is not None:
-            change["deletions"] = [{k: current[k] for k in ("name", "type", "ttl", "rrdatas")}]
+            change["deletions"] = [current]
         try:
             made = self.rest.post(self._url("/changes"), change)
         except GcpApiError as error:

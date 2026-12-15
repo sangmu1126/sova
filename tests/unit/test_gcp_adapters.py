@@ -194,7 +194,7 @@ class DnsWorld:
             if self.record is None:
                 return Response(404, {"error": {"status": "NOT_FOUND"}})
             return Response(200, {"name": "app.example.test.", "type": "A", "ttl": 60,
-                                  "rrdatas": [self.record]})
+                                  "rrdatas": [self.record], "kind": "dns#resourceRecordSet"})
 
         def change(url, body, params):
             deleted = (body.get("deletions") or [{}])[0].get("rrdatas")
@@ -210,7 +210,8 @@ class DnsWorld:
                     "ns-1.example.net.", "ns-2.example.net."]})}
 
     def resolver(self, server, name):
-        return self.answers.get(server, ("NOERROR", True, [self.record]))
+        default = ("NOERROR", True, [self.record]) if self.record else ("NXDOMAIN", True, [])
+        return self.answers.get(server, default)
 
 
 def dns_route(world):
@@ -238,6 +239,9 @@ def test_set_swaps_atomically_and_refuses_a_record_changed_in_between():
     assert len(world.changes) == 1
 
     class Racing(DnsWorld):
+        def resolver(self, server, name):
+            return "NOERROR", True, [SIDES["src"]]
+
         def routes(self):
             routes = super().routes()
             read = routes[("GET", ZONE + "/rrsets/")]
@@ -252,6 +256,51 @@ def test_set_swaps_atomically_and_refuses_a_record_changed_in_between():
 
     with pytest.raises(ContractError, match="changed in between"):
         dns_route(Racing()).set("tgt")
+
+
+def test_cloud_dns_can_register_an_authoritatively_empty_name():
+    world = DnsWorld(None)
+    route = dns_route(world)
+    route.set("src")
+    assert set(world.changes[0]) == {"additions"}
+    assert route.get() == "src"
+
+
+@pytest.mark.parametrize("record,answer", [
+    (SIDES["src"], ("NOERROR", True, [SIDES["tgt"]])),
+    (SIDES["src"], ("SERVFAIL", False, [])),
+    (None, ("NXDOMAIN", False, [])),
+    (None, ("NOERROR", True, [SIDES["src"]])),
+    ("192.0.2.99", ("NOERROR", True, ["192.0.2.99"])),
+])
+def test_cloud_dns_never_replaces_an_unconfirmed_route(record, answer):
+    world = DnsWorld(record, {"ns-2.example.net.": answer})
+    route = dns_route(world)
+    assert route.get() is None
+    with pytest.raises(ContractError, match="precondition"):
+        route.set("tgt")
+    assert world.changes == []
+
+
+@pytest.mark.parametrize("extra", [
+    {"routingPolicy": {"wrr": {"items": []}}},
+    {"routingPolicy": {"geo": {"items": []}}},
+    {"rrdatas": [SIDES["src"], SIDES["tgt"]]},
+    {"name": "other.example.test."},
+])
+def test_unsupported_cloud_dns_record_is_neither_a_qualified_route_nor_replaced(extra):
+    class Unsupported(DnsWorld):
+        def routes(self):
+            return {**super().routes(), ("GET", ZONE + "/rrsets/"): Response(200, {
+                "name": "app.example.test.", "type": "A", "ttl": 60,
+                "rrdatas": [self.record], **extra})}
+
+    world = Unsupported()
+    route = dns_route(world)
+    assert route.observe()["reason"] == "unsupported_record"
+    with pytest.raises(ContractError, match="simple Cloud DNS A"):
+        route.set("tgt")
+    assert world.changes == []
 
 
 # -- Identity Platform directory ------------------------------------------------------------
