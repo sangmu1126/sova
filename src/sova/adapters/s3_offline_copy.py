@@ -308,6 +308,9 @@ class S3OfflineCopyAdapter:
         if source is None or target is None:
             raise ContractError("Both buckets must exist to copy")
         client, bucket = self._client("target"), self._bucket("target")
+        if (getattr(client, "supports_object_tags", True) is False
+                and any(snapshot.fingerprint["tags"] for snapshot in source.values())):
+            raise ContractError("Destination storage has no tags to copy the source metadata")
         source_client, source_bucket = self._client("source"), self._bucket("source")
         for key, snapshot in sorted(source.items()):
             fingerprint = snapshot.fingerprint

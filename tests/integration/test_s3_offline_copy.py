@@ -76,6 +76,31 @@ def test_objects_removed_on_the_source_are_removed_on_the_target(world):
     assert world.content("source") == world.content("target")
 
 
+def test_a_destination_without_object_tags_is_not_modified(world, monkeypatch):
+    adapter = world.adapter()
+    target, bucket = adapter.sides["target"][:2]
+    apply(adapter, "stage_target")
+    original = b"registered target canary"
+    target.put_object(Bucket=bucket, Key="target-existing.txt", Body=original)
+    monkeypatch.setattr(target, "supports_object_tags", False, raising=False)
+    upload = target.upload_fileobj
+
+    def refuse_tagged_objects(stream, destination, key, ExtraArgs):  # noqa: N803
+        if ExtraArgs.get("Tagging"):
+            raise ContractError("Destination has no tags")
+        return upload(stream, destination, key, ExtraArgs=ExtraArgs)
+
+    monkeypatch.setattr(target, "upload_fileobj", refuse_tagged_objects)
+    with pytest.raises(ContractError, match="no tags"):
+        apply(adapter, "copy_content")
+    assert [row["Key"] for row in target.list_objects_v2(Bucket=bucket)["Contents"]] == ["target-existing.txt"]
+    untouched = target.get_object(Bucket=bucket, Key="target-existing.txt")
+    try:
+        assert untouched["Body"].read() == original
+    finally:
+        untouched["Body"].close()
+
+
 def test_version_history_a_current_copy_would_lose_is_not_verified(s3_stores):
     world = S3World(s3_stores, versioned=True)
     app = s3_stores["as"]("source", "app")

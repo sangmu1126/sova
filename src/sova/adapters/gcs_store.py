@@ -139,6 +139,8 @@ class _Pages:
 
 
 class GcsS3Client:
+    supports_object_tags = False
+
     def __init__(self, rest, *, region=None):
         if not isinstance(rest, GcpRest):
             raise ContractError("GCP REST access required")

@@ -47,5 +47,7 @@ def test_s3_object_tags_are_refused_on_the_way_to_gcs_not_dropped(aws_s3_store, 
             apply(world.adapter(), action)
         with pytest.raises(ContractError, match="no tags"):
             apply(world.adapter(), "copy_content")
+        target = world.root["target"].get_paginator("list_objects_v2")
+        assert not any(page["Contents"] for page in target.paginate(Bucket=world.buckets["target"]))
     finally:
         world.cleanup()
