@@ -95,6 +95,9 @@ def main(argv=None):
         "--aws-profile",
         help="Existing operator AWS profile; credentials are never accepted in registration JSON",
     )
+    cloud_sql = commands.add_parser("discover-gcp-cloud-sql", help="Read one pinned Cloud SQL PostgreSQL configuration")
+    cloud_sql.add_argument("--registration", required=True)
+    cloud_sql.add_argument("--registration-sha256", required=True)
     azure = commands.add_parser("discover-azure-arm", help="Read one pinned Azure ARM resource's declared settings")
     for option in ("registration", "registration-sha256", "access-token-file"):
         azure.add_argument("--" + option, required=True)
@@ -144,6 +147,11 @@ def main(argv=None):
 
             print(json.dumps(collect_registered_azure(args.registration, args.registration_sha256, args.access_token_file),
                              ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "discover-gcp-cloud-sql":
+            from sova.interfaces.gcp_inventory import collect_registered_cloud_sql
+
+            print(json.dumps(collect_registered_cloud_sql(args.registration, args.registration_sha256), sort_keys=True))
             return 0
         if args.command == "observe-azure-cost":
             from sova.interfaces.azure_cost import collect_registered_azure_cost
