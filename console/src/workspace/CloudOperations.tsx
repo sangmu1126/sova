@@ -8,11 +8,17 @@ type Event = {
   at: string;
   outcome: Outcome;
 };
+type BillingProvider = Provider | "azure";
+const billingSources = {
+  aws: "aws_cost_explorer",
+  gcp: "gcp_bigquery_export",
+  azure: "azure_cost_management",
+} as const;
 type BillingRow = {
-  source: "aws_cost_explorer" | "gcp_bigquery_export";
+  source: (typeof billingSources)[BillingProvider];
   status: "provisional" | "reported" | "unavailable";
   amount: string | null;
-  currency: "USD" | null;
+  currency: string | null;
   reason: string | null;
 };
 export type PeriodicFrame = Frame & {
@@ -25,10 +31,11 @@ export type PeriodicFrame = Frame & {
 export type BillingFrame = Frame & {
   start?: string;
   end_exclusive?: string;
-  providers?: Record<Provider, BillingRow>;
+  providers?: Partial<Record<BillingProvider, BillingRow>>;
 };
 
 const providers: Provider[] = ["aws", "gcp"];
+const billingProviders = Object.keys(billingSources) as BillingProvider[];
 const statusLabels: Record<Status, string> = {
   normal: "정상",
   watch: "이상 관찰 중",
@@ -54,6 +61,7 @@ const billingReasons: Record<string, string> = {
   export_visibility_unavailable: "GCP 내보내기 조회 미확인",
   export_no_matching_rows: "해당 실행의 비용 데이터 미수신",
   export_currency_or_scope_unverified: "청구 통화 또는 자료 범위 미확인",
+  azure_billing_no_matching_charges: "등록한 Azure 자원의 비용 데이터 미수신",
 };
 const date = (value?: string) =>
   value ? new Date(value).toLocaleString("ko-KR") : "미확인";
@@ -90,32 +98,41 @@ export function checkPeriodic(frame: PeriodicFrame): boolean {
 export function checkBilling(frame: BillingFrame): boolean {
   if (frame.state === "unavailable") return true;
   const rows = frame.providers;
+  const keys = Object.keys(rows || {});
+  const exactProviders =
+    (keys.length === 1 && keys[0] === "azure") ||
+    (keys.length === 2 && !!rows?.aws && !!rows?.gcp) ||
+    (keys.length === 3 && !!rows?.aws && !!rows?.gcp && !!rows?.azure);
   return (
     !!rows &&
+    exactProviders &&
     typeof frame.start === "string" &&
     typeof frame.end_exclusive === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(frame.start) &&
     /^\d{4}-\d{2}-\d{2}$/.test(frame.end_exclusive) &&
     frame.start < frame.end_exclusive &&
-    providers.every((provider) => {
-      const row = rows[provider];
-      return (
-        !!row &&
-        row.source ===
-          (provider === "aws" ? "aws_cost_explorer" : "gcp_bigquery_export") &&
-        (row.status === "unavailable"
-          ? row.amount === null &&
-            row.currency === null &&
-            known(billingReasons, row.reason)
-          : (row.status === "provisional" ||
-              (provider === "aws" && row.status === "reported")) &&
-            row.reason === null &&
-            row.currency === "USD" &&
-            typeof row.amount === "string" &&
-            /^-?\d{1,19}(\.\d{1,18})?$/.test(row.amount) &&
-            (row.status !== "provisional" || Number(row.amount) !== 0))
-      );
-    })
+    billingProviders
+      .filter((provider) => Object.hasOwn(rows, provider))
+      .every((provider) => {
+        const row = rows[provider];
+        return (
+          !!row &&
+          row.source === billingSources[provider] &&
+          (row.status === "unavailable"
+            ? row.amount === null &&
+              row.currency === null &&
+              known(billingReasons, row.reason)
+            : (row.status === "provisional" ||
+                (provider === "aws" && row.status === "reported")) &&
+              row.reason === null &&
+              (provider === "azure"
+                ? /^[A-Z]{3}$/.test(row.currency || "")
+                : row.currency === "USD") &&
+              typeof row.amount === "string" &&
+              /^-?\d{1,19}(\.\d{1,18})?$/.test(row.amount) &&
+              (row.status !== "provisional" || Number(row.amount) !== 0))
+        );
+      })
   );
 }
 
@@ -135,6 +152,10 @@ export function CloudOperations({
     tick < Date.parse(periodic.valid_until || "");
   const billingFresh =
     billing?.state === "fresh" && tick < Date.parse(billing.valid_until || "");
+  const costRows = billing?.providers;
+  const costProviders = costRows
+    ? billingProviders.filter((provider) => Object.hasOwn(costRows, provider))
+    : providers;
   return (
     <>
       {periodic && (
@@ -217,11 +238,11 @@ export function CloudOperations({
               </tr>
             </thead>
             <tbody>
-              {providers.map((provider) => {
-                const row = billing.providers?.[provider];
+              {costProviders.map((provider) => {
+                const row = costRows?.[provider];
                 return (
                   <tr key={provider}>
-                    <td>{labels[provider]}</td>
+                    <td>{provider === "azure" ? "Azure" : labels[provider]}</td>
                     <td>
                       {row?.amount == null
                         ? "미확인"
@@ -231,7 +252,9 @@ export function CloudOperations({
                       {row?.reason
                         ? billingReasons[row.reason]
                         : row?.status === "provisional"
-                          ? "공급자 잠정 비용"
+                          ? provider === "azure"
+                            ? "Azure 세전 잠정 비용"
+                            : "공급자 잠정 비용"
                           : row?.status === "reported"
                             ? "공급자 보고 비용"
                             : "미확인"}

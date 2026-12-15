@@ -8,6 +8,7 @@ import { OnPremCost } from "./OnPremCost";
 import { CostComparison, checkCostComparison } from "./CostComparison";
 import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
+import { CloudOperations } from "./CloudOperations";
 
 it("projects registered Prometheus counters and hides them after expiry", () => {
   const at = Date.parse("2026-12-07T00:00:00Z");
@@ -505,7 +506,7 @@ it("validates recurring health and keeps absent cloud billing distinct from zero
   ).toBe("historical");
   expect(
     checkedObservations(observation, "t", "a").cross_cloud?.billing?.providers
-      ?.gcp.amount,
+      ?.gcp?.amount,
   ).toBeNull();
   const unverified = structuredClone(observation);
   Object.assign(unverified.cross_cloud.billing.providers.aws, {
@@ -515,6 +516,51 @@ it("validates recurring health and keeps absent cloud billing distinct from zero
     reason: null,
   });
   expect(() => checkedObservations(unverified, "t", "a")).toThrow();
+});
+
+it("shows Azure's own currency and does not display missing Azure charges as zero", () => {
+  const observed = "2026-12-15T04:00:00Z";
+  const azure = {
+    source: "azure_cost_management",
+    status: "provisional",
+    amount: "32.125",
+    currency: "JPY",
+    reason: null,
+  };
+  const model = {
+    ...make(),
+    cross_cloud: {
+      monitoring: { state: "unavailable" },
+      public_compute: { state: "unavailable" },
+      billing: {
+        state: "fresh",
+        observed_at: observed,
+        valid_until: "2026-12-16T04:00:00Z",
+        start: "2026-12-11",
+        end_exclusive: "2026-12-13",
+        providers: { azure },
+      },
+    },
+  };
+  const view = () =>
+    renderToStaticMarkup(
+      createElement(CloudOperations, {
+        billing: checkedObservations(model, "t", "a").cross_cloud?.billing,
+        labels: { aws: "AWS", gcp: "GCP" },
+        tick: Date.parse(observed),
+      }),
+    );
+  expect(view()).toContain("JPY 32.125");
+  expect(view()).toContain("Azure 세전 잠정 비용");
+  expect(view()).not.toContain("USD");
+  Object.assign(azure, {
+    status: "unavailable",
+    amount: null,
+    currency: null,
+    reason: "azure_billing_no_matching_charges",
+  });
+  expect(view()).toContain("등록한 Azure 자원의 비용 데이터 미수신");
+  expect(view()).not.toContain("JPY 0");
 });
 
 it("renders a historical capability comparison without granting execution", () => {
