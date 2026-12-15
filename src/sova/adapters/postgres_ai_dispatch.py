@@ -2,6 +2,8 @@
 
 from sova_security.adapters.postgres_session import ScopedPostgresSession
 
+from sova.adapters.postgres_governance_evidence import security_hold_snapshot
+from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.ports.plans import RepositoryConflict
 
@@ -12,6 +14,14 @@ MAX_RESERVED_INPUT_BYTES = 262144
 class PostgresAIDispatch:
     def __init__(self, connect):
         self.connect = connect
+
+    def _require_current_protection(self, conn, scope, policy, endpoint):
+        lifecycle = PostgresLifecycleRepository(self.connect, tenant_id=scope.tenant_id)
+        holds, released_at = security_hold_snapshot(conn, lifecycle, scope.application_id)
+        if holds:
+            raise ContractError("An active security hold blocks AI dispatch and response delivery")
+        if released_at is not None and min(utc(policy.issued_at), utc(endpoint.observed_at)) <= released_at:
+            raise ContractError("AI policy and endpoint evidence must follow the latest security hold release")
 
     def reserve(self, scope, *, request_id, endpoint, policy, daily_limit, output_tokens=512,
                 daily_token_limit=None, unresolved_limit=None, input_bytes=None, daily_input_byte_limit=None):
@@ -30,8 +40,10 @@ class PostgresAIDispatch:
         key = (scope.tenant_id, scope.application_id)
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL lock_timeout TO '2s'")
+            conn.execute("SET LOCAL statement_timeout TO '2s'")
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                          ("sova-ai-text:" + ":".join(key),))
+            self._require_current_protection(conn, scope, policy, endpoint)
             duplicate = conn.execute(
                 "SELECT 1 FROM sova_control.ai_text_dispatches WHERE tenant_id=%s AND application_id=%s AND request_id=%s",
                 (*key, request_id),
@@ -77,6 +89,7 @@ class PostgresAIDispatch:
             raise ContractError("AI dispatch authorization crosses its reserved scope")
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
+            self._require_current_protection(conn, scope, policy, endpoint)
             row = conn.execute("""SELECT reserved_at,clock_timestamp()
                 FROM sova_control.ai_text_dispatches
                 WHERE tenant_id=%s AND application_id=%s AND request_id=%s AND environment_id=%s
@@ -96,6 +109,7 @@ class PostgresAIDispatch:
         deadline = min(utc(endpoint.valid_until), utc(policy.valid_until))
         with ScopedPostgresSession(self.connect, tenant_id=scope.tenant_id).transaction() as conn:
             conn.execute("SET LOCAL statement_timeout TO '2s'")
+            self._require_current_protection(conn, scope, policy, endpoint)
             row = conn.execute(
                 """WITH checked_at AS MATERIALIZED (SELECT clock_timestamp() AS at)
                    INSERT INTO sova_control.ai_text_validations

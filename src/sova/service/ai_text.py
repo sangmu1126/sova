@@ -227,7 +227,13 @@ class HostedTextAI:
         )
         def check_delivery():
             read_current()
-            returned = utc(self.clock())
+            try:
+                verified_at = self.ledger.current_dispatch_time(
+                    scope, request_id=body["request_id"], endpoint=binding.endpoint, policy=binding.policy,
+                )
+            except (PostgresError, OSError):
+                raise ContractError("Control database cannot verify current AI response authorization") from None
+            returned = max(utc(self.clock()), verified_at)
             if not _instant(result["receipt"]["dispatched_at"]) <= returned < min(
                 binding.policy.valid_until, binding.endpoint.valid_until
             ):

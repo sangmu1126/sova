@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -23,8 +23,11 @@ import pytest
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, OPENAI_SCOPE
 from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
+from sova.adapters.postgres_governance import PostgresSecurityHolds
 from sova.domain.ai_residency import DataPhase
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json
+from sova.domain.evidence import RevisionSet
+from sova.domain.governance import HoldRelease, SecurityHold
 from sova.ports.plans import RepositoryConflict
 from sova.service.ai_text import HostedTextAI
 from sova.service.api import create_app
@@ -308,6 +311,113 @@ def test_authenticated_route_checks_residency_tls_and_at_most_once_dispatch(
         conn.execute("SELECT set_config('sova.tenant_id', 'another-tenant', true)")
         assert conn.execute("SELECT count(*) FROM sova_control.ai_text_dispatches").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM sova_control.ai_text_validations").fetchone()[0] == 0
+
+
+@pytest.mark.postgres_tls
+def test_ai_security_hold_blocks_both_environments_and_suppresses_an_in_flight_result(
+    postgres_database, tmp_path, now, completion_endpoint, monkeypatch,
+):
+    origin, ca, calls, _ = completion_endpoint
+    dsn, role = postgres_database
+    tenant = "tenant-held-ai"
+    endpoint = ResourceScope(tenant, APP, ENV, ROUTE)
+    source_url = URL.replace(TENANT, tenant)
+    target_url = source_url.replace(f"/{ENV}/", "/private-target/")
+
+    def connect():
+        return psycopg.connect(dsn, user=role)
+
+    token = tmp_path / "local-token"
+    token.write_text("a" * 40)
+    token.chmod(0o600)
+    settings = tmp_path / "ai-hold-routes.json"
+    settings.touch(mode=0o600)
+    transport = {"origin": origin, "model": "pinned-summary", "ca_file": str(ca),
+                 "ca_sha256": hashlib.sha256(ca.read_bytes()).hexdigest(), "token_file": str(token), "max_tokens": 32}
+    initial = route_document(transport, now, deployment_sha256="a" * 64, evidence_sha256="b" * 64, tenant=tenant)
+    initial["daily_dispatch_limit"] = 8
+    second = json.loads(json.dumps(initial["routes"][0]))
+    second["environment_id"] = "private-target"
+    initial["routes"].append(second)
+    settings.write_text(json.dumps(initial))
+    ledger = PostgresAIDispatch(connect)
+    hosted = HostedTextAI(str(settings), ledger=ledger)
+    actor = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
+    holds = PostgresSecurityHolds(connect, tenant_id=tenant)
+    revisions = RevisionSet(*("a" * 64,) * 4)
+
+    def open_hold(hold_id):
+        hold = SecurityHold(hold_id, ResourceScope(tenant, APP, "database-environment", "orders-db"),
+                            "security", "Controlled protection review", datetime.now(UTC))
+        holds.open_hold(hold)
+        return hold
+
+    def release(hold):
+        holds.release_hold(APP, HoldRelease(hold.hold_id, hold.scope, revisions, 1, "requester", "approver",
+            "Review complete", "independent-review", "c" * 64, hold.raised_at, hold.raised_at + timedelta(minutes=5)))
+
+    def refresh(*, verify_endpoint):
+        at = datetime.now(UTC).isoformat()
+        for route in initial["routes"]:
+            route["policy"]["issued_at"] = at
+            route["policy"]["revision"] += 1
+            if verify_endpoint:
+                route["facts"]["observed_at"] = at
+        settings.write_text(json.dumps(initial))
+
+    with TestClient(create_app(None, lambda _: actor, ai_text=hosted)) as api:
+        headers = {"authorization": "invoke"}
+
+        def attempt(url, request_id):
+            current = api.get(url, headers=headers).json()
+            return api.post(url, headers=headers, json={"request_id": request_id, "text": "synthetic case",
+                "deployment_revision": current["deployment_revision"], "policy_digest": current["policy_digest"]})
+
+        active = open_hold("blocked-before-reservation")
+        assert attempt(source_url, "held-source").status_code == 422
+        assert attempt(target_url, "held-target").status_code == 422
+        assert ledger.read_receipt(endpoint, "held-source") is None and not calls
+        release(active)
+        assert attempt(source_url, "stale-policy").status_code == 422
+        refresh(verify_endpoint=False)
+        assert attempt(target_url, "stale-observation").status_code == 422
+        assert not calls
+
+        refresh(verify_endpoint=True)
+        original_reserve = ledger.reserve
+        with monkeypatch.context() as checked:
+            created = []
+
+            def hold_after_reservation(*args, **kwargs):
+                original_reserve(*args, **kwargs)
+                created.append(open_hold("blocked-after-reservation"))
+
+            checked.setattr(ledger, "reserve", hold_after_reservation)
+            assert attempt(source_url, "held-before-send").status_code == 422
+            assert len(created) == 1 and len(calls) == 0
+            assert ledger.read_receipt(endpoint, "held-before-send")["state"] == "reserved"
+            release(created[0])
+
+        refresh(verify_endpoint=True)
+        original_validation = ledger.record_validated
+        with monkeypatch.context() as checked:
+            created = []
+
+            def hold_before_validation(*args, **kwargs):
+                created.append(open_hold("blocked-after-response"))
+                return original_validation(*args, **kwargs)
+
+            checked.setattr(ledger, "record_validated", hold_before_validation)
+            withheld = attempt(source_url, "held-before-delivery")
+            assert withheld.status_code == 422 and "합성 상담 요약" not in withheld.text
+            assert len(created) == 1 and len(calls) == 1
+            assert ledger.read_receipt(endpoint, "held-before-delivery")["validated_at"] is None
+            release(created[0])
+
+        refresh(verify_endpoint=True)
+        allowed = attempt(source_url, "fresh-after-release")
+        assert allowed.status_code == 200 and allowed.json()["response"] == "합성 상담 요약"
+        assert len(calls) == 2
 
 
 @pytest.mark.parametrize("completion_endpoint", ["local-model.sova.invalid"], indirect=True)
