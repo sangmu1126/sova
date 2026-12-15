@@ -221,6 +221,22 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         return timings, final
 
 
+async def answer_clock_probes(directory, shard, phase, until):
+    deadline = time.monotonic() + 20
+    answered = set()
+    while not until.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("The Linux load clock boundary was not published")
+        for request in directory.glob(f"clock-{shard}-{phase}-*.request"):
+            if request not in answered:
+                sample = time.monotonic_ns()
+                staging = request.with_suffix(".response.tmp")
+                staging.write_text(str(sample))
+                staging.replace(request.with_suffix(".response"))
+                answered.add(request)
+        await asyncio.sleep(.002)
+
+
 def main():
     config = json.load(sys.stdin)
     directory = Path(config.pop("events_directory"))
@@ -229,19 +245,19 @@ def main():
     clock = config.pop("schedule_clock", "native")
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
-    scheduled = directory / "start.monotonic"
+    scheduled = directory / (f"start-{shard}.monotonic" if clock == "linux-container" else "start.monotonic")
 
     async def synchronize_start():
         ready = directory / f"client-{shard}.ready"
         if clock == "linux-container" and sys.platform == "linux":
             namespace = os.readlink("/proc/self/ns/time")
             boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            sample = {"clock_domain": sha256(f"{boot}/{namespace}".encode()).hexdigest(),
-                      "recorded_monotonic_ns": time.monotonic_ns()}
+            sample = {"clock_domain": sha256(f"{boot}/{namespace}".encode()).hexdigest()}
             staging = ready.with_suffix(".ready.tmp")
             with staging.open("x") as stream:
                 json.dump(sample, stream)
             staging.replace(ready)
+            await answer_clock_probes(directory, shard, "before", scheduled)
         elif clock == "native":
             ready.touch(exist_ok=False)
         else:
@@ -271,8 +287,15 @@ def main():
             (directory / "source-confirmed").touch(exist_ok=True)
             marked_source_confirmation = True
 
-    outcome = asyncio.run(observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
-                                        synchronize_start=synchronize_start))
+    async def run():
+        outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
+                                       synchronize_start=synchronize_start)
+        if clock == "linux-container":
+            (directory / f"client-{shard}.work-complete").touch(exist_ok=False)
+            await answer_clock_probes(directory, shard, "after", directory / "clock-finished")
+        return outcome
+
+    outcome = asyncio.run(run())
     json.dump(outcome, sys.stdout)
 
 

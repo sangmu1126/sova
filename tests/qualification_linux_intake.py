@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from urllib.parse import urlsplit
 
 
@@ -46,16 +47,51 @@ def linux_client_input(body):
                    "schedule_clock": "linux-container"}
 
 
-def linux_start(ready_files):
+def clock_domains(ready_files):
     samples = [json.loads(file.read_text()) for file in ready_files]
-    if not samples or any(type(sample) is not dict or set(sample) != {"clock_domain", "recorded_monotonic_ns"}
-                          or not re.fullmatch("[a-f0-9]{64}", sample.get("clock_domain", ""))
-                          or type(sample.get("recorded_monotonic_ns")) is not int
-                          or sample["recorded_monotonic_ns"] <= 0 for sample in samples):
-        raise RuntimeError("Every Linux client must report an exact local monotonic clock sample")
-    if len({sample["clock_domain"] for sample in samples}) != 1:
-        raise RuntimeError("The independent Linux clients do not share a monotonic clock domain")
-    return max(sample["recorded_monotonic_ns"] for sample in samples) / 1e9 + 1
+    if not samples or any(type(sample) is not dict or set(sample) != {"clock_domain"}
+                          or not re.fullmatch("[a-f0-9]{64}", sample.get("clock_domain", "")) for sample in samples):
+        raise RuntimeError("Every Linux client must report its own monotonic clock domain")
+    return len({sample["clock_domain"] for sample in samples})
+
+
+def client_clock_offsets(directory, client_count, phase):
+    offsets = []
+    for shard in range(client_count):
+        samples = []
+        for probe in range(5):
+            request = directory / f"clock-{shard}-{phase}-{probe}.request"
+            response = request.with_suffix(".response")
+            sent = time.monotonic_ns()
+            request.touch(exist_ok=False)
+            while not response.exists():
+                if time.monotonic_ns() - sent > 1_000_000_000:
+                    raise RuntimeError("The independent Linux client did not answer a clock probe")
+                time.sleep(.001)
+            received = time.monotonic_ns()
+            observed = int(response.read_text())
+            samples.append((observed - received, observed - sent))
+        lower = max(before for before, _ in samples)
+        upper = min(after for _, after in samples)
+        if not 0 <= upper - lower <= 30_000_000:
+            raise RuntimeError("The measured Linux scheduling clock uncertainty exceeds 30 ms")
+        offsets.append((lower, upper))
+    return offsets
+
+
+def measured_clock_bounds(before, after, *, domains):
+    # Clock offsets can differ across runtime namespaces. Each interval is
+    # measured separately, and only durations on the same clock are compared.
+    uncertainty = max(upper - lower for lower, upper in (*before, *after))
+    paired = list(zip(before, after, strict=True))
+    drift = max(max(0, after_low - before_high, before_low - after_high)
+                for (before_low, before_high), (after_low, after_high) in paired)
+    upper_drift = max(max(abs(after_high - before_low), abs(after_low - before_high))
+                      for (before_low, before_high), (after_low, after_high) in paired)
+    if drift > 10_000_000:
+        raise RuntimeError("The bounded Linux scheduling clock changed by more than 10 ms")
+    return {"linux_clock_domains": domains, "maximum_offset_uncertainty_ms": uncertainty / 1e6,
+            "minimum_possible_offset_drift_ms": drift / 1e6, "maximum_possible_offset_drift_ms": upper_drift / 1e6}
 
 
 def remove_owned_intake_load(owner):

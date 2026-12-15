@@ -1308,10 +1308,14 @@ def main(argv=None):
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
             if linux_intake_owner:
+                bounds = proof["linux_client_clock_boundaries"]
                 report["linux_client_runtime_verified"] = (
                     proof["client_runtime"] == "linux-containers"
                     and proof["linux_client_image"] == args.intake_linux_client_image
-                    and proof["linux_shared_monotonic_verified"] is True)
+                    and 1 <= bounds["linux_clock_domains"] <= intake_clients
+                    and 0 <= bounds["maximum_offset_uncertainty_ms"] <= 30
+                    and 0 <= bounds["minimum_possible_offset_drift_ms"] <= 10)
+                report["linux_client_clock_boundaries"] = bounds
                 report["passed"] = report["passed"] and report["linux_client_runtime_verified"]
             report["met_example_budgets"] = bool(
                 report["passed"]

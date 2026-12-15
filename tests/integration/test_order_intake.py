@@ -33,7 +33,9 @@ from handoff_support import admitted_handoff
 from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
 from qualification_intake_client import observe_intake
-from qualification_linux_intake import client_command, linux_client_input, linux_start, remove_owned_intake_load
+from qualification_linux_intake import (
+    client_clock_offsets, client_command, clock_domains, linux_client_input, measured_clock_bounds, remove_owned_intake_load,
+)
 from qualification_orders import application, serve, serve_intake_gateway
 from qualification_postgres import INTAKE_LOAD_PROFILES, certificates
 from test_order_http_handoff import http_business as http_business, migrate, prepare
@@ -714,6 +716,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         events_dir.mkdir(mode=0o700)
     if linux_image:
         copyfile(ca, events_dir / "intake-ca.pem")
+    linux_clock_evidence = None
 
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
@@ -766,6 +769,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                         pass
 
     def observe_independent_client(entry):
+        nonlocal linux_clock_evidence
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers}
@@ -796,16 +800,30 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 if time.monotonic() >= readiness or any(proc.poll() is not None for proc, _ in children):
                     raise RuntimeError("An independent intake client did not become ready")
                 time.sleep(.025)
-            start = linux_start(ready_files) if linux_image else time.monotonic() + .25
-            staged = events_dir / "start.tmp"
-            staged.write_text(str(start))
-            staged.replace(events_dir / "start.monotonic")
+            def release(name, start):
+                staged = events_dir / (name + ".tmp")
+                staged.write_text(str(start))
+                staged.replace(events_dir / name)
+
+            if linux_image:
+                domains = clock_domains(ready_files)
+                before_offsets = client_clock_offsets(events_dir, client_count, "before")
+                host_start = time.monotonic_ns() + 1_000_000_000
+                for shard, (low, high) in enumerate(before_offsets):
+                    release(f"start-{shard}.monotonic", (host_start + (low + high) // 2) / 1e9)
+            else:
+                release("start.monotonic", time.monotonic() + .25)
             deadline = time.monotonic() + interval * count + 122
             while any(proc.poll() is None for proc, _ in children):
                 if (events_dir / "source-confirmed").exists():
                     before_cutover.set()
                 if (events_dir / "accepted-while-fenced").exists() and route.get() == b["names"]["src"]:
                     accepted_under_fence.set()
+                if linux_image and linux_clock_evidence is None and all(
+                        (events_dir / f"client-{shard}.work-complete").exists() for shard in range(client_count)):
+                    after_offsets = client_clock_offsets(events_dir, client_count, "after")
+                    linux_clock_evidence = measured_clock_bounds(before_offsets, after_offsets, domains=domains)
+                    (events_dir / "clock-finished").touch(exist_ok=False)
                 if time.monotonic() >= deadline:
                     raise TimeoutError("An independent intake client exceeded its deadline")
                 time.sleep(.025)
@@ -935,7 +953,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "client_processes": client_count if separate_client else 0,
                "client_runtime": "linux-containers" if linux_image else "native-processes" if separate_client else "same-process",
                "linux_client_image": linux_image,
-               "linux_shared_monotonic_verified": bool(linux_image),
+               "linux_client_clock_boundaries": linux_clock_evidence,
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),
