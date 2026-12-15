@@ -15,7 +15,7 @@ from uuid import uuid4
 from aws_direct_trial import ACCOUNT, REGION, AWSPeer
 from gcp_rke2_canary import TENANT, TrialConfig, reserve
 from gcp_trial_source import save
-from workspace_source_orders import DATABASE, ROLE as TRIAL_ROLE, prepare_workspace_orders
+from workspace_source_orders import DATABASES, ROLE as TRIAL_ROLE, prepare_workspace_orders
 
 SCOPE = "aws-native-linux-vm"
 
@@ -53,16 +53,16 @@ def _interrupted(signum, _frame):
 
 @contextmanager
 def aws_order_source(directory, *, run, tenant, token, allow_temporary_role=False,
-                     replication_trial=False):
+                     replication_trial=False, side="source"):
     with aws_trial_role_lock(), _aws_order_source(directory, run=run, tenant=tenant, token=token,
-            allow_temporary_role=allow_temporary_role, replication_trial=replication_trial) as trial:
+            allow_temporary_role=allow_temporary_role, replication_trial=replication_trial, side=side) as trial:
         yield trial
 
 
 @contextmanager
-def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, replication_trial):
-    if tenant != TENANT:
-        raise ValueError("Personal AWS fixture requires its own registered tenant")
+def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, replication_trial, side):
+    if tenant != TENANT or side not in DATABASES:
+        raise ValueError("Personal AWS fixture requires its own registered tenant and side")
     directory = Path(directory).absolute()
     directory.mkdir(mode=0o700, exist_ok=False)
     record_file = directory / "result.json"
@@ -82,7 +82,7 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
     config.name, config.application, config.token = run, "orders", token
     config.app = TRIAL_ROLE
     config.roles = {TRIAL_ROLE: config.roles[next(iter(config.roles))]}
-    config.names["src"] = DATABASE
+    config.names["src" if side == "source" else "tgt"] = DATABASES[side]
     local_port, = reserve(1)
     previous = {sig: signal.signal(sig, _interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -91,13 +91,13 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
         if existing_role is None:
             record["temporary_role_id"] = peer.prepare_temporary_role()
             save(record_file, record)
-        print("AWS: run-owned network and EC2 source provisioning", flush=True)
+        print(f"AWS: run-owned network and EC2 {side} provisioning", flush=True)
         instance, endpoint = peer.provision(image)
         record["instance"] = instance
         save(record_file, record)
-        with peer.workload(config, "source", instance, endpoint, local_port):
-            prepare_workspace_orders(config)
-            record["aws_source_ready"] = True
+        with peer.workload(config, side, instance, endpoint, local_port):
+            prepare_workspace_orders(config, side)
+            record[f"aws_{side}_ready"] = True
             save(record_file, record)
             print("AWS: private TLS app and database available", flush=True)
             yield config, record

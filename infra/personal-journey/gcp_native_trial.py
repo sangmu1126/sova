@@ -13,7 +13,7 @@ from gcp_rke2_canary import TENANT, TrialConfig, gce
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_aws_gcp import GCE_IMAGE
 from sova.adapters.kubernetes.https import private_text
-from workspace_source_orders import DATABASE, ROLE, prepare_workspace_orders
+from workspace_source_orders import DATABASES, ROLE, prepare_workspace_orders
 
 
 SCOPE = "gcp-native-linux-vm"
@@ -31,9 +31,9 @@ def _interrupted(signum, _frame):
 
 
 @contextmanager
-def gcp_order_source(directory, *, run, tenant, token):
-    if tenant != TENANT:
-        raise ValueError("Personal GCP fixture requires its own registered tenant")
+def gcp_order_source(directory, *, run, tenant, token, side="source"):
+    if tenant != TENANT or side not in DATABASES:
+        raise ValueError("Personal GCP fixture requires its own registered tenant and side")
     directory = Path(directory).absolute()
     directory.mkdir(mode=0o700, exist_ok=False)
     path = directory / "result.json"
@@ -48,7 +48,7 @@ def gcp_order_source(directory, *, run, tenant, token):
         raise RuntimeError("Pinned Compute Engine Debian image differs")
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.name, config.application, config.token = run, "orders", token
-    config.app, config.names["src"] = ROLE, DATABASE
+    config.app, config.names["src" if side == "source" else "tgt"] = ROLE, DATABASES[side]
     config.roles = {ROLE: config.roles[next(iter(config.roles))]}
     previous = {sig: signal.signal(sig, _interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -62,9 +62,9 @@ def gcp_order_source(directory, *, run, tenant, token):
             raise RuntimeError("The fresh Compute Engine instance does not match the approved fixture")
         record["instance"] = instance["instance_id"]
         save(path, record)
-        with gce(config, instance, source=peer):
-            prepare_workspace_orders(config)
-            record["gcp_source_ready"] = True
+        with gce(config, instance, side=side, source=peer):
+            prepare_workspace_orders(config, side)
+            record[f"gcp_{side}_ready"] = True
             save(path, record)
             print("GCP: private TLS app and database available", flush=True)
             yield config, record
