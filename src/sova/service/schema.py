@@ -70,6 +70,7 @@ MIGRATIONS = (
     "postgres_lifecycle_audit_export_v1.sql",
     "postgres_ai_provider_attempt_v1.sql",
     "postgres_plan_worker_evidence_v1.sql",
+    "postgres_handoff_gate_receipts_v1.sql",
 )
 # (table, columns) the runtime role may UPDATE; None means the whole row.
 RUNTIME_UPDATES = (

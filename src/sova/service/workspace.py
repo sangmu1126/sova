@@ -85,6 +85,8 @@ def plans(lifecycle, application, after=""):
 
 
 def plan_detail(connect, lifecycle, application, plan_id):
+    from sova.service.plan_gate_receipts import recorded_plan_gates
+
     plan = lifecycle.get_plan(application, plan_id)
     compiled = PostgresCompiledPlans(connect, tenant_id=lifecycle.tenant_id).for_plan(
         plan
@@ -113,6 +115,7 @@ def plan_detail(connect, lifecycle, application, plan_id):
                     "expires_at": approved.approval.valid_until.isoformat(),
                 }
             )
+        gate_history = recorded_plan_gates(conn, plan, document, compiled.digest)
     return {
         "plan_id": plan.plan_id,
         "plan_digest": plan.fingerprint,
@@ -122,6 +125,7 @@ def plan_detail(connect, lifecycle, application, plan_id):
         "unit_digest": document["unit"]["unit_digest"],
         "approvals": approvals,
         "more_approvals": len(rows) > 20,
+        "recorded_gate_checks": gate_history,
         "authorizes_execution": False,
     }
 

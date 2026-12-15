@@ -344,6 +344,20 @@ def require_handoff_program_gate(lifecycle, registrations, document, gate, *, wo
                             or any(not post_change_slo.brackets_cutover(item, route[2], pause_at=pause_at)
                                    for item in service_levels.values())):
                         raise ContractError("Service level windows must bracket the confirmed traffic handoff")
+            if connection is not None and gate in (Gate.PREFLIGHT, Gate.POSTFLIGHT):
+                by_evidence = {item.evidence.evidence_id: item for item in envelopes}
+                return {
+                    "schema": 1, "gate": int(gate), "checked_at": now.isoformat(),
+                    "program_sha256": program.fingerprint, "contract_sha256": current.digest,
+                    "evidence": [
+                        {"obligation_id": item.obligation_id, "evidence_id": item.evidence_id,
+                         "artifact_sha256": item.artifact_digest, "envelope_sha256": by_evidence[item.evidence_id].fingerprint,
+                         "trust_revision": trusts[(by_evidence[item.evidence_id].issuer_id,
+                                                   by_evidence[item.evidence_id].key_id)].revision,
+                         "observed_at": item.observed_at.isoformat(), "valid_until": item.valid_until.isoformat()}
+                        for item in sorted(evidence, key=lambda item: item.obligation_id)
+                    ],
+                }
     except (RecordNotFound, PostgresError):
         raise ContractError("The current program evidence could not be verified") from None
 

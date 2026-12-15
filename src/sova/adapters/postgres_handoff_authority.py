@@ -116,14 +116,14 @@ class PostgresHandoffAuthority:
         if not admitted:
             raise RepositoryConflict("Plan is not admitted or its claims were released")
 
-    def _event(self, conn, record, action, actor_id):
+    def _event(self, conn, record, action, actor_id, *, program_gate_receipt=None):
         conn.execute(
             """INSERT INTO sova_control.handoff_authority_events
-            (tenant_id,application_id,unit_digest,plan_digest,revision,action,actor_id,document)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (tenant_id,application_id,unit_digest,plan_digest,revision,action,actor_id,document,program_gate_receipt)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (self.tenant_id, record.application_id, record.unit_digest,
              record.plan_digest, record.revision, action, actor_id,
-             Jsonb(record.document)),
+             Jsonb(record.document), Jsonb(program_gate_receipt) if program_gate_receipt is not None else None),
         )
 
     def _require_failback_allowed(self, conn, record):
@@ -219,8 +219,7 @@ class PostgresHandoffAuthority:
             if after.state not in _SAFETY_WARD:
                 require_no_security_hold(conn, self.connect, self.tenant_id,
                                          after.application_id)
-            if verify is not None:
-                verify(conn)
+            program_gate_receipt = verify(conn) if verify is not None else None
             changed = conn.execute(
                 """UPDATE sova_control.handoff_authority
                 SET revision=%s,state=%s,document=%s,updated_at=clock_timestamp()
@@ -232,7 +231,7 @@ class PostgresHandoffAuthority:
             ).fetchone()
             if not changed:
                 raise RepositoryConflict("Stale authority revision")
-            self._event(conn, after, action, actor_id)
+            self._event(conn, after, action, actor_id, program_gate_receipt=program_gate_receipt)
             self.witness.append(after.application_id, after.unit_digest, action,
                                 after.document)
         return after

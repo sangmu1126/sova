@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from contract_world import profiles
 from fastapi.testclient import TestClient
 import httpx
+import psycopg
 import pytest
 
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
@@ -351,6 +352,8 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
             controlled.drive(h["tenant"], h["app"], h["unit"])
         assert h["route"].get() == http_business["names"]["src"]
         assert not writer_enabled("src") and not writer_enabled("tgt")
+        detail = lambda: h["plane"].plan_detail(h["people"][Role.AUDITOR], h["app"], h["plan"].plan_id)  # noqa: E731
+        assert detail()["recorded_gate_checks"] == []
         pause_target.clear()
         positive = observe_and_submit("both-healthy", result="pass")
         with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
@@ -365,3 +368,19 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
                 ORDER BY command_document->>'action'""", (h["tenant"], h["app"], h["plan"].plan_id)).fetchall() == [
                     ("activate_target", "confirmed_applied"), ("commit_route", "confirmed_applied"),
                 ]
+            recorded, = conn.execute("""SELECT program_gate_receipt FROM sova_control.handoff_authority_events
+                WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s AND program_gate_receipt IS NOT NULL""",
+                (h["tenant"], h["app"], h["plan"].fingerprint)).fetchone()
+            signed = json.loads((tmp_path / "both-healthy-signed.json").read_text())
+            selected = next(row for row in recorded["evidence"] if row["obligation_id"] == telemetry_window.OBLIGATION)
+            assert selected["artifact_sha256"] == signed["envelope"]["evidence"]["artifact_digest"]
+            assert selected["evidence_id"] == signed["envelope"]["evidence"]["evidence_id"]
+            assert selected["trust_revision"] == 1
+        summary, = detail()["recorded_gate_checks"]
+        assert len(summary["receipt_sha256"]) == 64 and summary["phase"] == "before_activation"
+        assert summary["evidence_count"] == len(recorded["evidence"])
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), lifecycle.transaction() as conn:
+            conn.execute("""UPDATE sova_control.handoff_authority_events SET program_gate_receipt=NULL
+                WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s""",
+                (h["tenant"], h["app"], h["plan"].fingerprint))
+            raise AssertionError("Runtime role was allowed to rewrite authority receipt history")

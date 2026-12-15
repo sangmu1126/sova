@@ -370,7 +370,7 @@ class HandoffCoordinator:
         if self.program_gate is None:
             raise ProtectionBlocked("Independent program verification is unavailable")
         try:
-            self.program_gate(document, gate, connection=connection)
+            return self.program_gate(document, gate, connection=connection)
         except ContractError as error:
             raise ProtectionBlocked(str(error)) from error
 

@@ -670,6 +670,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     verified = report()
     assert verified["status"] == "verified" and all(len(value) == 64 for value in verified["phase_receipts"].values())
     assert len(set(verified["phase_receipts"].values())) == 2
+    gate_history = h["plane"].plan_detail(auditor, h["app"], h["plan"].plan_id)["recorded_gate_checks"]
+    assert [item["phase"] for item in gate_history] == ["stabilized", "before_activation"]
+    assert gate_history[0]["authority_revision"] > gate_history[1]["authority_revision"]
+    assert gate_history[0]["evidence_count"] == len(program.requirements) > gate_history[1]["evidence_count"]
+    assert len({item["receipt_sha256"] for item in gate_history}) == 2
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         directory = Path(parent)
         private_file(directory / "independent-program-slo-source.json", before_raw.decode())
