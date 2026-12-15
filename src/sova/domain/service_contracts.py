@@ -208,11 +208,15 @@ def _validate(data):
     _text(availability["read_consistency_during_handoff"])
     if "client_workload_profile" in availability:
         profile = availability["client_workload_profile"]
-        _object(profile, ("sha256", "scheduled_requests"))
+        _object(profile, ("sha256", "scheduled_requests"), ("max_first_upload_delay_ms",))
         digest(profile["sha256"])
         _integer(profile["scheduled_requests"], minimum=1)
         if profile["scheduled_requests"] > MAX_CLIENT_WORKLOAD_REQUESTS:
             raise ContractError("Client workload profile exceeds the supported request count")
+        if "max_first_upload_delay_ms" in profile:
+            _integer(profile["max_first_upload_delay_ms"], minimum=1)
+            if profile["max_first_upload_delay_ms"] > 60000:
+                raise ContractError("Initial transmission deadline exceeds the supported bound")
     if "min_fenced_intake_receipts" in availability:
         minimum = availability["min_fenced_intake_receipts"]
         _integer(minimum, minimum=1)

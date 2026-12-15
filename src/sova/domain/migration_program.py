@@ -542,6 +542,9 @@ def _within_client_completion_budget(observation, availability):
         method = FENCED_INTAKE_COMPLETION_METHOD
     if profile is not None:
         fields.add("workload_profile_sha256")
+    upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
+    if upload_budget is not None:
+        fields.add("maximum_first_upload_delay_ms")
     if (set(observation) != fields or observation["method"] != method
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
@@ -558,6 +561,10 @@ def _within_client_completion_budget(observation, availability):
         profile["sha256"], profile["scheduled_requests"],
     ):
         return False
+    if upload_budget is not None:
+        latency = observation["maximum_first_upload_delay_ms"]
+        if type(latency) is not int or not 0 <= latency <= upload_budget:
+            return False
     if minimum is not None:
         witness = observation["fenced_intake"]
         if type(witness) is not dict or set(witness) != {"confirmed", "fenced_at", "observed_at"}:

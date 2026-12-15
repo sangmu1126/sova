@@ -55,6 +55,7 @@ export interface ReadinessRequirement {
       write_admission_pause_ms: number;
       write_pause_budget_ms: number;
       workload_profile_sha256?: string;
+      first_upload?: { maximum_delay_ms: number; budget_ms: number };
       fenced_intake?: {
         confirmed: number;
         fenced_at: string;
@@ -176,7 +177,11 @@ function clientCompletion(proof: unknown) {
   if (!object(proof)) return false;
   const fenced = Object.hasOwn(proof, "fenced_intake");
   const pinned = Object.hasOwn(proof, "workload_profile_sha256");
-  if (Object.keys(proof).length !== 5 + Number(fenced) + Number(pinned))
+  const observedUpload = Object.hasOwn(proof, "first_upload");
+  if (
+    Object.keys(proof).length !==
+    5 + Number(fenced) + Number(pinned) + Number(observedUpload)
+  )
     return false;
   const {
     requests,
@@ -186,6 +191,7 @@ function clientCompletion(proof: unknown) {
     write_pause_budget_ms,
     fenced_intake,
     workload_profile_sha256,
+    first_upload,
   } = proof;
   return (
     [
@@ -205,6 +211,18 @@ function clientCompletion(proof: unknown) {
     (!pinned ||
       (typeof workload_profile_sha256 === "string" &&
         /^[a-f0-9]{64}$/.test(workload_profile_sha256))) &&
+    (!observedUpload ||
+      (pinned &&
+        object(first_upload) &&
+        Object.keys(first_upload).length === 2 &&
+        typeof first_upload.maximum_delay_ms === "number" &&
+        Number.isSafeInteger(first_upload.maximum_delay_ms) &&
+        typeof first_upload.budget_ms === "number" &&
+        Number.isSafeInteger(first_upload.budget_ms) &&
+        first_upload.maximum_delay_ms >= 0 &&
+        first_upload.budget_ms >= 1 &&
+        first_upload.budget_ms <= 60000 &&
+        first_upload.maximum_delay_ms <= first_upload.budget_ms)) &&
     (!fenced ||
       (object(fenced_intake) &&
         Object.keys(fenced_intake).length === 3 &&

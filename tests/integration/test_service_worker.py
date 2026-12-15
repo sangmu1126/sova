@@ -423,8 +423,9 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
               "window_seconds": 10, "minimum_requests": 8, "latency_ms": 500,
               "maximum_error_ppm": 0, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 0}
     workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
+    workload_profile = {"sha256": workload, "scheduled_requests": 2, "max_first_upload_delay_ms": 1000}
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
-                 client_workload_profile={"sha256": workload, "scheduled_requests": 2})
+                 client_workload_profile=workload_profile)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
@@ -445,7 +446,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     stack = ExitStack()
     request.addfinalizer(stack.close)
     client_journal = RequestJournal.create(tmp_path / "program-client.sqlite", run_id=reference.run_id,
-                                          tenant_id=h["tenant"], profile_digest=workload)
+                                          tenant_id=h["tenant"], profile_digest=workload, capture_uploads=True)
     stack.callback(client_journal.close)
     client_token = uuid4().hex
     tls = tmp_path / "program-https"
@@ -481,6 +482,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     durable = OrderHttpClient(admission_origin, bearer_token=edge_token, journal=client_journal,
                               client=secure, durable_intake=True)
     first = OrderIntent("before", "verification-client", "before", "31.01")
+    client_journal.record_offer(first, offered_ns=time.monotonic_ns())
     assert client.submit(first) == 200
 
     def measure(side, scope):
@@ -524,6 +526,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
             (h["tenant"], h["app"], h["plan"].plan_id)).fetchall()
     assert fenced == [("confirmed_applied",)]
     during = OrderIntent("during", "verification-client", "during", "29.03")
+    client_journal.record_offer(during, offered_ns=time.monotonic_ns())
     assert durable.submit(during) == 202
     assert durable.lookup(during) == 200
     assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "accepted"
@@ -567,7 +570,16 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     real_receipt, verdict, private_report = build_completion_report(**receipts)
     assert verdict == VerificationResult.PASS and real_receipt["scheduled"] == 2
     assert real_receipt["workload_profile_sha256"] == workload
-    assert json.loads(private_report)["required_workload_profile"] == {"sha256": workload, "scheduled_requests": 2}
+    assert json.loads(private_report)["required_workload_profile"] == workload_profile
+    upload_delay = real_receipt["maximum_first_upload_delay_ms"]
+    assert 1 <= upload_delay <= workload_profile["max_first_upload_delay_ms"]
+    missing_upload = receipts["journal"] | {"uploads": []}
+    _, verdict, _ = build_completion_report(**(receipts | {"journal": missing_upload}))
+    assert verdict == VerificationResult.UNKNOWN
+    prior_offer, remaining_offer = receipts["journal"]["offers"]
+    delayed = receipts["journal"] | {"offers": [prior_offer | {"offered_ns": prior_offer["offered_ns"] - 2 * 10**9}, remaining_offer]}
+    _, verdict, _ = build_completion_report(**(receipts | {"journal": delayed}))
+    assert verdict == VerificationResult.FAIL
     assert real_receipt["fenced_intake"]["confirmed"] == 1
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
     unobserved, unavailable, _ = build_completion_report(**(receipts | {"fenced_intake": None}))
@@ -624,7 +636,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     shortened_sample = real_receipt | {field: 1 for field in (
         "scheduled", "first_attempt_accepted", "client_confirmed", "database_reconciled",
     )}
-    for wrong in (shortened_sample, real_receipt | {"workload_profile_sha256": "0" * 64}):
+    for wrong in (shortened_sample, real_receipt | {"workload_profile_sha256": "0" * 64},
+                  real_receipt | {"maximum_first_upload_delay_ms": 1001}):
         with pytest.raises(ContractError, match="does not match the registered program"):
             publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                                    client_observation=(wrong, VerificationResult.PASS))
@@ -690,6 +703,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     completion, = (row["proof"]["client_completion"] for area in current["areas"] for row in area["requirements"]
                    if "client_completion" in row.get("proof", {}))
     assert (completion["workload_profile_sha256"], completion["requests"]) == (workload, 2)
+    assert completion["first_upload"] == {"maximum_delay_ms": upload_delay, "budget_ms": 1000}
     gate_history = h["plane"].plan_detail(auditor, h["app"], h["plan"].plan_id)["recorded_gate_checks"]
     assert [item["phase"] for item in gate_history] == ["stabilized", "before_activation"]
     assert gate_history[0]["authority_revision"] > gate_history[1]["authority_revision"]

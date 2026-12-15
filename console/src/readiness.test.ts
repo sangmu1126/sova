@@ -244,10 +244,22 @@ it("shows only current measured client completions within the registered budgets
         ...client_completion,
         fenced_intake,
         workload_profile_sha256: "a".repeat(64),
+        first_upload: { maximum_delay_ms: 250, budget_ms: 250 },
       },
     },
   });
   expect(() => readiness(f, now)).not.toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: {
+        ...client_completion,
+        workload_profile_sha256: "a".repeat(64),
+        first_upload: { maximum_delay_ms: 251, budget_ms: 250 },
+      },
+    },
+  });
+  expect(() => readiness(f, now)).toThrow();
   Object.assign(req, {
     proof: {
       ...proof,

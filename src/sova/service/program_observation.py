@@ -116,6 +116,9 @@ def _public_client_completion(artifact, availability):
         "write_pause_budget_ms": availability["max_write_admission_pause_ms"],
         **({"fenced_intake": observed["fenced_intake"]} if "fenced_intake" in observed else {}),
         **({"workload_profile_sha256": observed["workload_profile_sha256"]} if "workload_profile_sha256" in observed else {}),
+        **({"first_upload": {"maximum_delay_ms": observed["maximum_first_upload_delay_ms"],
+                             "budget_ms": availability["client_workload_profile"]["max_first_upload_delay_ms"]}}
+           if "maximum_first_upload_delay_ms" in observed else {}),
     }
 
 

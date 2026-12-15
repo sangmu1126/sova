@@ -288,6 +288,21 @@ export function ProgramReadiness({
                             /{" "}
                             {req.proof.client_completion.write_pause_budget_ms}
                             ms
+                            {req.proof.client_completion.first_upload && (
+                              <>
+                                <br />첫 전송 상한{" "}
+                                {
+                                  req.proof.client_completion.first_upload
+                                    .maximum_delay_ms
+                                }
+                                {" / "}
+                                {
+                                  req.proof.client_completion.first_upload
+                                    .budget_ms
+                                }
+                                ms
+                              </>
+                            )}
                             {req.proof.client_completion
                               .workload_profile_sha256 && (
                               <>

@@ -89,6 +89,40 @@ def _confirmed_fenced_intake(witness, reference, plan, admission_window, admitte
     return matched
 
 
+def _first_upload_delay_bound(journal, first, outcomes, scheduled):
+    if journal["scope"]["version"] != 2:
+        return None
+    offers, uploads = journal.get("offers"), journal.get("uploads")
+    if (type(offers) is not list or len(offers) > scheduled
+            or type(uploads) is not list or len(uploads) > len(journal["attempts"])):
+        raise ContractError("Invalid offer and transmission journal bounds")
+    offered = {row["request_id"]: row for row in offers}
+    sent = {row["attempt_id"]: row["sent_ns"] for row in uploads}
+    # A later retry's transport activity cannot complete the first-send proof.
+    if (len(offered) != len(offers) or len(sent) != len(uploads)
+            or set(offered) - {row["request_id"] for row in journal["requests"]}
+            or set(sent) - {row["attempt_id"] for row in journal["attempts"] if row["kind"] == "submit"}):
+        raise ContractError("Duplicate or unrelated transmission observations")
+    if len(offered) != scheduled or len(first) != scheduled:
+        return None
+    longest = 0
+    for request in journal["requests"]:
+        identity = request["request_id"]
+        offer, attempt = offered[identity], first.get(identity)
+        if attempt is None:
+            return None
+        key = attempt["attempt_id"]
+        if key not in sent or key not in outcomes:
+            return None
+        times = offer["offered_ns"], attempt["started_ns"], sent[key], outcomes[key]["ended_ns"]
+        if ((offer["clock_id"], attempt["clock_id"]) != (request["clock_id"], request["clock_id"])
+                or any(type(value) is not int or not 0 <= value < 2**63 for value in times)
+                or not times[0] <= times[1] <= times[2] <= times[3]):
+            raise ContractError("Initial transmission must match its offered slot and monotonic clock")
+        longest = max(longest, times[2] - times[0])
+    return (longest + 999_999) // 1_000_000
+
+
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
                             journal, database_readback, authority_effects, admission_window, availability,
                             fenced_intake=None):
@@ -155,6 +189,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     confirmed = measured["counts"]["confirmed_requests"]
     total_times = [row["total_completion_ms"] for row in measured["requests"]]
     entirely_measured = len(total_times) == scheduled and all(value is not None for value in total_times)
+    upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
+    upload_delay = _first_upload_delay_bound(journal, first, outcomes, scheduled) if upload_budget is not None else None
     # Raw journal and SELECT stay with the independent verifier. The artifact
     # carries a digest of these exact records and aggregate counters only.
     report = {
@@ -172,6 +208,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         fenced_confirmed = _confirmed_fenced_intake(fenced_intake, reference, plan, admission_window, admitted)
     if profile is not None:
         report["required_workload_profile"] = profile
+        if upload_budget is not None:
+            report["maximum_first_upload_delay_ms"] = upload_delay
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
     evidence = {
         "method": CLIENT_COMPLETION_METHOD,
@@ -184,13 +222,15 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     }
     if profile is not None:
         evidence["workload_profile_sha256"] = workload_profile_digest
+        if upload_budget is not None:
+            evidence["maximum_first_upload_delay_ms"] = upload_delay
     if minimum is not None:
         if fenced_intake is None or fenced_confirmed < minimum:
             return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
         evidence["method"] = FENCED_INTAKE_COMPLETION_METHOD
         evidence["fenced_intake"] = {"confirmed": fenced_confirmed, "fenced_at": fenced_intake["fenced_at"],
                                       "observed_at": fenced_intake["observed_at"]}
-    if not database_readback["complete"] or not entirely_measured:
+    if not database_readback["complete"] or not entirely_measured or (upload_budget is not None and upload_delay is None):
         return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
     passed = measured["data_integrity"] == "SATISFIED" and _within_client_completion_budget(evidence, availability)
     if not passed:
