@@ -81,8 +81,8 @@ class HttpsJwks:
 
 
 class RuntimeJourney(ServiceJourney):
-    def __init__(self, postgres_database, business, directory, *, forward_cdc=False):
-        super().__init__(postgres_database, business, directory, forward_cdc=forward_cdc)
+    def __init__(self, postgres_database, business, directory, *, forward_cdc=False, tenant=None):
+        super().__init__(postgres_database, business, directory, forward_cdc=forward_cdc, tenant=tenant)
         witness_dir = directory / "witness"
         witness_dir.mkdir(mode=0o700)
         self.settings = replace(self.settings, witness_for=lambda tenant: FileAuthorityWitness(
