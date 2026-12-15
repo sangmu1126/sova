@@ -117,3 +117,9 @@ DB 운영자는 기존 `sova.service.schema.apply`로 스키마를 적용하고 
 `dce40f9`에서 가입 대상 발급자의 Discovery·키 주소·서명 키의 결속과 허용된 발급자 주소의 범위를 다시 확인한다. 등록한 두 독립 Keycloak과 TLS 접점의 `d4ccffa` 시험 12개가 통과했다. 개인 Google 프로젝트에는 실제 발급 서명을 추가 요청하지 않았다. 원문은 `local-dev-records/sova-dec15-next.dGIJIc/oidc-independent`에 있다. 시험 XML과 전용 자원 회수 보고서의 SHA-256은 각각 `72af19e45dd35a4d6491998ba9d7e27b2b49d55f8fa05b90888518506a4426af`, `913507cf5993d812bf4419505e54ae7d1c3477aba720bd245ae3ef29b6806ace`다.
 
 `3a2399d`의 Chromium·Keycloak·HAProxy·독립 TLS PostgreSQL 시험에서는 정상 이전, 검증 근거가 불분명할 때의 중단, 별도 승인으로 복귀를 다시 확인했다. 브라우저 시험을 확장하면서 누락한 기존 시험 생성자의 테넌트 인자를 복구한 뒤 세 시험이 통과했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/issuer-browser-retry`의 세 실행 SHA-256은 `12cc720fe130950168d335a733552b90f3f25e49550e24378f3ab89214691d1a`, `2d6570baeb84dfc0a31c5fee7dd9fba3523f6187814b306819c440833794203b`, `1887b9bfa3ad0f7949e8dae541980a85579c7422cf8b576e2608551ffb656326`이다.
+
+### Azure 관리 활동을 같은 감사 원장에 기록
+
+`collect-cloud-audit --azure-token-file <개인 파일>`은 등록한 구독·리소스와 최대 하루의 활동 이력을 읽는다. 등록에는 기존 테넌트·앱·수집기와 환경별 실제 자원 매핑을 사용한다. Azure가 다음 페이지에 토큰만 반환해도 같은 API 버전·시간·리소스·선택 필드를 다시 사용한다. 전체 페이지가 등록 범위에 맞을 때 성공한 관리 활동을 정규화하며, 요청 원문·클레임·실제 경로는 원장에 적지 않는다. 관리 로그 조회의 완전성 판정은 계속 미확인이다. [Azure Activity Log 목록과 페이지 응답](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list?view=rest-monitor-2015-04-01)
+
+`7ce9eb8`의 합성 Azure 응답을 이용한 수집기와 CLI 시험 25개가 통과했다. 같은 고정본의 실제 TLS PostgreSQL에서는 지정 자원으로 등록·적재·중복 방지·별도 테넌트 배제를 확인했다. 핵심 회귀 302개가 통과했고 별도 실행 조건이 필요한 5개를 제외했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-activity-readiness-native/core/run.json`의 SHA-256은 `e4b9bd3b621d7ca7f54280b90f0d22a34436e2d4bef671f9a2c9011930a95061`이다. 이 시험에서 Azure 자원 생성과 실계정 호출은 없었다.

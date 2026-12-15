@@ -332,3 +332,11 @@ sova observe-azure-cost --registration azure-cost.json \
 등록 해시는 정규화 JSON의 SHA-256이다. ARM 등록에는 정확한 구독·자원 그룹·자원 ID와 만료 시각을 넣고, 조회 자격은 별도 파일에서 읽는다. 출력의 범위와 실행 ID는 콘솔의 `cross_cloud.billing_file` 등록과 일치해야 한다. 세전 비용은 공급자 통화를 유지하고 잠정으로 표시한다. 결과 없음이나 확인되지 않은 0은 금액 미확인으로 표시한다. 다른 자원·날짜·통화, 중복 날짜 또는 후속 페이지가 있으면 부분 합계를 발행하지 않는다. [Azure Cost Management 조회 API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2025-03-01)
 
 Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실제 청구 조회·리소스 생성 없이 정확한 소수 합계, 조회 범위, 페이지 거부와 콘솔 통화 표시를 확인했다.
+
+### 주문 접수 대기 상태 계측
+
+`python -m sova.qualification.order_intake_observer --config <파일>`은 하나의 등록 실행에서 접수 후 처리 중, 검토 필요, 확정 상태의 주문 수와 가장 오래된 처리 대기 시간을 읽는다. 설정에는 `tenant`, `run`, `intake`를 넣으며 `bind_order_intake_role(..., observe_only=True, dispatch=False)`로 등록한 별도 DB 로그인을 사용한다. 조회는 실제 행 보안이 적용된 TLS 주 서버에서만 실행한다. 주문 ID·금액·고객·영수증·등록 식별자는 계측 출력에 들어가지 않는다. [Prometheus 텍스트 형식](https://prometheus.io/docs/instrumenting/exposition_formats/)
+
+출력은 현재 주문 수의 게이지와 DB 관측 시각을 담는다. 예전 텍스트를 재사용하는 수집 환경에서는 `sova_order_intake_observed_timestamp_seconds`로 관측의 나이를 판정한다. 권한 누락·회수 또는 DB 오류가 발생하면 명령은 실패하고 지표를 발행하지 않는다. 지표의 0과 관측 실패는 별도로 처리한다. 수집기 설치와 경보 경로는 고객 배포에서 연결한다.
+
+`9cc050d`의 실제 TLS PostgreSQL에서 같은 실행의 처리 중 1건, 검토 필요 2건, 확정 1건을 명령으로 읽었다. 검토 필요에는 아직 명시적으로 상태가 바뀌지 않은 만료 주문이 포함됐다. 다른 실행의 주문은 집계에 포함되지 않았다. 다른 범위, 접수용 로그인, 추가 쓰기 권한이 생긴 관측 로그인, 등록을 회수한 로그인을 거부했다. 회귀 8개 통과와 전용 DB 회수를 확인했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/intake-queue-observer/status/run.json`의 SHA-256은 `682f2bd45d6263c7abccd0b273a292ee94cb38f9fe937ee25ac0663ca5b15d81`이다.

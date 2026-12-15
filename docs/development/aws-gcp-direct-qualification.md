@@ -87,3 +87,9 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 `8da1d4f`로 개인 서울 EC2에서 Compute Engine으로 주문 앱과 PostgreSQL을 전환한 뒤 EC2로 복귀했다. 실행 단계 15개에서 실제 시스템 상태를 읽어 확인했고 HTTPS 업무 검사 5개가 통과했다. 양방향의 데이터·시퀀스 지문이 일치했고, GCP에서 새로 받은 주문을 복귀한 AWS 앱에서 읽었다. 두 환경의 단일 업무 쓰기 주체와 인증 없는 요청의 거부를 확인했다.
 
 쓰기 차단 시작부터 경로 확인까지 이전 9.710초, 복귀 12.361초였다. 시험 수집기가 실제 HTTPS 요청 29회를 관측해 미확정 결과 0건을 기록했다. 이 구간과 표본은 해당 전용 시험의 관측치다. 전용 AWS·GCP 자원을 회수하고 부재를 재조회했다. 원문은 `local-dev-records/sova-dec15-production-BxRjzDff/cloud-direct-writer-guard.4gHV45/trial`에 있다. 실행 보고서와 관측 보고서 SHA-256은 각각 `764cad6e6513cb11fa2aba08d96628169d02c2996f3267c531983da1c4dd74ec`, `7b52870b17ad0c91f87bbb8da71e111ddda9a503603c98757430332a106ab8b7`이다.
+
+### 독립 승인 브라우저와 복귀 후 새 로그인
+
+`c6ab1da`에서 실제 EC2→Compute Engine 이전과 EC2 복귀를 브라우저에서 별도 승인했다. 실제 양쪽 앱, 별도의 DB 자격과 TLS, 두 차례 HAProxy 재시작을 확인했다. 이전 중 접수한 주문은 GCP에서 확정됐고 AWS 복귀 후에도 확인했다. 복귀 중 접수한 주문도 AWS에 한 건만 확정됐다. 이전측 자격을 목적지 DB에서, 목적지측 자격을 복귀한 DB에서 각각 거부했다. 브라우저의 최초 사용자 세션이 만료되어 마지막 화면 판정은 실패했다. 전용 AWS·GCP 자원 회수는 완료됐다. 실행·업무 보고서는 `local-dev-records/sova-dec15-next.dGIJIc/cloud-database-connect-fence/aws-to-gcp/browser`에 있으며 SHA-256은 각각 `9634279e677ca4965e25d314d085d5928189b5ee0df25a3e39c3b15af83ef5d3`, `7aabc4d136ebdf61eea263ffbd1193b40d1baf76fa4017cc68f2794da0700c59`다.
+
+`8ff1969`에서 기존 인증 시간 재설정 없이 작성자와 승인자가 새 브라우저 로그인 뒤 동일 복귀 계획을 읽게 했다. 별도 로컬 Chromium·Keycloak·HAProxy와 실제 TLS PostgreSQL 시험에서 네 차례 PKCE 로그인, 이전·복귀 각 한 번의 실행 접수, 복귀 결과와 주문 네 건을 확인했다. 로컬 실행의 첫 로그인은 그때까지 유효했다. 전용 DB와 인증 환경을 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/browser-return-new-login/local`의 실행·업무 보고서 SHA-256은 각각 `902e3d1ba38afe18eafe0adbb310b4b947dffc1166334d41083997354666b851`, `72ac1b76ba5e3cbc0b7df3bfceecfc3a38eb4f280d6489938e6ce7c6970df096`이다.
