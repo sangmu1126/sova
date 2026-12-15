@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import psycopg
 
-from handoff_drive import run_handoff
+from handoff_drive import local_budgets, run_handoff
 from managed_postgres import managed_business
 from postgres_business import TABLES
 from postgres_fixtures import registered_runtime_database
@@ -37,12 +37,15 @@ def handoff_to_local(remote, local, control, result):
     """Use the existing migration adapter and compare independently through both DBs."""
     world = managed_business(local, remote, uuid4().hex)
     try:
-        def availability(data):
-            data["spec"]["availability"]["max_write_admission_pause_ms"] = 60_000
-
         runtime = registered_runtime_database(control)
-        run = run_handoff(runtime, datetime.now(UTC) - timedelta(seconds=1), world, adjust=availability)
+        run = run_handoff(runtime, datetime.now(UTC) - timedelta(seconds=1), world, adjust=local_budgets)
+        result["handoff_state"] = str(run["record"].state)
         if run["record"].state != HandoffState.HANDOFF_COMPLETE:
+            result["handoff_failure"] = {
+                "reason": run["record"].reason, "held_from": run["record"].held_from,
+                "failed_obligations": [obligation for obligation, _ in run["observed"].get("failed", ())],
+                "observed_steps": sorted(key for key in run["observed"] if key not in {"failed", "uncertain"}),
+            }
             raise RuntimeError(f"Managed PostgreSQL handoff stopped in {run['record'].state}: {run['record'].reason}")
         probes = run["probes"]
         result["all_table_fingerprints_match"] = all(probes.content_equal(table)[0] for table, _ in TABLES)
