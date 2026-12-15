@@ -5,10 +5,17 @@ both this local fixture and the physical AWS/Linux VM qualification image.
 """
 
 from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 
+import httpx
 import uvicorn
 
 from sova.qualification.order_app import application as application, receipt as receipt
@@ -42,6 +49,61 @@ def serve(app, *, certificate=None, key=None, lifespan=False):
         sock.close()
         if thread.is_alive():
             raise RuntimeError("Loopback qualification server did not stop")
+
+
+@contextmanager
+def serve_intake_gateway(directory, *, origin, ca, certificate, key, tls, service_token, client_token,
+                         tenant, run, customer, intake):
+    """Exercise the installed gateway CLI as a distinct TLS process."""
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        listen = port.getsockname()[1]
+    entry = f"https://127.0.0.1:{listen}"
+
+    def write(name, value):
+        path = Path(directory) / name
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            file.write(value)
+        return str(path)
+
+    upstream_file = write("gateway-upstream.token", service_token)
+    client_file = write("gateway-client.token", client_token)
+    configuration = write("gateway.json", json.dumps({
+        "origin": origin, "ca_file": str(ca), "token_file": upstream_file, "client_token_file": client_file,
+        "tenant": tenant, "run": run, "client_customer": customer, "intake": intake,
+    }))
+    log_file = write("gateway.log", "")
+    command = [
+        sys.executable, "-m", "sova.qualification.order_gateway", "--config", configuration,
+        "--listen", str(listen), "--cert", str(certificate), "--key", str(key),
+    ]
+    with open(log_file, "a") as log:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 15
+            with httpx.Client(verify=tls, timeout=1, trust_env=False, follow_redirects=False) as client:
+                while process.poll() is None and time.monotonic() < deadline:
+                    try:
+                        response = client.get(entry + "/healthz")
+                        if response.status_code == 200 and response.json() == {"status": "ok"}:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError("Run-owned intake gateway did not start")
+            yield entry, process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                code = process.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                raise RuntimeError("Intake gateway did not shut down normally") from None
+            if code not in (0, -signal.SIGTERM):
+                raise RuntimeError("Intake gateway exited unexpectedly")
 
 
 def observe(business, database, journal):

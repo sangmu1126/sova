@@ -272,6 +272,8 @@ def main(argv=None):
                         help="Collect pending confirmations through the bounded status endpoint")
     parser.add_argument("--prewarm-intake-writers", action="store_true",
                         help="Measure established HTTPS writers after a health read on each test client")
+    parser.add_argument("--independent-intake-gateway", action="store_true",
+                        help="Run the deployed intake CLI in its own local HTTPS process")
     clients = parser.add_mutually_exclusive_group()
     clients.add_argument("--parallel-intake-clients", action="store_true",
                          help="Split the same arrival schedule between two process-local event loops")
@@ -314,8 +316,8 @@ def main(argv=None):
     if args.scanner_order_harbor and (not args.scanner_order_workload or not args.scanner_runtime
                                     or not (args.scanner_runtime / "order-harbor-binding.json").is_file()):
         parser.error("Order Harbor qualification requires the independently enrolled order artifact")
-    if args.prewarm_intake_writers and args.suite != "intake":
-        parser.error("Writer prewarming applies only to the intake suite")
+    if (args.prewarm_intake_writers or args.independent_intake_gateway) and args.suite != "intake":
+        parser.error("Writer prewarming and the independent intake gateway require the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
     linux_db = args.journey_linux_postgres
@@ -600,6 +602,7 @@ def main(argv=None):
         "intake_client_processes": intake_clients if args.suite == "intake" else None,
         "batch_intake_status": args.batch_intake_status if args.suite == "intake" else None,
         "prewarm_intake_writers": args.prewarm_intake_writers if args.suite == "intake" else None,
+        "independent_intake_gateway": args.independent_intake_gateway if args.suite == "intake" else None,
         "cloud_resources_created": False,
         "qualification_issued": False,
         "started_at": datetime.now(UTC).isoformat(),
@@ -877,6 +880,7 @@ def main(argv=None):
                              SOVA_TEST_SPLIT_STATUS_POOL="1" if args.split_status_pool else "0",
                              SOVA_TEST_BATCH_INTAKE_STATUS="1" if args.batch_intake_status else "0",
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
+                             SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
             if args.suite == "authority":
@@ -1242,6 +1246,8 @@ def main(argv=None):
                 and len(stopped) == 3
                 and proof["client_processes"] == intake_clients
                 and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
+                and proof["independent_intake_gateway"] is args.independent_intake_gateway
+                and proof["intake_gateway_cleaned_up"] is args.independent_intake_gateway
                 and proof.get("batch_status", False) is args.batch_intake_status
                 and report["offered_schedule_met"]
                 and proof["first_attempt_accepted"] == proof["confirmed"] == count

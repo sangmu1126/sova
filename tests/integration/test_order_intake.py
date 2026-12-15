@@ -29,7 +29,7 @@ from handoff_drive import local_budgets
 from handoff_support import admitted_handoff
 from postgres_business import Route, prepare as prepare_business
 from qualification_intake_client import observe_intake
-from qualification_orders import application, serve
+from qualification_orders import application, serve, serve_intake_gateway
 from qualification_postgres import INTAKE_LOAD_PROFILES, certificates
 from test_order_http_handoff import http_business as http_business, migrate, prepare
 
@@ -470,10 +470,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     capacity, completion_window = count + 40, 240
     use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
     split_status = use_intake_pool and os.environ.get("SOVA_TEST_SPLIT_STATUS_POOL") == "1"
+    separate_gateway = independent and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY") == "1"
     writer_connections = 4 if split_status else 8
-    intake, _ = intake_roles(tenant, run, capacity=capacity, window=completion_window,
-                            pool_connections=writer_connections if use_intake_pool else 0,
-                            status_pool_connections=4 if split_status else 0)
+    intake, intake_role = intake_roles(tenant, run, capacity=capacity, window=completion_window,
+                            pool_connections=writer_connections if use_intake_pool and not separate_gateway else 0,
+                            status_pool_connections=4 if split_status and not separate_gateway else 0)
     dispatch, dispatch_role = intake_roles(tenant, run, dispatch=True, capacity=capacity, window=completion_window)
     separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
@@ -595,11 +596,21 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     app = application(b, route, scope, service_token, database_sides=states)
     processes = []
     worker_logs = []
+    gateway_process = None
     with ExitStack() as stack:
         origin = stack.enter_context(serve(app, certificate=cert, key=key))
-        gateway = order_gateway(origin, ca_file=ca, bearer_token=service_token, tenant=tenant, run=run,
-                                client_token=browser_token, intake=intake, client_customer="load-test")
-        entry = stack.enter_context(serve(gateway, certificate=cert, key=key, lifespan=True))
+        if separate_gateway:
+            entry, gateway_process = stack.enter_context(serve_intake_gateway(
+                tmp_path, origin=origin, ca=ca, certificate=cert, key=key, tls=tls,
+                service_token=service_token, client_token=browser_token, tenant=tenant, run=run, customer="load-test",
+                intake={"dsn_file": str(tmp_path / intake_role), "capacity": capacity,
+                        "window_seconds": completion_window, "pool_connections": writer_connections if use_intake_pool else 0,
+                        "status_pool_connections": 4 if split_status else 0},
+            ))
+        else:
+            gateway = order_gateway(origin, ca_file=ca, bearer_token=service_token, tenant=tenant, run=run,
+                                    client_token=browser_token, intake=intake, client_customer="load-test")
+            entry = stack.enter_context(serve(gateway, certificate=cert, key=key, lifespan=True))
         if separate_dispatchers:
             token_path = tmp_path / "dispatch.token"
             token_path.touch(mode=0o600)
@@ -630,7 +641,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 timings, final = asyncio.run(observe_users(entry, origin))
             final_state, observed = changed.result(timeout=20)
         assert all(proc.poll() is None for proc in processes)
+        assert gateway_process is None or gateway_process.poll() is None
     assert all(proc.poll() is not None for proc in processes)
+    assert gateway_process is None or gateway_process.poll() is not None
     rows = committed_orders(b, "load-test")
     settled = {key: item["receipt"]["order_id"] for key, item in final.items() if item["state"] == "confirmed"}
     budgets = example_service_contract().document["spec"]["availability"]
@@ -706,7 +719,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "intake_db_connections_opened": intake_stats.get("connections_num"),
                "intake_db_pool_requests": intake_stats.get("requests_num"),
                "separate_status_pool": split_status,
-               "status_db_pool_requests": intake.status_pool.get_stats().get("requests_num") if split_status else None,
+               "status_db_pool_requests": (intake.status_pool.get_stats().get("requests_num")
+                                           if intake.status_pool is not None else None),
+               "independent_intake_gateway": gateway_process is not None,
+               "intake_gateway_cleaned_up": gateway_process is not None and gateway_process.poll() is not None,
                "pooled_dispatch_processes": pooled_workers,
                "confirmed": len(settled), "independent_database_rows": len(rows),
                "matching_receipt_ids": settled == {key: order_id for key, (order_id, _) in rows.items()},
