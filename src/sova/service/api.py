@@ -16,6 +16,7 @@ answers and its schema is the one this code expects.
 from datetime import timedelta
 import logging
 import re
+from threading import BoundedSemaphore
 import uuid
 
 from fastapi import Body, Depends, FastAPI, Header, Request
@@ -25,9 +26,10 @@ from sova.adapters.postgres_registrations import RegistrationConflict
 from sova.adapters.registration import registry_codec as codecs
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.ports.plans import RecordNotFound, RepositoryConflict
-from sova.service.auth import AuthenticationUnavailable, Unauthenticated
+from sova.service.auth import AuthenticationUnavailable, BearerAuthenticator, Unauthenticated
 from sova.service.control_plane import Forbidden, NotFound, PlanRequest
 from sova.service.http_boundary import RequestBodyBoundary
+from sova.service.plan_updates import PlanUpdateStream, marker, notifications
 
 log = logging.getLogger("sova.api")
 MAX_BODY = 1_048_576
@@ -36,6 +38,7 @@ MAX_BODY = 1_048_576
 def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=None, ai_text=None):
     app = FastAPI(title="Sova control plane", version="1", docs_url=None, redoc_url=None)
     app.add_middleware(RequestBodyBoundary,limit=MAX_BODY)
+    plan_stream_slots = BoundedSemaphore(8)
 
     @app.middleware("http")
     async def bounded(request: Request, call_next):
@@ -172,6 +175,31 @@ def create_app(plane, authenticate, *, ready=lambda: True, operational_reads=Non
     @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}")
     def plan_detail(application: str, plan: str, who=Depends(principal)):
         return plane.plan_detail(who,application,plan)
+
+    @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/updates")
+    def plan_updates(application: str, plan: str, authorization: str = Header(default=None),
+                     last_event_id: str | None = Header(default=None), who=Depends(principal)):
+        if last_event_id is not None and not re.fullmatch(r"[a-f0-9]{64}", last_event_id):
+            raise ContractError("Invalid cursor for plan updates")
+        live_identity = authenticate.stream_principal if isinstance(authenticate, BearerAuthenticator) else authenticate
+
+        def check_identity():
+            if live_identity(authorization) != who:
+                raise Forbidden("Plan stream identity changed")
+
+        check_identity()
+        initial = plane.plan_detail(who, application, plan)
+
+        def read():
+            check_identity()
+            detail = plane.plan_detail(who, application, plan)
+            if (detail["plan_digest"], detail["unit_digest"]) != (initial["plan_digest"], initial["unit_digest"]):
+                raise ContractError("Selected plan binding changed")
+            update = marker(detail, plane.status(who, application, initial["unit_digest"]))
+            check_identity()
+            return update
+
+        return PlanUpdateStream(notifications(read, last_event_id), plan_stream_slots)
 
     @app.get("/v1/tenants/{tenant}/applications/{application}/plans/{plan}/workload-map")
     def plan_topology(application: str, plan: str, who=Depends(principal)):

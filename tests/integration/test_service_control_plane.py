@@ -167,6 +167,71 @@ def test_a_handoff_goes_from_registration_to_admission_through_the_service(servi
     assert [h["actor"] for h in status["history"]] == [p[Role.OPERATOR].subject]
 
 
+@pytest.mark.postgres_tls
+def test_stream_reconnect_and_expiry_follow_actual_plan_authority(service, tmp_path, monkeypatch):
+    from time import time
+
+    import httpx
+    from oidc_fixture import AUDIENCE, ISSUER, Issuer
+    from qualification_orders import serve
+    from qualification_postgres import certificates
+    from sova.service import plan_updates
+    from sova.service.api import create_app
+    from sova.service.auth import BearerAuthenticator
+
+    s, people = service, service["people"]
+    plane, tenant, app = s["plane"], s["tenant"], s["app"]
+    register_everything(s)
+    compiled = plane.compile(people[Role.PLANNER], request_of(s["world"]))
+    assert compiled["status"] == "COMPILED"
+    feeds_complete(s, compiled)
+    root = f"/v1/tenants/{tenant}/applications/{app}"
+    path = root + "/plans/" + compiled["plan_id"]
+    issuer = Issuer()
+    skew = [0]
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks, clock=lambda: time() + skew[0])
+    valid = issuer.token(tenant, "auditor")
+    near_expiry = issuer.token(tenant, "auditor", exp=int(time()) + 12)
+    monkeypatch.setattr(plan_updates, "UPDATE_SECONDS", .05)
+    monkeypatch.setattr(plan_updates, "STREAM_SECONDS", 5.0)
+    certificates(tmp_path)
+
+    def change(lines):
+        cursor = next(line for line in lines if line.startswith("id: ")).removeprefix("id: ")
+        assert len(cursor) == 64 and next(lines) == "event: plan-update" and next(lines) == "data: {}"
+        assert next(lines) == ""
+        return cursor
+
+    with serve(create_app(plane, auth), certificate=tmp_path / "server/server.pem",
+               key=tmp_path / "server/server-key.pem") as origin:
+        import ssl
+
+        trust = ssl.create_default_context(cafile=str(tmp_path / "ca.pem"))
+        with httpx.Client(base_url=origin, verify=trust, trust_env=False, timeout=5) as caller:
+            assert caller.get(path + "/updates").status_code == 401
+            assert caller.get(path + "/updates", headers=issuer.token("foreign", "auditor")).status_code == 403
+            assert caller.get(path + "/updates", headers=issuer.token(tenant, "ai_invoker")).status_code == 403
+            assert caller.get(path + "/updates", headers=valid | {"Last-Event-ID": "wrong"}).status_code == 422
+            with caller.stream("GET", path + "/updates", headers=valid) as first:
+                assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+                assert first.headers["content-type"].startswith("text/event-stream")
+                events = first.iter_lines()
+                original = change(events)
+                plane.approve(people[Role.APPROVER], app, compiled["plan_id"], "stream-approval")
+                approved = change(events)
+                assert approved != original
+            with caller.stream("GET", path + "/updates", headers=near_expiry | {"Last-Event-ID": approved}) as resumed:
+                messages = resumed.iter_lines()
+                assert next(messages) == ": current" and next(messages) == ""
+                admission = plane.admit(people[Role.OPERATOR], app, "stream-approval")
+                assert change(messages) not in (approved, original)
+                read = caller.get(root + "/units/" + admission["unit_digest"], headers=valid)
+                assert read.json()["state"] == "SOURCE_ACTIVE"
+                skew[0] = 15
+                assert all(not line.startswith("id: ") for line in messages)
+            assert caller.get(path + "/updates", headers=near_expiry).status_code == 401
+
+
 def test_independent_protection_publication_and_signed_evidence_use_real_database(service):
     s, people = service, service["people"]
     register_everything(s)

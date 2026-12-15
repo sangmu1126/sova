@@ -109,6 +109,12 @@ class BearerAuthenticator:
             return self._keys.get(kid)
 
     def __call__(self, authorization):
+        return self._principal(authorization, expiry_skew=SKEW)
+
+    def stream_principal(self, authorization):
+        return self._principal(authorization, expiry_skew=0)
+
+    def _principal(self, authorization, *, expiry_skew):
         if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
             raise Unauthenticated("A bearer token is required")
         token = authorization[len("Bearer "):].strip()
@@ -144,7 +150,7 @@ class BearerAuthenticator:
         now, expires, issued = self.clock(), claims.get("exp"), claims.get("iat")
         not_before = claims.get("nbf", issued)
         if (type(expires) is not int or type(issued) is not int or type(not_before) is not int
-                or expires <= issued or expires <= now - SKEW
+                or expires <= issued or expires <= now - expiry_skew
                 or issued > now + SKEW or not_before > now + SKEW):
             raise Unauthenticated("The token is outside its lifetime")
         tenant = claims.get(self.tenant_claim)
