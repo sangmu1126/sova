@@ -244,7 +244,8 @@ def main(argv=None):
                         choices=("intake", "intake-status", "authority", "journey", "history", "ai-upgrade", "ai-model",
                                  "core", "scanned-runtime", "platform-sessions", "platform-exit", "recovery",
                                  "alert-delivery", "independence", "attachment-rotation", "attachment-browser", "ai-transport",
-                                 "consultation", "consultation-transition", "program", "collector", "subscription"),
+                                 "consultation", "consultation-transition", "consultation-wss",
+                                 "program", "collector", "subscription"),
                         default="intake")
     parser.add_argument("--split-status-pool", action="store_true",
                         help="Reserve four admission and four status connections instead of sharing eight")
@@ -329,7 +330,7 @@ def main(argv=None):
             parser.error(str(error))
         linux_app = {"manifest_digest": manifest, "build_receipt_sha256": receipt}
     if args.journey_haproxy or args.journey_haproxy_sha256:
-        if (args.suite != "journey" or not args.journey_haproxy or not args.journey_haproxy.is_absolute()
+        if (args.suite not in ("journey", "consultation-wss") or not args.journey_haproxy or not args.journey_haproxy.is_absolute()
                 or not args.journey_haproxy.is_file()
                 or not re.fullmatch(r"[a-f0-9]{64}", args.journey_haproxy_sha256 or "")):
             parser.error("An absolute HAProxy binary and exact SHA-256 are supported for browser journeys")
@@ -338,6 +339,7 @@ def main(argv=None):
                 parser.error("HAProxy binary differs from the qualification pin")
     suite_env, identity_owner, suite_timeout = {}, None, 270
     storage_ca = None
+    consultation_replication = args.suite in ("consultation-transition", "consultation-wss")
     if args.suite == "intake":
         tests = ("tests/integration/test_order_intake.py",)
         selector = ("logical-independent-servers or status_pool_saturation or pooled_intake_checks "
@@ -398,7 +400,26 @@ def main(argv=None):
                 "SOVA_TEST_CONSULTATION_BROWSER_NODE": str(args.browser_node),
             })
         else:
-            tests, selector, suite_timeout = ("tests/integration/test_consultation_data_transition.py",), None, 420
+            tests, selector, suite_timeout = ("tests/integration/test_consultation_data_transition.py",), "not websocket-browser", 420
+    elif args.suite == "consultation-wss":
+        from importlib.util import find_spec
+
+        if (not args.journey_haproxy or not args.browser_tools or not args.browser_node or not args.browser_executable
+                or not all(path.is_absolute() and path.is_file() for path in (
+                    args.browser_tools / "node_modules/playwright-core/index.mjs",
+                    args.browser_tools / "package-lock.json", args.browser_node, args.browser_executable))):
+            parser.error("Consultation WSS requires pinned local HAProxy, Node and Chromium")
+        if find_spec("websockets") is None:
+            parser.error("Install the project's locked demo dependencies for native WebSocket serving")
+        tests = ("tests/integration/test_consultation_data_transition.py",)
+        selector = "websocket-browser"
+        suite_env = {
+            "SOVA_TEST_CONSULTATION_WSS": "1",
+            "SOVA_TEST_WORKSPACE_HAPROXY": str(args.journey_haproxy),
+            "SOVA_TEST_CONSULTATION_BROWSER_TOOLS": str(args.browser_tools),
+            "SOVA_TEST_CONSULTATION_BROWSER_NODE": str(args.browser_node),
+            "SOVA_TEST_CONSULTATION_BROWSER_EXECUTABLE": str(args.browser_executable),
+        }
     elif args.suite == "ai-transport":
         tests = ("tests/integration/test_hosted_ai_text.py", "tests/integration/test_private_model_transport.py",
                  "tests/unit/test_ai_local_route.py")
@@ -515,7 +536,8 @@ def main(argv=None):
     report = {
         "suite": args.suite,
         "case": args.journey_case,
-        "runtime": "three independent PostgreSQL processes sharing one host" if args.suite in (
+        "runtime": "two independent PostgreSQL processes sharing one host" if consultation_replication else
+        "three independent PostgreSQL processes sharing one host" if args.suite in (
             "intake", "program", "authority", "journey", "subscription"
         )
         else "one PostgreSQL server with isolated fixture databases on the host",
@@ -547,7 +569,7 @@ def main(argv=None):
             report["s3_trust_sha256"] = file_digest(trust, "sha256").hexdigest()
     if identity_owner:
         report["identity_owner"] = identity_owner
-    if identity_owner or args.suite == "attachment-browser":
+    if identity_owner or args.suite in ("attachment-browser", "consultation-wss"):
         with args.browser_executable.open("rb") as executable:
             report["browser_executable_sha256"] = file_digest(executable, "sha256").hexdigest()
         report["browser_driver_lock_sha256"] = sha256((args.browser_tools / "package-lock.json").read_bytes()).hexdigest()
@@ -647,12 +669,19 @@ def main(argv=None):
         sources.append(repo / "tests/postgres_fixtures.py")
     if args.suite == "consultation-transition":
         report["openbao_sha256"] = args.openbao_sha256
+    if consultation_replication:
         sources.extend(sorted((repo / "examples/consultation").glob("*.py")))
         sources.extend(repo / "tests" / name for name in (
             "postgres_fixtures.py", "replication_support.py", "s3_fixtures.py",
             "integration/test_onprem_object_encryption.py",
         ))
         sources.append(repo / "examples/consultation/schema.sql")
+    if args.suite == "consultation-wss":
+        sources.extend(repo / "tests" / name for name in (
+            "qualification_consultation_websocket.py", "qualification_consultation_websocket.mjs",
+            "qualification_orders.py", "qualification_workspace_edge.py",
+        ))
+        sources.extend(repo / "examples/consultation/web" / name for name in ("index.html", "app.js", "style.css"))
     if args.suite in ("ai-transport", "ai-model"):
         sources.extend(repo / path for path in (
             "src/sova/adapters/ai_text_routes.py", "src/sova/service/ai_text.py",
@@ -706,6 +735,7 @@ def main(argv=None):
                 "subscription": ("control", "source", "target"),
                 "journey": ("control", "source", "target"),
                 "consultation-transition": ("control", "consultation-target"),
+                "consultation-wss": ("control", "consultation-target"),
                 "authority": ("control", "authority-source", "authority-target"),
             }.get(args.suite, ("control",))
             servers = {
@@ -783,7 +813,7 @@ def main(argv=None):
             if linux_app:
                 local["SOVA_TEST_WORKSPACE_LINUX_APP"] = json.dumps(linux_app | {"network": linux_network})
             target_monitor = None
-            if args.suite == "consultation-transition":
+            if consultation_replication:
                 target = servers["consultation-target"]
                 local.update(SOVA_TEST_SECOND_POSTGRES_DSN=target,
                              SOVA_TEST_POSTGRES_TLS_ROOT=str(root / "control"),
@@ -791,7 +821,7 @@ def main(argv=None):
             monitor = ClockWatch(servers["control"])
             monitor.start()
             try:
-                if args.suite == "consultation-transition":
+                if consultation_replication:
                     observer = ClockWatch(target)
                     observer.start()
                     target_monitor = observer
@@ -1018,6 +1048,12 @@ def main(argv=None):
                                 and report["target_clock_checks"]["passed"] and evidence.is_file())
             if evidence.is_file():
                 report["encrypted_consultation_transition_sha256"] = sha256(evidence.read_bytes()).hexdigest()
+        if args.suite == "consultation-wss":
+            evidence = output / "consultation-wss" / "browser.json"
+            report["passed"] = (report["passed"] and counts == {"tests": 1, "skipped": 0, "failures": 0, "errors": 0}
+                                and report["target_clock_checks"]["passed"] and evidence.is_file())
+            if evidence.is_file():
+                report["consultation_wss_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         if args.suite == "alert-delivery":
             receipts = {}
             for key, label in (("database", "application"), ("attachment", "attachment")):

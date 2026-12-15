@@ -1,8 +1,8 @@
-"""Controlled, actual PG data + app transition, not AWS/on-prem/HA qualification.
+"""Controlled PG and consultation transitions with an optional real TLS browser.
 
-One known app writer is fenced at the DB boundary. No arbitrary writer inventory,
-stable public ingress or continuous WebSocket session is claimed. Reverse recovery
-uses explicit fixture-owner SQL, not a product migration worker.
+One known app writer is fenced at the DB boundary. The browser profile uses a
+loopback HAProxy route and measures reconnects after each fence. The controller
+uses explicit fixture-owner SQL.
 """
 
 from contextlib import ExitStack
@@ -61,16 +61,19 @@ TABLES = tuple(
 
 
 @pytest.mark.parametrize(
-    ("separate_cluster", "encrypted_target"),
+    ("separate_cluster", "encrypted_target", "websocket_browser"),
     [
-        pytest.param(False, False, id="same-cluster"),
-        pytest.param(True, False, id="independent-clusters"),
-        pytest.param(True, True, id="independent-encrypted-destination"),
+        pytest.param(False, False, False, id="same-cluster"),
+        pytest.param(True, False, False, id="independent-clusters"),
+        pytest.param(True, True, False, id="independent-encrypted-destination"),
+        pytest.param(True, False, True, id="independent-websocket-browser"),
     ],
 )
 def test_committed_messages_files_and_sessions_survive_controlled_database_transition(
-    postgres_database, tmp_path, request, separate_cluster, encrypted_target
+    postgres_database, tmp_path, request, separate_cluster, encrypted_target, websocket_browser
 ):
+    if websocket_browser and os.environ.get("SOVA_TEST_CONSULTATION_WSS") != "1":
+        pytest.skip("Requires the registered native HAProxy and Chromium profile")
     base, _ = postgres_database
     target_base = (
         request.getfixturevalue("second_postgres_database")
@@ -156,6 +159,18 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         }
         committed = source.post(f"/api/rooms/{room}/messages", json=first)
         assert committed.status_code == 200
+        browser = None
+        if websocket_browser:
+            from examples.consultation.operator import invite as issue_invite
+            from qualification_consultation_websocket import consultation_browser
+
+            directory = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "consultation-wss"
+            directory.mkdir(mode=0o700)
+            with psycopg.connect(pair.dsns["source"], autocommit=True) as owner:
+                browser_invite = issue_invite(owner, "consultation", invite["user_id"],
+                                              datetime.now(UTC) + timedelta(minutes=2))
+            browser = stack.enter_context(consultation_browser(stores, objects, browser_invite, directory))
+            browser.wait("source-stream-ready")
         attachment = str(uuid4())
         file_data = b"synthetic customer attachment"
         assert (
@@ -227,6 +242,8 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         assert (
             source.post(f"/api/rooms/{room}/messages", json=pending).status_code == 503
         )
+        if browser:
+            browser.wait("source-stream-closed")
         boundary, plan = str(uuid4()), "b" * 64
         pair.barrier(boundary=boundary, plan=plan, epoch=2)
         report = pair.observe(boundary=boundary, plan=plan, epoch=2)
@@ -365,6 +382,9 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             target.post(f"/api/rooms/{room}/messages", json=pending).json()
             == written.json()
         )
+        if browser:
+            browser.switch("target")
+            browser.wait("target-stream-ready")
         with psycopg.connect(pair.dsns["target"]) as owner:
             assert (
                 owner.execute("SELECT count(*) FROM consultation.messages").fetchone()[
@@ -410,6 +430,8 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             ).status_code
             == 503
         )
+        if browser:
+            browser.wait("target-stream-closed")
         reverse_boundary = str(uuid4())
         reverse.barrier(boundary=reverse_boundary, plan="c" * 64, epoch=4)
         report = reverse.observe(boundary=reverse_boundary, plan="c" * 64, epoch=4)
@@ -492,6 +514,16 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         assert after_recovery.json()["sequence"] == "3"
         assert int(after_recovery.json()["id"]) > int(written.json()["id"])
         assert target.get("/health").status_code == 503
+        if browser:
+            browser.switch("source")
+            observation = browser.result()
+            assert observation["stream_sources"] == ["source", "target", "source"]
+            assert observation["resume_cursors"] == ["0", "1", "2"]
+            assert observation["displayed_messages"] == 4 and observation["post_recovery_submission"] == 200
+            confirmed = source.get(f"/api/rooms/{room}/messages").json()
+            assert confirmed[:3] == [committed.json(), written.json(), after_recovery.json()]
+            assert len(confirmed) == 4 and len({row["client_request_id"] for row in confirmed}) == 4
+            assert confirmed[-1]["content"] == "합성 상담: 브라우저에서 복귀 이후 확정"
         if encrypted_target and (directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS")):
             report = {
                 "distinct_postgres_servers": True,
