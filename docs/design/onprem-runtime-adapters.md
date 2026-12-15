@@ -95,6 +95,8 @@ Linux VM 등록에 이미지 내장 헬스체크가 있으면 실제 엔진 상�
 
 실행하려면 위 로컬 시험 입력에 `SOVA_TEST_AWS_NATIVE_ARTIFACTS`를 아직 없는 비공개 디렉터리로 지정하고, `PYTHONPATH`에 `infra/personal-journey`를 포함한다. 기존 EC2 Instance Connect 서비스 역할이 없는 계정에서 승인된 시험에 한해 `SOVA_TEST_AWS_NATIVE_ALLOW_TEMPORARY_EICE_ROLE=1`을 사용한다. 실행기는 계정과 전용 태그를 재확인한 뒤 자원을 생성한다. AWS 사용 요금이 발생할 수 있다.
 
+실행기는 전용 EC2 Instance Connect Endpoint가 준비되고 서브넷·VPC·보안 그룹의 결속이 확인된 후에만 EC2를 시작한다. 접속 준비가 늦거나 실패하면 실행기에서 정리 경로를 거친다. [AWS의 연결 엔드포인트 준비 상태](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-ec2-instance-connect-endpoints.html)
+
 성공이나 실패 뒤에는 실행 소유의 자원과 이 실행이 만든 임시 역할을 정리하고 부재를 다시 조회한다. 중단으로 정리 확인이 남았다면 `python infra/personal-journey/aws_native_trial.py --cleanup-only <비공개 실행 디렉터리>`로 동일 실행의 자원만 재조정한다. 운영 대상 변경, 퍼블릭 진입점, 지속적인 부하 및 제품 운영 승인 경로는 이 시험과 별도로 검증한다.
 
 ### 2026-12-05 개인 AWS 실측

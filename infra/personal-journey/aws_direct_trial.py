@@ -137,6 +137,26 @@ class AWSPeer:
             "vpc": [r["VpcId"] for r in api.describe_vpcs(Filters=self.filters)["Vpcs"]],
         }
 
+    def ready_endpoint(self, endpoint):
+        try:
+            rows = self.ec2.describe_instance_connect_endpoints(
+                InstanceConnectEndpointIds=[endpoint], Filters=self.filters)["InstanceConnectEndpoints"]
+        except ClientError as error:
+            if error.response["Error"]["Code"] != "InvalidInstanceConnectEndpointId.NotFound":
+                raise
+            return None
+        if not rows:
+            return None
+        if (len(rows) != 1 or rows[0]["InstanceConnectEndpointId"] != endpoint
+                or rows[0].get("OwnerId") != ACCOUNT):
+            raise RuntimeError("EC2 Instance Connect Endpoint identity differs")
+        row = rows[0]
+        if row["State"] == "create-in-progress":
+            return None
+        if row["State"] != "create-complete":
+            raise RuntimeError("EC2 Instance Connect Endpoint did not reach its owned ready state")
+        return row
+
     def provision(self, image, *, managed_database=False):
         api = self.ec2
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.key)],
@@ -181,6 +201,11 @@ ssh-keygen -A""")
         endpoint = api.create_instance_connect_endpoint(SubnetId=subnet, SecurityGroupIds=[groups["endpoint"]],
             PreserveClientIp=False, ClientToken=self.run_id, TagSpecifications=self.tags("instance-connect-endpoint")
         )["InstanceConnectEndpoint"]["InstanceConnectEndpointId"]
+        endpoint_ready = wait_for(lambda: self.ready_endpoint(endpoint), bool, seconds=480)
+        if (endpoint_ready["SubnetId"] != subnet or endpoint_ready["VpcId"] != vpc
+                or endpoint_ready.get("PreserveClientIp") is not False
+                or set(endpoint_ready["SecurityGroupIds"]) != {groups["endpoint"]}):
+            raise RuntimeError("EC2 Instance Connect Endpoint binding differs from the owned network")
         instance = api.run_instances(ImageId=image["ImageId"], InstanceType="t3.small",
             MinCount=1, MaxCount=1, ClientToken=self.run_id, UserData=user_data,
             InstanceInitiatedShutdownBehavior="terminate", CreditSpecification={"CpuCredits": "standard"},
@@ -212,11 +237,7 @@ ssh-keygen -A""")
         def read():
             if not any(row["InstanceId"] == instance for row in self.instances()):
                 raise RuntimeError("EC2 trial instance identity changed")
-            ep, = self.ec2.describe_instance_connect_endpoints(
-                InstanceConnectEndpointIds=[endpoint], Filters=self.filters)["InstanceConnectEndpoints"]
-            if ep["State"] == "create-failed":
-                raise RuntimeError("EC2 Instance Connect Endpoint creation failed")
-            if ep["State"] != "create-complete":
+            if self.ready_endpoint(endpoint) is None:
                 return None
             try:
                 output = self.ec2.get_console_output(InstanceId=instance, Latest=True).get("Output", "")

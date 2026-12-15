@@ -3,6 +3,7 @@
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -79,6 +80,43 @@ def test_read_only_preflight_reports_missing_eice_without_stopping_gcp_checks(ru
     with pytest.raises(RuntimeError, match="Instance Connect role is absent"):
         runner.run(tmp_path / "changes-not-authorized", "aws-to-gcp", "default")
     assert checks == ["gcp"]
+
+
+@pytest.mark.parametrize("state", ("create-in-progress", "create-failed"))
+def test_disposable_compute_waits_for_its_private_endpoint(runner, tmp_path, monkeypatch, state):
+    from aws_direct_trial import ACCOUNT
+
+    peer = object.__new__(runner.AWSPeer)
+    peer.name, peer.run_id, peer.filters = "owned-trial", "123456789abc", []
+    peer.key = tmp_path / "probe-key"
+    peer.key.with_suffix(".pub").write_text("ssh-ed25519 synthetic-public-key\n")
+    monkeypatch.setattr("aws_direct_trial.subprocess.run", lambda *_args, **_options: None)
+    ec2 = Mock()
+    peer.ec2 = ec2
+    ec2.create_vpc.return_value = {"Vpc": {"VpcId": "owned-vpc"}}
+    ec2.create_subnet.return_value = {"Subnet": {"SubnetId": "owned-subnet"}}
+    ec2.create_internet_gateway.return_value = {"InternetGateway": {"InternetGatewayId": "owned-igw"}}
+    ec2.describe_route_tables.return_value = {"RouteTables": [{"RouteTableId": "owned-routes"}]}
+    ec2.create_security_group.side_effect = [{"GroupId": "owned-instance-sg"}, {"GroupId": "owned-endpoint-sg"}]
+    ec2.describe_security_groups.return_value = {"SecurityGroups": [{"IpPermissionsEgress": []}]}
+    ec2.create_instance_connect_endpoint.return_value = {
+        "InstanceConnectEndpoint": {"InstanceConnectEndpointId": "owned-endpoint"}
+    }
+    ec2.describe_instance_connect_endpoints.return_value = {"InstanceConnectEndpoints": [
+        {"InstanceConnectEndpointId": "owned-endpoint", "OwnerId": ACCOUNT, "State": state}
+    ]}
+
+    def paused_wait(read, accepted, *, seconds):
+        assert seconds == 480 and not accepted(read())
+        raise RuntimeError("Observed private endpoint timeout")
+
+    monkeypatch.setattr("aws_direct_trial.wait_for", paused_wait)
+    message = "timeout" if state == "create-in-progress" else "owned ready state"
+    with pytest.raises(RuntimeError, match=message):
+        peer.provision({"ImageId": "disposable-ami", "RootDeviceName": "/dev/sda1"})
+    ec2.describe_instance_connect_endpoints.assert_called_once_with(
+        InstanceConnectEndpointIds=["owned-endpoint"], Filters=[])
+    ec2.run_instances.assert_not_called()
 
 
 def test_cleanup_preserves_a_service_role_created_by_another_session(runner):
