@@ -404,6 +404,8 @@ def _handoff_run_receipts(lifecycle, registrations, authority_for, application, 
             "workload_sha256": current.unit_digest,
             "source_environment_id": current.source_environment,
             "target_environment_id": current.target_environment,
+            "source_resource_id": program.source_scope.resource_id,
+            "target_resource_id": program.target_scope.resource_id,
             "contract_sha256": program.service_contract_digest,
         }
 

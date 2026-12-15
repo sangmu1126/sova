@@ -64,7 +64,9 @@ def placement_review(estimates, spec, contract, readiness_for, *, clock):
         return blocked | {"reason": "qualified_handoff_required"}
     if subject != {"workload_sha256": spec["workload_sha256"], "contract_sha256": contract.digest,
                    "source_environment_id": estimates["source_environment_id"],
-                   "target_environment_id": estimates["target_environment_id"]}:
+                   "target_environment_id": estimates["target_environment_id"],
+                   "source_resource_id": estimates["source_resource_id"],
+                   "target_resource_id": estimates["target_resource_id"]}:
         return blocked | {"reason": "workload_or_direction_changed"}
     expires = min(utc(datetime.fromisoformat(value)) for value in (
         estimates["valid_until"], readiness["expires_at"],
@@ -125,6 +127,7 @@ def read_cost_comparison(spec, scope, now, load):
         expires = min(q.valid_until for q in (source, target, transition))
         frame = {"state": "fresh" if now < expires else "historical", "kind": "estimated",
                  "source_environment_id": source.scope.environment_id, "target_environment_id": target.scope.environment_id,
+                 "source_resource_id": source.scope.resource_id, "target_resource_id": target.scope.resource_id,
                  "valid_until": expires.isoformat(), "record_sha256": fingerprint, "authorizes_execution": False}
         if now >= expires:
             return frame

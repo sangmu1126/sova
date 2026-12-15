@@ -523,14 +523,14 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
         return [{"category": category, "amount": price, "source_ref": "controlled-estimate",
                  "source_sha256": "e" * 64} for category in categories]
 
-    def quote(environment, price):
-        return quote_dates | {"environment_id": environment, "resource_id": "orders",
+    def quote(environment, price, resource):
+        return quote_dates | {"environment_id": environment, "resource_id": resource,
                               "allocation_ref": "controlled-quote", "items": items(COST_CATEGORIES, price)}
 
-    def cost_review(workload):
+    def cost_review(workload, *, target_resource="orders"):
         raw = {"version": 1, "tenant_id": h["tenant"], "application_id": h["app"], "currency": "USD",
                "period_hours": "1", "workload_sha256": workload, "slo_sha256": objectives,
-               "source": quote(source, "5"), "target": quote(target, "3"),
+               "source": quote(source, "5", "orders"), "target": quote(target, "3", target_resource),
                "transition": quote_dates | {"source_environment_id": source, "target_environment_id": target,
                                            "items": items(TRANSITION_CATEGORIES, "2")}}
         raw_bytes = json.dumps(raw).encode()
@@ -547,6 +547,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
 
     assert cost_review(h["unit"])["status"] == "candidate"
     assert cost_review("a" * 64)["reason"] == "workload_or_direction_changed"
+    assert cost_review(h["unit"], target_resource="other-orders")["reason"] == "workload_or_direction_changed"
     review = open_hold("program-review")
     assert report()["reason"] == "active_security_hold"
     assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
