@@ -74,7 +74,7 @@ def capture_service_level_window(args, *, now):
     return {"window": summary, "signed": False, "authorizes_execution": False}
 
 
-def service_level_artifact(args, *, now):
+def read_service_level(args, *, now):
     from sova.adapters.kubernetes.https import private_text
     from sova.domain import post_change_slo
     from sova.domain.migration_program import bind_program_observation
@@ -89,7 +89,7 @@ def service_level_artifact(args, *, now):
     post_change_slo.check_observation(observed, policy, source_environment=program.source_scope.environment_id,
         target_environment=program.target_scope.environment_id, program_issued_at=program.issued_at, observed_at=now)
     artifact = bind_program_observation(program, contract.fingerprint, post_change_slo.OBLIGATION, observed, run=reference.run)
-    return {"artifact": artifact, "signed": False, "authorizes_execution": False}
+    return program, artifact
 
 
 def read_retained_restore(args, *, now):
@@ -120,7 +120,7 @@ def read_retained_restore(args, *, now):
     return program, artifact, expiry
 
 
-def sign_retained_restore(args, *, now):
+def sign_program_artifact(args, program, artifact, *, channel, observed_at, expires, now):
     from uuid import uuid4
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -128,33 +128,47 @@ def sign_retained_restore(args, *, now):
     from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
     from sova.adapters.kubernetes.https import private_text
     from sova.adapters.local_output import new_owned_output
-    from sova.domain import retained_restore
     from sova.domain.contracts import ContractError, canonical_json, utc
     from sova.domain.evidence import EvidenceRecord, VerificationResult
 
-    program, artifact, expiry = read_retained_restore(args, now=now)
     obligation = next((item.obligation for item in program.requirements
-                       if item.obligation.obligation_id == retained_restore.OBLIGATION), None)
-    if (obligation is None or obligation.verifier_version != retained_restore.VERIFIER
+                       if item.obligation.obligation_id == channel.OBLIGATION), None)
+    if (obligation is None or obligation.verifier_version != channel.VERIFIER
             or obligation.scope != program.target_scope
             or dict(program.verifier_issuers).get(obligation.verifier_version) != args.issuer
             or not 1 <= args.valid_minutes <= 60):
-        raise ContractError("Independent issuer, target restore channel and bounded validity required")
-    observed = utc(datetime.fromisoformat(artifact["observation"]["verified_at"]))
-    valid_until = min(expiry, observed + timedelta(minutes=args.valid_minutes))
-    if now >= valid_until:
-        raise ContractError("Measured restore is outside the verifier's allowed lifetime")
+        raise ContractError("Independent issuer, exact target channel and bounded validity required")
+    observed = utc(datetime.fromisoformat(observed_at))
+    valid_until = min(expires, observed + timedelta(minutes=args.valid_minutes))
+    if not program.issued_at <= observed <= now < valid_until:
+        raise ContractError("The measured observation is outside the verifier's allowed lifetime")
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_text(args.key_file, limit=128).strip()))
     signer = Ed25519EvidenceSigner(key, issuer_id=args.issuer, key_id=args.key_id)
     fingerprint = sha256(canonical_json(artifact, limit=65536).encode()).hexdigest()
-    record = EvidenceRecord("restore-" + uuid4().hex, obligation.obligation_id, obligation.scope, program.revisions,
+    record = EvidenceRecord("observation-" + uuid4().hex, obligation.obligation_id, obligation.scope, program.revisions,
                             obligation.verifier_version, observed, valid_until, VerificationResult.PASS,
-                            retained_restore.METHOD, fingerprint)
+                            channel.METHOD, fingerprint)
     signed = {"envelope": signer.sign(record, issued_at=now).document, "artifact": artifact}
-    with new_owned_output(args.output, label="Signed restore observation") as output:
+    with new_owned_output(args.output, label="Signed program observation") as output:
         output.write((canonical_json(signed, limit=131072) + "\n").encode())
     return {"evidence_id": record.evidence_id, "artifact_sha256": fingerprint, "valid_until": valid_until.isoformat(),
             "signed": True, "authorizes_execution": False}
+
+
+def sign_retained_restore(args, *, now):
+    from sova.domain import retained_restore
+
+    program, artifact, expiry = read_retained_restore(args, now=now)
+    return sign_program_artifact(args, program, artifact, channel=retained_restore,
+                                 observed_at=artifact["observation"]["verified_at"], expires=expiry, now=now)
+
+
+def sign_service_level(args, *, now):
+    from sova.domain import post_change_slo
+
+    program, artifact = read_service_level(args, now=now)
+    return sign_program_artifact(args, program, artifact, channel=post_change_slo,
+                                 observed_at=artifact["observation"]["after"]["ended_at"], expires=program.valid_until, now=now)
 
 
 def main(argv=None):
@@ -164,24 +178,26 @@ def main(argv=None):
     report.add_argument("--journal", type=Path, required=True)
     report.add_argument("--observation", type=Path, required=True)
     slo = sub.add_parser("post-change-slo", help="Prepare an unsigned observation from two pinned private request reports")
+    signed_slo = sub.add_parser("sign-post-change-slo", help="Sign independently measured HTTPS windows offline")
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
     restore = sub.add_parser("retained-restore-observation", help="Prepare an unsigned observation for a pinned restore report")
     signed_restore = sub.add_parser("sign-retained-restore-observation", help="Sign a pinned restore report offline")
     for field in ("program", "contract", "run-binding"):
-        for input_parser in (slo, capture, restore, signed_restore):
+        for input_parser in (slo, signed_slo, capture, restore, signed_restore):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    signed_restore.add_argument("--key-file", type=Path, required=True)
-    signed_restore.add_argument("--issuer", required=True)
-    signed_restore.add_argument("--key-id", required=True)
-    signed_restore.add_argument("--valid-minutes", type=int, default=30)
-    signed_restore.add_argument("--output", type=Path, required=True)
-    for field in ("source-report", "target-report"):
-        slo.add_argument("--" + field, type=Path, required=True)
-    for phase in ("source", "target"):
-        slo.add_argument("--" + phase + "-report-sha256", required=True)
+    for signed_parser in (signed_restore, signed_slo):
+        signed_parser.add_argument("--key-file", type=Path, required=True)
+        signed_parser.add_argument("--issuer", required=True)
+        signed_parser.add_argument("--key-id", required=True)
+        signed_parser.add_argument("--valid-minutes", type=int, default=30)
+        signed_parser.add_argument("--output", type=Path, required=True)
+    for slo_parser in (slo, signed_slo):
+        for phase in ("source", "target"):
+            slo_parser.add_argument("--" + phase + "-report", type=Path, required=True)
+            slo_parser.add_argument("--" + phase + "-report-sha256", required=True)
     for field in ("probe", "ca-file", "output"):
         capture.add_argument("--" + field, type=Path, required=True)
     capture.add_argument("--bearer-token-file", type=Path)
@@ -191,8 +207,9 @@ def main(argv=None):
     journal = None
     try:
         if args.command == "post-change-slo":
-            artifact = service_level_artifact(args, now=datetime.now(UTC))
-            print(json.dumps(artifact, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            _, artifact = read_service_level(args, now=datetime.now(UTC))
+            summary = {"artifact": artifact, "signed": False, "authorizes_execution": False}
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command == "measure-slo-window":
             observed = capture_service_level_window(args, now=datetime.now(UTC))
@@ -205,6 +222,10 @@ def main(argv=None):
             return 0
         if args.command == "sign-retained-restore-observation":
             signed = sign_retained_restore(args, now=datetime.now(UTC))
+            print(json.dumps(signed, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "sign-post-change-slo":
+            signed = sign_service_level(args, now=datetime.now(UTC))
             print(json.dumps(signed, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         with args.observation.open("rb") as f:

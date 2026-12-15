@@ -203,9 +203,19 @@ def prepare_program(service, registry, request, now):
     requirements = program.requirements + (ProgramRequirement(MigrationArea.MIGRATION, client_evidence, "Independent client receipts"),)
     signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="program-verifier", key_id="program-key")
     issuers = {item.obligation.verifier_version: signer.issuer_id for item in requirements}
+    if "post_change_slo" in world["contract"].document["spec"]["availability"]:
+        slo_key = Ed25519PrivateKey.generate()
+        slo_signer = Ed25519EvidenceSigner(slo_key, issuer_id="service-level-observer", key_id="service-level-key")
+        issuers[post_change_slo.VERIFIER] = slo_signer.issuer_id
+        service["slo_verifier"] = slo_signer, slo_key
+        slo_trust = VerifierTrust(slo_signer.issuer_id, slo_signer.key_id, slo_signer.public_key_hex, (target,),
+                                  (post_change_slo.VERIFIER,), now - timedelta(seconds=2), deadline)
+        registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, slo_trust, "security-requester",
+                                             "security-approver", "Independent HTTPS measurement verifier", now, deadline))
     program = replace(program, requirements=requirements, run_digest=program_run_digest(run),
                       verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=world["contract"].fingerprint)
-    trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,), tuple(issuers),
+    trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
+                          tuple(version for version, issuer in issuers.items() if issuer == signer.issuer_id),
                           now - timedelta(seconds=2), deadline)
     registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, trust, "security-requester",
                                          "security-approver", "Independent program verifier", now, deadline))
@@ -243,7 +253,8 @@ def publish_program_proofs(h, *, include, client_observation=None, service_level
         record = EvidenceRecord("fixture-" + uuid4().hex, ob.obligation_id, ob.scope, program.revisions,
                                 ob.verifier_version, at, program.valid_until, result, "qualification-observation",
                                 sha256(observation_text(artifact).encode()).hexdigest())
-        envelope = signer.sign(record, issued_at=at)
+        producer = h["slo_verifier"][0] if ob.obligation_id == post_change_slo.OBLIGATION and "slo_verifier" in h else signer
+        envelope = producer.sign(record, issued_at=at)
         h["plane"].publish_migration_observation(h["people"][Role.ATTESTOR], h["app"], profile,
                                                 {"envelope": envelope.document, "artifact": artifact})
     return profile
@@ -602,9 +613,44 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
                            client_observation=(mismatched_fence, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
-    profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
-                                     client_observation=(real_receipt, VerificationResult.PASS),
-                                     service_level=(qualified_slo, VerificationResult.PASS))
+    profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
+                                     and ob.obligation_id != post_change_slo.OBLIGATION,
+                                     client_observation=(real_receipt, VerificationResult.PASS))
+
+    def publish_actual_slo(after, raw):
+        from oidc_fixture import AUDIENCE, ISSUER, Issuer
+        from sova.service.auth import BearerAuthenticator
+
+        files = tmp_path / ("slo-publication-" + uuid4().hex)
+        files.mkdir(mode=0o700)
+        publisher, key = h["slo_verifier"]
+        key_file, output = files / "offline-key", files / "signed-slo.json"
+        key_file.touch(mode=0o600)
+        key_file.write_text(key.private_bytes_raw().hex())
+        target_file = private_file(files / "measurement.json", raw.decode())
+        arguments = cli_args[1:].copy()
+        arguments[arguments.index("--target-report") + 1] = str(target_file)
+        command = ["sign-post-change-slo", *arguments, after["report_sha256"], "--key-file", str(key_file),
+                   "--key-id", publisher.key_id, "--issuer", publisher.issuer_id, "--output", str(output)]
+        try:
+            assert qualification_cli(command) == 0
+        finally:
+            key_file.unlink(missing_ok=True)
+        summary = json.loads(capsys.readouterr().out)
+        assert summary["signed"] is True and summary["authorizes_execution"] is False
+        signed = json.loads(output.read_text())
+        assert signed["envelope"]["evidence"]["observed_at"] == after["ended_at"]
+        issuer = Issuer()
+        authenticate = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+        url = f"/v1/tenants/{h['tenant']}/applications/{h['app']}/migration-observations"
+        with TestClient(create_app(h["plane"], authenticate, operational_reads=profile)) as api:
+            first = api.post(url, headers=issuer.token(h["tenant"], "attestor"), json=signed)
+            assert first.status_code == 201 and first.json()["evidence_id"] == summary["evidence_id"]
+            assert api.post(url, headers=issuer.token(h["tenant"], "attestor"), json=signed).json() == first.json()
+
+    after_slo, after_raw = measure("target", program.target_scope)
+    qualified_slo = service_level_observation(policy, before_slo, after_slo)
+    publish_actual_slo(after_slo, after_raw)
     auditor = h["people"][Role.AUDITOR]
     def report():
         return h["plane"].migration_readiness(auditor, h["app"], profile)["report"]["run_verification"]
@@ -676,10 +722,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(postgres_d
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, verdict))
     assert report()["reason"] == "evidence_predates_hold_release"
-    after_release, _ = measure("target", program.target_scope)
-    fresh_slo = service_level_observation(policy, before_slo, after_release)
-    publish_program_proofs(h, include=lambda ob: ob.obligation_id == post_change_slo.OBLIGATION,
-                           service_level=(fresh_slo, VerificationResult.PASS), observed_at=datetime.now(UTC))
+    after_release, fresh_raw = measure("target", program.target_scope)
+    publish_actual_slo(after_release, fresh_raw)
     assert report()["status"] == "verified"
     publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(missing, VerificationResult.UNKNOWN))
