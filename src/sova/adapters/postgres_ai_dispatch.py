@@ -50,21 +50,23 @@ class PostgresAIDispatch:
             ).fetchone()
             if duplicate:
                 raise RepositoryConflict("AI request already reserved")
-            used, reserved_tokens, reserved_input_bytes, unresolved = conn.execute(
+            used, reserved_tokens, reserved_input_bytes, unresolved, budgeted_at = conn.execute(
                 """WITH time AS MATERIALIZED (
                        SELECT clock_timestamp() AS now
                    ), bounds AS (
-                       SELECT date_trunc('day', now, 'UTC') AS day, now - interval '60 seconds' AS recent FROM time
+                       SELECT now, date_trunc('day', now, 'UTC') AS day, now - interval '60 seconds' AS recent FROM time
                    )
                    SELECT count(*) FILTER (WHERE d.reserved_at>=b.day),
                           coalesce(sum(coalesce(d.reserved_output_tokens,512))
                               FILTER (WHERE d.reserved_at>=b.day), 0),
                           coalesce(sum(coalesce(d.reserved_input_bytes,%s))
                               FILTER (WHERE d.reserved_at>=b.day), 0),
-                          count(*) FILTER (WHERE d.reserved_at>=b.recent AND v.request_id IS NULL)
-                   FROM sova_control.ai_text_dispatches d CROSS JOIN bounds b
-                   LEFT JOIN sova_control.ai_text_validations v USING (tenant_id,application_id,request_id)
-                   WHERE d.tenant_id=%s AND d.application_id=%s AND d.reserved_at>=least(b.day,b.recent)""",
+                          count(*) FILTER (WHERE d.reserved_at>=b.recent AND v.request_id IS NULL), b.now
+                   FROM bounds b LEFT JOIN sova_control.ai_text_dispatches d
+                     ON d.tenant_id=%s AND d.application_id=%s AND d.reserved_at>=least(b.day,b.recent)
+                   LEFT JOIN sova_control.ai_text_validations v
+                     ON (v.tenant_id,v.application_id,v.request_id)=(d.tenant_id,d.application_id,d.request_id)
+                   GROUP BY b.now""",
                 (MAX_RESERVED_INPUT_BYTES, *key),
             ).fetchone()
             if used >= daily_limit:
@@ -78,10 +80,10 @@ class PostgresAIDispatch:
             conn.execute(
                 """INSERT INTO sova_control.ai_text_dispatches
                 (tenant_id,application_id,request_id,environment_id,endpoint_id,policy_digest,deployment_revision,
-                 reserved_output_tokens,reserved_input_bytes)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 reserved_output_tokens,reserved_input_bytes,reserved_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (*key, request_id, scope.environment_id, endpoint.endpoint_id, policy.fingerprint,
-                 endpoint.deployment_revision, output_tokens, input_bytes),
+                 endpoint.deployment_revision, output_tokens, input_bytes, budgeted_at),
             )
 
     def current_dispatch_time(self, scope, *, request_id, endpoint, policy):

@@ -46,6 +46,29 @@ class JSONResponseStream(httpx.AsyncByteStream):
         yield json.dumps(self.value).encode()
 
 
+def test_ai_reservation_timestamp_matches_the_daily_budget_calculation(postgres_database):
+    from types import SimpleNamespace
+
+    dsn, role = postgres_database
+    scope = ResourceScope("tenant-ai-budget-stamp", APP, ENV, ROUTE)
+    with psycopg.connect(dsn) as owner:
+        # An old default models a write placed on a different UTC day from the
+        # budget calculation. The runtime must supply its own decision time.
+        owner.execute("""ALTER TABLE sova_control.ai_text_dispatches ALTER COLUMN reserved_at
+                      SET DEFAULT (clock_timestamp() - interval '1 day')""")
+
+    ledger = PostgresAIDispatch(lambda: psycopg.connect(dsn, user=role))
+    endpoint = SimpleNamespace(endpoint_id=ROUTE, deployment_revision="b" * 64)
+    policy = SimpleNamespace(fingerprint="a" * 64)
+    limits = {"endpoint": endpoint, "policy": policy, "daily_limit": 1}
+    ledger.reserve(scope, request_id="first-reservation", **limits)
+    receipt = ledger.read_receipt(scope, "first-reservation")
+    assert datetime.fromisoformat(receipt["reserved_at"]) >= datetime.now(UTC) - timedelta(seconds=10)
+    with pytest.raises(ContractError, match="daily dispatch limit"):
+        ledger.reserve(scope, request_id="second-reservation", **limits)
+    assert ledger.read_receipt(scope, "second-reservation") is None
+
+
 def route_document(transport, now, *, deployment_sha256, evidence_sha256, provider="vllm", tenant=TENANT):
     rules = {str(phase): ["fixture-zone"] for phase in DataPhase}
     return {"daily_dispatch_limit": 2, "routes": [{
@@ -341,7 +364,7 @@ def test_ai_security_hold_blocks_both_environments_and_suppresses_an_in_flight_r
     initial["routes"].append(second)
     settings.write_text(json.dumps(initial))
     ledger = PostgresAIDispatch(connect)
-    hosted = HostedTextAI(str(settings), ledger=ledger)
+    hosted = HostedTextAI(str(settings), ledger=ledger, clock=lambda: datetime.now(UTC))
     actor = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
     holds = PostgresSecurityHolds(connect, tenant_id=tenant)
     revisions = RevisionSet(*("a" * 64,) * 4)
