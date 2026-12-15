@@ -24,8 +24,10 @@ from sova.application.migration_phases import (
 from sova.domain.contracts import ContractError, digest, identifier
 from sova.domain.evidence import EvidenceRecord, VerificationResult, evaluate_gate
 from sova.domain.json_documents import json_document
-from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest
-from sova.domain import post_change_slo
+from sova.domain.migration_program import (
+    CLIENT_COMPLETION_VERIFIER, matches_program_observation, program_run_digest, require_program_policy_observation,
+)
+from sova.domain import post_change_slo, retained_restore, telemetry_window
 from sova.ports.plans import RecordNotFound, RepositoryConflict
 
 
@@ -147,10 +149,11 @@ class PostgresMigrationProgramRepository:
             and due[record.obligation_id].verifier_version == CLIENT_COMPLETION_VERIFIER
             and record.result == VerificationResult.PASS
         }
+        policy_obligations = {post_change_slo.OBLIGATION, retained_restore.OBLIGATION, telemetry_window.OBLIGATION}
         app = binding.plan.application_id
         rows = conn.execute("""SELECT x.id, x.obligation_id, x.artifact_digest, h.digest, o.document,
                 CASE WHEN x.obligation_id = ANY(%s::text[]) THEN
-                    r.canonical::jsonb #> '{spec,availability}' END
+                    r.canonical::jsonb #> '{spec}' END
                 FROM jsonb_to_recordset(%s::jsonb) AS x(id text, obligation_id text, artifact_digest text)
                 JOIN sova_control.registration_heads h ON h.tenant_id=%s AND h.subject_id=%s
                     AND h.kind='service_contract'
@@ -159,12 +162,13 @@ class PostgresMigrationProgramRepository:
                 JOIN sova_control.evidence_observations o ON o.tenant_id=h.tenant_id
                     AND o.application_id=h.subject_id AND o.artifact_digest=x.artifact_digest
                     AND o.obligation_id=x.obligation_id""",
-            (sorted(receipts_due | {post_change_slo.OBLIGATION}), Jsonb(refs), self.tenant_id, app)).fetchall()
+            (sorted(receipts_due | policy_obligations), Jsonb(refs), self.tenant_id, app)).fetchall()
         program_sha256 = binding.program.fingerprint
         if len(rows) != len(refs):
             raise ContractError("Migration evidence is not bound to the current program and service contract")
-        runs, service_levels = [], []
-        for evidence_id, obligation, artifact_digest, contract, artifact, availability in rows:
+        runs, service_levels, freshness_policy = [], [], []
+        for evidence_id, obligation, artifact_digest, contract, artifact, spec in rows:
+            availability = spec["availability"] if spec is not None else None
             document = json_document(artifact, 65536)
             if ((binding.program.service_contract_digest is not None and contract != binding.program.service_contract_digest)
                     or sha256(artifact.encode()).hexdigest() != artifact_digest
@@ -174,9 +178,13 @@ class PostgresMigrationProgramRepository:
                     )):
                 raise ContractError("Migration evidence is not bound to the current program and service contract")
             record = due_records[evidence_id]
+            if obligation in policy_obligations:
+                require_program_policy_observation(record, binding.program, spec, document["observation"], captured_after=None)
             if post_change_slo.applies(record, availability):
-                post_change_slo.require_bound_observation(record, binding.program, availability, document["observation"])
                 service_levels.append(document["observation"])
+            if ((obligation == retained_restore.OBLIGATION and retained_restore.applies(record, spec["operations"]))
+                    or (obligation == telemetry_window.OBLIGATION and telemetry_window.applies(record, availability))):
+                freshness_policy.append((record, spec, document["observation"]))
             runs.append(document.get("run"))
         run = runs[0]
         if any(value != run for value in runs):
@@ -188,9 +196,13 @@ class PostgresMigrationProgramRepository:
         if service_levels:
             if cutover_at is None or any(not post_change_slo.brackets_cutover(item, cutover_at) for item in service_levels):
                 raise ContractError("Service level windows must bracket the verified cutover phase")
+        if service_levels or freshness_policy:
             holds, released_at = security_hold_snapshot(conn, self.lifecycle, app)
             if holds or any(not post_change_slo.captured_after_release(item, released_at) for item in service_levels):
-                raise ContractError("Service level windows must reflect the current security hold state")
+                raise ContractError("Policy observations must reflect the current security hold state")
+            if released_at is not None:
+                for record, spec, observation in freshness_policy:
+                    require_program_policy_observation(record, binding.program, spec, observation, captured_after=released_at)
         return run_digest
 
     def _require_operation_run(self, conn, binding, operation_id, run):

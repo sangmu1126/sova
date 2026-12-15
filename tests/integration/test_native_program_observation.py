@@ -30,7 +30,7 @@ from sova.application.migration_phases import MigrationPhase, PhaseAction, compi
 from sova.domain import retained_restore
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
-from sova.domain.governance import SecurityHold
+from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.migration_program import (
     CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, program_run_digest,
     six_area_program,
@@ -426,6 +426,29 @@ def test_native_readiness_requires_retained_restore_evidence_from_this_run(servi
         PostgresEvidenceObservations(service["connect"], tenant_id=tenant).record(app, retained_restore.OBLIGATION, raw)
         PostgresSignedEvidence(service["connect"], tenant_id=tenant).save_envelope(stale)
         assert read()["result"] == "unknown"
+
+    step = PlanStep("switch", target, "test-ingress", "set_ingress", '{"blocked":true}', "readback")
+    actions = (PhaseAction(step.adapter_id, step.action, MigrationPhase.CUTOVER),)
+    phase = compile_migration_phase(program, MigrationPhase.CUTOVER, plan_id="retained-restore-cutover", created_by="planner",
+                                   steps=(step,), action_registry=actions, valid_until=valid_until)
+    programs = PostgresMigrationProgramRepository(lifecycle)
+    with pytest.raises(ContractError, match="complete retained restore observation"):
+        programs.require_evidence(phase, (stale.evidence,))
+    valid, artifact = publication(0, measurement)
+    observations = PostgresEvidenceObservations(service["connect"], tenant_id=tenant)
+    assert observations.record(app, retained_restore.OBLIGATION, artifact) == valid.evidence.artifact_digest
+    assert programs.require_evidence(phase, (valid.evidence,)) == program_run_digest(run)
+    holds = PostgresSecurityHolds(service["connect"], tenant_id=tenant)
+    with lifecycle.transaction() as conn:
+        raised_at, = conn.execute("SELECT clock_timestamp()").fetchone()
+    active = SecurityHold("restore-hold", target, "security", "Review retained restore evidence", raised_at)
+    holds.open_hold(active)
+    with pytest.raises(ContractError, match="current security hold state"):
+        programs.require_evidence(phase, (valid.evidence,))
+    holds.release_hold(app, HoldRelease(active.hold_id, target, revisions, 1, "incident-owner", "approver",
+        "Restore review completed", "release-proof", "e" * 64, raised_at, raised_at + timedelta(minutes=1)))
+    with pytest.raises(ContractError, match="Restore timing must belong to this active migration run"):
+        programs.require_evidence(phase, (valid.evidence,))
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

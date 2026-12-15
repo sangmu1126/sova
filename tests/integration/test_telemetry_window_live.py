@@ -13,6 +13,7 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sova_security.adapters.signed_evidence_codec import decode_envelope
 from contract_world import profiles
 from fastapi.testclient import TestClient
 import httpx
@@ -30,15 +31,18 @@ from test_service_control_plane import service as service
 from test_service_worker import admitted, publish_program_proofs, worker
 
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
+from sova.adapters.postgres_evidence_observations import PostgresEvidenceObservations
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
 from sova.application.handoff_coordinator import ProtectionBlocked
+from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
 from sova.domain import telemetry_window
-from sova.domain.contracts import ResourceScope, canonical_json
+from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 from sova.domain.evidence import Gate, RevisionSet
-from sova.domain.migration_program import six_area_program
+from sova.domain.migration_program import program_run_digest, six_area_program
+from sova.domain.plans import PlanStep
 from sova.domain.service_contracts import ServiceContract
 from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
@@ -216,6 +220,18 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
 
             checked = read(proof)
             assert checked["result"] == "pass"
+            step = PlanStep("switch", program.target_scope, "test-ingress", "set_ingress", '{"blocked":true}', "readback")
+            actions = (PhaseAction(step.adapter_id, step.action, MigrationPhase.CUTOVER),)
+            phase = compile_migration_phase(program, MigrationPhase.CUTOVER, plan_id="telemetry-cutover",
+                created_by="planner", steps=(step,), action_registry=actions, valid_until=program.valid_until)
+            programs = PostgresMigrationProgramRepository(PostgresLifecycleRepository(service["connect"], tenant_id=tenant))
+            verified = decode_envelope(proof["envelope"]).evidence
+            assert programs.require_evidence(phase, (verified,)) == program_run_digest(run)
+            invalid = proof["artifact"] | {"observation": result["window"] | {"rows": result["window"]["rows"][:1]}}
+            observations = PostgresEvidenceObservations(service["connect"], tenant_id=tenant)
+            invalid_digest = observations.record(app, telemetry_window.OBLIGATION, invalid)
+            with pytest.raises(ContractError, match="Both program environments require fresh telemetry"):
+                programs.require_evidence(phase, (replace(verified, artifact_digest=invalid_digest),))
             scoped_summary = checked["proof"]["telemetry_window"]
             assert scoped_summary == {
                 "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],

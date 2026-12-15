@@ -12,6 +12,7 @@ from enum import StrEnum
 import hashlib
 from math import ceil
 
+from sova.domain import post_change_slo, retained_restore, telemetry_window
 from sova.domain.contracts import (
     ContractError,
     ResourceScope,
@@ -524,6 +525,16 @@ def matches_program_observation(document, program_sha256, contract_sha256, oblig
         and bool(document["observation"])
     )
     return bound and (not require_client_receipts or _within_client_completion_budget(document["observation"], availability))
+
+
+def require_program_policy_observation(record, program, spec, observation, *, captured_after):
+    availability, operations = spec["availability"], spec["operations"]
+    if post_change_slo.applies(record, availability):
+        post_change_slo.require_bound_observation(record, program, availability, observation)
+    if retained_restore.applies(record, operations):
+        retained_restore.require_bound_observation(record, program, operations, observation, captured_after=captured_after)
+    if telemetry_window.applies(record, availability):
+        telemetry_window.require_bound_observation(record, program, availability, observation, captured_after=captured_after)
 
 
 def _within_client_completion_budget(observation, availability):

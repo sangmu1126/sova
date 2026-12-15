@@ -25,7 +25,7 @@ from sova.domain.plan_compiler import MAX_PLAN_BYTES
 from sova.domain import post_change_slo, retained_restore, telemetry_window
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    six_area_catalog, write_admission_pause_bound_ms,
+    require_program_policy_observation, six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
 from sova.adapters.postgres_governance_evidence import security_hold_snapshot
@@ -85,7 +85,7 @@ def _bound_artifact(record, obligation_id, artifact, spec, program, contract, *,
     if sha256(artifact.encode()).hexdigest() != record.artifact_digest:
         return None
     document = json_document(artifact, 65536)
-    availability, operations = contract["availability"], contract["operations"]
+    availability = contract["availability"]
     require_receipts = (record.verifier_version == CLIENT_COMPLETION_VERIFIER
                         and record.result == VerificationResult.PASS)
     if not matches_program_observation(document, spec["program_sha256"], spec["contract_sha256"],
@@ -93,14 +93,7 @@ def _bound_artifact(record, obligation_id, artifact, spec, program, contract, *,
                                        availability=availability, run=spec.get("run")):
         return None
     try:
-        if post_change_slo.applies(record, availability):
-            post_change_slo.require_bound_observation(record, program, availability, document["observation"])
-        if retained_restore.applies(record, operations):
-            retained_restore.require_bound_observation(record, program, operations, document["observation"],
-                                                       captured_after=captured_after)
-        if telemetry_window.applies(record, availability):
-            telemetry_window.require_bound_observation(record, program, availability, document["observation"],
-                                                        captured_after=captured_after)
+        require_program_policy_observation(record, program, contract, document["observation"], captured_after=captured_after)
     except ContractError:
         return None
     return document
