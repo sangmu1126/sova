@@ -100,8 +100,7 @@ def test_leaving_gcp_completely_is_measured_dependency_by_dependency(
         pytest.skip("SOVA_TEST_POSTGRES_EXEC (or _CONTAINER) and SOVA_TEST_S3_PLATFORM are required")
     b, kc = cloudsql_business, keycloak_target
     target_probes = OidcProbes(client_id=CLIENT)
-    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest,
-                                     region=cloud_run_app["region"], service=cloud_run_app["name"])
+    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest, **cloud_run_app["identity"])
     old = compute.endpoints()
     assert run_answers(cloud_run_app["url"], cloud_run_app["token"])
     front_end = socket.gethostbyname(urlparse(cloud_run_app["url"]).hostname)

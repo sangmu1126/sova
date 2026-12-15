@@ -318,6 +318,8 @@ from sova.domain.contracts import EffectCommand, EffectStatus, ResourceScope  # 
 
 RUN_URL = ("https://run.googleapis.com/v2/projects/sova-test-project/locations/"
            "asia-northeast3/services/orders")
+RUN_NAME = RUN_URL.split("/v2/", 1)[1]
+RUN_UID = "26c4428a-d79c-41c0-9e89-ff9bbbed3274"
 
 
 def compute_command(adapter):
@@ -329,7 +331,7 @@ def compute_command(adapter):
 
 class RunService:
     def __init__(self):
-        self.state = {"name": "orders", "generation": "3", "observedGeneration": "3",
+        self.state = {"name": RUN_NAME, "uid": RUN_UID, "generation": "3", "observedGeneration": "3",
                       "scaling": {"minInstanceCount": 1}, "etag": "e3",
                       "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
                       "uri": "https://orders-x.a.run.app", "urls": ["https://orders-x.a.run.app"]}
@@ -352,7 +354,7 @@ class RunService:
 def test_stopping_means_manual_scaling_to_zero_read_back_from_cloud_run():
     service = RunService()
     adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
-                                     region="asia-northeast3", service="orders",
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID,
                                      stop_wait_seconds=1)
     assert adapter.readback(compute_command(adapter), datetime.now(UTC)).status == \
         EffectStatus.UNKNOWN
@@ -371,7 +373,7 @@ def test_a_change_not_yet_reconciled_or_failed_is_not_stopped():
     service = RunService()
     service.state.update(scaling={"scalingMode": "MANUAL", "manualInstanceCount": 0})
     adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
-                                     region="asia-northeast3", service="orders")
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID)
     for change in ({"observedGeneration": "2"}, {"reconciling": True},
                    {"terminalCondition": {"state": "CONDITION_FAILED"}},
                    {"generation": None, "observedGeneration": None},
@@ -394,7 +396,7 @@ def test_cloud_run_tagged_or_unknown_routes_block_stop(routing):
     service = RunService()
     service.state.update(routing)
     adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
-                                     region="asia-northeast3", service="orders")
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID)
     with pytest.raises(ContractError, match="tagged Cloud Run routes"):
         adapter.apply(compute_command(adapter))
     assert service.patches == []
@@ -406,10 +408,42 @@ def test_cloud_run_never_patches_without_an_etag():
     service = RunService()
     del service.state["etag"]
     adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
-                                     region="asia-northeast3", service="orders")
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID)
     with pytest.raises(ContractError, match="ETag"):
         adapter.apply(compute_command(adapter))
     assert service.patches == []
+
+
+@pytest.mark.parametrize("change", [
+    {"uid": None}, {"uid": "a-recreated-service"}, {"name": "orders"},
+    {"name": RUN_NAME.replace("asia-northeast3", "asia-east1")},
+    {"name": RUN_NAME.replace("sova-test-project", "123456789012")},
+    {"multiRegionSettings": {"regions": ["asia-northeast3", "asia-east1"]}},
+])
+def test_cloud_run_unconfirmed_scope_prevents_writes_and_readback(change):
+    service = RunService()
+    service.state.update(change)
+    adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID)
+    with pytest.raises(ContractError, match="identity unconfirmed|single-region"):
+        adapter.apply(compute_command(adapter))
+    assert service.patches == []
+    service.state.update(scaling={"scalingMode": "MANUAL", "manualInstanceCount": 0})
+    with pytest.raises(ContractError, match="identity unconfirmed|single-region"):
+        adapter.readback(compute_command(adapter), datetime.now(UTC))
+
+
+def test_cloud_run_accepts_only_the_registered_project_number_alias():
+    service = RunService()
+    service.state["name"] = RUN_NAME.replace("sova-test-project", "123456789012")
+    adapter = CloudRunServiceCompute("run-src", rest=rest(service.routes()),
+                                     region="asia-northeast3", service="orders", service_uid=RUN_UID,
+                                     project_number="123456789012")
+    adapter.apply(compute_command(adapter))
+    assert adapter.readback(compute_command(adapter), datetime.now(UTC)).status == EffectStatus.APPLIED
+    service.state["name"] = RUN_NAME.replace("sova-test-project", "123456789013")
+    with pytest.raises(ContractError, match="identity unconfirmed"):
+        adapter.readback(compute_command(adapter), datetime.now(UTC))
 
 
 # -- Audit log collector ------------------------------------------------------------------------

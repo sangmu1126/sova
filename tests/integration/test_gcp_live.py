@@ -104,8 +104,7 @@ def test_access_stays_limited_and_errors_say_nothing(gcp_secrets, kind_secrets):
 def test_cloud_run_source_compute_is_stopped_and_the_old_url_no_longer_answers(
         cloud_run_app, gcp_rest):
     app = cloud_run_app
-    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest, region=app["region"],
-                                     service=app["name"])
+    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest, **app["identity"])
     urls = compute.endpoints()
     assert app["url"] in urls
     assert run_answers(app["url"], app["token"])  # the source application serves
@@ -126,8 +125,7 @@ def test_cloud_run_source_compute_is_stopped_and_the_old_url_no_longer_answers(
 
 def test_a_service_scaled_back_up_outside_the_plan_reads_unknown(cloud_run_app, gcp_rest):
     app = cloud_run_app
-    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest, region=app["region"],
-                                     service=app["name"])
+    compute = CloudRunServiceCompute("cloud-run-source", rest=gcp_rest, **app["identity"])
     cmd = command(compute, "stop_source_compute")
     compute.apply(cmd)
     assert compute.readback(cmd, datetime.now(UTC)).status == EffectStatus.APPLIED

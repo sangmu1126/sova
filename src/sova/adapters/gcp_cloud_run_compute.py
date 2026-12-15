@@ -31,6 +31,8 @@ ACTIONS = frozenset({"stop_source_compute"})
 _NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,47}[a-z0-9])?")
 _REGION = re.compile(r"[a-z]+-[a-z]+[0-9]")
 _GENERATION = re.compile(r"[1-9][0-9]{0,18}")
+_PROJECT_NUMBER = re.compile(r"[1-9][0-9]{0,19}")
+_UID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _tag_state(service):
@@ -52,22 +54,36 @@ def _manual_zero(scaling):
 
 
 class CloudRunServiceCompute:
-    def __init__(self, adapter_id, *, rest, region, service, stop_wait_seconds=180.0):
+    def __init__(self, adapter_id, *, rest, region, service, service_uid, project_number=None,
+                 stop_wait_seconds=180.0):
         if not isinstance(rest, GcpRest):
             raise ContractError("GCP REST access required")
         if type(region) is not str or not _REGION.fullmatch(region):
             raise ContractError("Cloud Run region required")
         if type(service) is not str or not _NAME.fullmatch(service):
             raise ContractError("Registered Cloud Run service name required")
+        if type(service_uid) is not str or not _UID.fullmatch(service_uid):
+            raise ContractError("Registered Cloud Run service UID required")
+        if project_number is not None and (type(project_number) is not str
+                                           or not _PROJECT_NUMBER.fullmatch(project_number)):
+            raise ContractError("Registered Cloud Run project number invalid")
         self.adapter_id, self.rest = adapter_id, rest
-        self.region, self.service = region, service
+        self.region, self.service, self.service_uid = region, service, service_uid
         self.stop_wait_seconds = stop_wait_seconds
-        self.url = (f"{API}/projects/{rest.project}/locations/{region}/services/{service}")
+        resource = f"locations/{region}/services/{service}"
+        service_name = f"projects/{rest.project}/{resource}"
+        self.service_names = {service_name}
+        if project_number is not None:
+            self.service_names.add(f"projects/{project_number}/{resource}")
+        self.url = f"{API}/{service_name}"
 
     def _read(self):
         found = self.rest.get(self.url, missing_ok=True)
-        if found is None:
-            raise ContractError("Registered Cloud Run service not found")
+        name = found.get("name") if type(found) is dict else None
+        if type(name) is not str or name not in self.service_names or found.get("uid") != self.service_uid:
+            raise ContractError("Registered Cloud Run service identity unconfirmed")
+        if found.get("multiRegionSettings") not in (None, {}):
+            raise ContractError("Cloud Run source compute requires a single-region service")
         return found
 
     def observe(self):

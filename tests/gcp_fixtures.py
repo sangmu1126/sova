@@ -203,7 +203,7 @@ def run_answers(url, token):
 
 
 @pytest.fixture
-def cloud_run_app(gcp):
+def cloud_run_app(gcp, gcp_rest):
     """A private Cloud Run service that answers with a run-unique token."""
     name = f"sova-test-orders-{gcp['run']}-{suffix()}"
     token = f"sova-{gcp['run']}-{secrets.token_hex(8)}"
@@ -216,8 +216,12 @@ def cloud_run_app(gcp):
             "--max-instances=1", "--memory=256Mi", "--cpu=1", "--quiet"],
             capture_output=True, text=True, check=True, timeout=900)
         described = gcloud(gcp, "run", "services", "describe", name, "--region", gcp["region"])
+        project_number = str(gcloud(gcp, "projects", "describe", gcp["project"])["projectNumber"])
+        registered = gcp_rest.get(f"https://run.googleapis.com/v2/projects/{gcp['project']}/"
+                                  f"locations/{gcp['region']}/services/{name}")
         yield {"name": name, "token": token, "region": gcp["region"],
-               "url": described["status"]["url"]}
+               "url": described["status"]["url"], "identity": {"region": gcp["region"], "service": name,
+               "service_uid": registered["uid"], "project_number": project_number}}
     finally:
         gcloud(gcp, "run", "services", "delete", name, "--region", gcp["region"], check=False)
 
