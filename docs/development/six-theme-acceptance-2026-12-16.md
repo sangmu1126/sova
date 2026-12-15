@@ -42,3 +42,15 @@
 로컬 Qwen 모델은 위 스캔의 패키지 보완을 리허설 후보로 선택했다. 실제 Harbor 0.26.0을 사용해 네트워크가 차단된 편집 환경과 별도 검증기에서 시험했다. 헬퍼·실행기·검증기의 실제 레이어와 각각의 최신 검사 기록을 대조했다. 검증 점수는 1.0이며 오류 없이 종료했다. 내보낸 Dockerfile의 SHA-256 `68a1d384621807e49e54428acba3108db069e2932718350930c1b3df9c1ec6e3`은 `6dc0725`에 들어 있는 파일과 일치했다. 이 리허설은 배포 권한을 발급하지 않았다.
 
 `harbor-fresh-rehearsal/result-check.json`의 SHA-256은 `bb6e89d3d94bfce04ea518a86e9cc2a76260581f7a05843a0e2a1d004e12f13d`다. 실제 Harbor 시도와 모델 선택의 SHA-256은 각각 `3b14daca364ef4fca2be6ac94e0532daa16727e5d9dc16b54649c9741ee20b4c`와 `0b9285a13708c6da5f1add2db118d26afc4d971a9b4bc7dcb70f1c859b4b5981`다.
+
+## 실제 Pod의 패치와 이전 계획 증거
+
+첫 기준 이미지에서 미분류 7건이 확인된 실행은 중단했다. 이후 공식 저장소에서 받을 수 있는 패키지를 사용해 로컬 시험 기준 이미지를 따로 만들었다. 새 기준 이미지는 HIGH 6건·MEDIUM 6건·LOW 1건·UNKNOWN 0건, 후보 이미지는 전체 0건이었다. 두 이미지는 같은 주문 앱 코드로 빌드했다. 새 기준을 사용한 로컬 모델의 선택과 실제 Harbor 독립 검증을 다시 실행했다.
+
+전용 kind에서 주문 API를 실행했다. 승인 전 교체를 거부했고, 승인 뒤 Pod가 검증한 후보 manifest로 기동한 것을 독립 수집했다. 실제 상태 응답과 기존·신규 주문, 작업, 영수증 각 2건을 점검했다. 신규 주문의 같은 멱등 키는 동일 결과를 돌려줬다. 배포 후 재검사에서 발견 0건이었고 취약한 이전 이미지로의 복귀를 거부했다. 수집한 Pod 관측을 같은 이전 계획의 시작 근거로 제출했다. 최신 검사 상태가 `UNKNOWN`으로 바뀌자 기존 성공 근거 표시와 새 제출을 차단했다.
+
+Kubernetes API는 로컬 루프백에서만 받았고 전용 노드에 Pod의 클러스터 외부 발신을 거부하는 규칙을 적용했다. 전용 kind 노드와 TLS PostgreSQL을 회수했다. `6dc0725`에서 검증 시험 1건을 통과했다. `harbor-verified-rollout/qualification/run.json`과 `harbor-verified-rollout/qualification/scanner-backed-kind-remediation.json`의 SHA-256은 각각 `91d5aa331d07c3884016b9a6998da8fd395e5d6e30c40629287295416e0f02ab`와 `f25b88104d98f26404473172bd3a3fd8f7da39d1a95a27c898c77413c62aea34`다.
+
+## 전체 로컬 회귀
+
+`ab8e1fa`에서 복구 단위 시험 두 파일의 이름을 통합 시험과 구분해 기본 pytest 명령의 모듈 수집 오류를 해결했다. 루프백 접속을 허용한 로컬 기본 모음에서 3,099개 통과와 1,235개 제외를 확인했다. 전용 실환경 설정을 필요로 하는 검사는 해당 하네스의 별도 결과를 사용한다. Starlette의 테스트 전송 라이브러리 이전 관련 경고 1건이 남았다. `whole-suite-local-network.log`의 SHA-256은 `3a564ee87fc5bfef53f73658d3153eaf7745e32cd68e0c9bef4df297f4905921`다.
