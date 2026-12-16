@@ -212,7 +212,8 @@ def prepare_program(service, registry, request, now, *, deadline):
     program = six_area_program(source, target, revisions, issued_at=now - timedelta(seconds=1), valid_until=deadline)
     client_evidence = VerificationObligation("migration:client-receipts", target, Gate.POSTFLIGHT, CLIENT_COMPLETION_VERIFIER)
     requirements = program.requirements + (ProgramRequirement(MigrationArea.MIGRATION, client_evidence, "Independent client receipts"),)
-    signer = Ed25519EvidenceSigner(Ed25519PrivateKey.generate(), issuer_id="program-verifier", key_id="program-key")
+    service["program_signing_key"] = Ed25519PrivateKey.generate()
+    signer = Ed25519EvidenceSigner(service["program_signing_key"], issuer_id="program-verifier", key_id="program-key")
     issuers = {item.obligation.verifier_version: signer.issuer_id for item in requirements}
     if "post_change_slo" in world["contract"].document["spec"]["availability"]:
         slo_key = Ed25519PrivateKey.generate()
@@ -419,7 +420,8 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     from sova.qualification.requests import OrderIntent, RequestJournal, receipt_matches
     from sova.qualification.service_level import measure_parallel_window, service_level_observation
 
-    if os.environ.get("SOVA_TEST_PROGRAM_INDEPENDENT") == "1":
+    independent = os.environ.get("SOVA_TEST_PROGRAM_INDEPENDENT") == "1"
+    if independent:
         from test_order_intake import independent_business
 
         business = independent_business(postgres_database[0])
@@ -561,6 +563,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     fenced_intake = read_fenced_intake_witness(observer.connect, reference=reference, plan=h["plan"])
     assert len(fenced_intake["admissions"]) == 1
     assert fenced_intake["admissions"][0]["idempotency_key"] == during.idempotency_key
+    if independent:
+        from qualification_intake_cli import capture_receipt_program
+
+        cli_intake = capture_receipt_program(tmp_path, request, capsys, postgres_database, business, h, observer_role)
     publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
@@ -703,6 +709,10 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                      and ob.obligation_id != post_change_slo.OBLIGATION,
                                      client_observation=(real_receipt, VerificationResult.PASS))
+    if independent:
+        from qualification_intake_cli import sign_and_publish_receipt_program
+
+        sign_and_publish_receipt_program(cli_intake, capsys, business, h, client_journal, profile)
 
     def publish_actual_slo(after, raw):
         from oidc_fixture import AUDIENCE, ISSUER, Issuer

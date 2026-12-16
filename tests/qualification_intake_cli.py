@@ -1,0 +1,105 @@
+"""Exercise the receipt commands with independent database logins."""
+
+from hashlib import sha256
+import json
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from oidc_fixture import AUDIENCE, ISSUER, Issuer
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from qualification_runtime import private_file
+from sova.qualification.__main__ import main
+from sova.service.api import create_app
+from sova.service.auth import BearerAuthenticator
+
+
+def _identity(admin, role):
+    filename, oid, cluster = admin.execute("""SELECT datname,oid,system_identifier::text FROM pg_database
+        CROSS JOIN pg_control_system() WHERE datname=current_database()""").fetchone()
+    return {"database_name": filename, "database_oid": oid, "system_identifier": cluster, "reader_role": role}
+
+
+def capture_receipt_program(tmp_path, request, capsys, postgres_database, business, handoff, observer_role):
+    folder = tmp_path / "receipt-cli"
+    folder.mkdir(mode=0o700)
+    dsn = postgres_database[0]
+    destination = business["names"]["tgt"]
+    reader = "receipt_" + uuid4().hex
+    login = sql.Identifier(reader)
+    password = uuid4().hex
+    program, _, reference = handoff["program_gate"]
+    with psycopg.connect(dsn) as admin:
+        who = sql.Identifier(observer_role)
+        admin.execute(sql.SQL("GRANT SELECT ON sova_control.program_handoff_bindings,sova_control.plans TO {}").format(who))
+        admin.execute(sql.SQL("GRANT EXECUTE ON FUNCTION pg_control_system() TO {}").format(who))
+        control = _identity(admin, observer_role)
+
+    with business["connect"](destination) as admin:
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(login, sql.Literal(password)))
+        admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(destination), login))
+        admin.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(login))
+        admin.execute(sql.SQL("GRANT EXECUTE ON FUNCTION pg_control_system() TO {}").format(login))
+        admin.execute(sql.SQL("GRANT SELECT ON orders,work_items,idempotency_results TO {}").format(login))
+        target = _identity(admin, reader)
+
+    def cleanup():
+        with business["connect"](destination) as admin:
+            admin.execute(sql.SQL("DROP OWNED BY {}").format(login))
+            admin.execute(sql.SQL("DROP ROLE {}").format(login))
+
+    request.addfinalizer(cleanup)
+    raw_registration = json.dumps({"reference": reference.document, "control": control, "destination": target})
+    program_path = private_file(folder / "program.json", json.dumps(program.document))
+    binding = private_file(folder / "run.json", json.dumps(reference.document))
+    contract = private_file(folder / "contract.json", handoff["world"]["contract"].canonical)
+    registration = private_file(folder / "registration.json", raw_registration)
+    target_dsn = private_file(folder / "target.dsn", make_conninfo(business["admin_dsns"][destination], dbname=destination,
+                                                                 user=reader, password=password))
+    arguments = ["--program", str(program_path), "--contract", str(contract), "--run-binding", str(binding),
+                 "--read-registration", str(registration), "--read-registration-sha256", sha256(raw_registration.encode()).hexdigest(),
+                 "--control-dsn-file", str(tmp_path / observer_role)]
+    witness = folder / "fenced.json"
+    assert main(["capture-fenced-intake", *arguments, "--output", str(witness)]) == 0
+    fingerprint = json.loads(capsys.readouterr().out)["fenced_witness_sha256"]
+    return folder, arguments, str(target_dsn), witness, fingerprint, login
+
+
+def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journal, model):
+    folder, arguments, target_dsn, witness, fingerprint, login = prepared
+    _, signer, _ = handoff["program_gate"]
+    snapshot, output, raw = (folder / filename for filename in ("journal.json", "signed.json", "report.json"))
+    assert main(["snapshot-intake-journals", "--journal", str(journal.path), "--output", str(snapshot)]) == 0
+    journal_pin = json.loads(capsys.readouterr().out)["journal_sha256"]
+    key = private_file(folder / "key", handoff["program_signing_key"].private_bytes_raw().hex())
+    command = ["sign-client-completion", *arguments, "--destination-dsn-file", target_dsn,
+               "--journal-snapshot", str(snapshot), "--journal-sha256", journal_pin, "--fenced-witness", str(witness),
+               "--fenced-witness-sha256", fingerprint, "--key-file", str(key), "--issuer", signer.issuer_id,
+               "--key-id", signer.key_id, "--report-output", str(raw), "--output", str(output)]
+    destination = business["names"]["tgt"]
+    try:
+        with business["connect"](destination) as admin:
+            admin.execute(sql.SQL("GRANT UPDATE(amount) ON orders TO {}").format(login))
+        try:
+            assert main(command) == 2
+            assert not output.exists() and not raw.exists()
+            assert "unavailable" in capsys.readouterr().err
+        finally:
+            with business["connect"](destination) as admin:
+                admin.execute(sql.SQL("REVOKE UPDATE(amount) ON orders FROM {}").format(login))
+
+        assert main(command) == 0
+    finally:
+        key.unlink()
+    result = json.loads(capsys.readouterr().out)
+    assert result["verification_result"] == "pass" and result["authorizes_execution"] is False
+    assert sha256(raw.read_bytes()).hexdigest() == result["report_sha256"]
+    candidate = json.loads(output.read_bytes())
+    issuer = Issuer()
+    authenticate = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    path = f"/v1/tenants/{handoff['tenant']}/applications/{handoff['app']}/migration-observations"
+    with TestClient(create_app(handoff["plane"], authenticate, operational_reads=model)) as api:
+        response = api.post(path, headers=issuer.token(handoff["tenant"], "attestor"), json=candidate)
+    assert response.status_code == 201, response.text
+    assert response.json()["evidence_id"] == result["evidence_id"]

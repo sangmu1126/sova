@@ -263,12 +263,68 @@ def deliver_observation(args, *, capture_window, telemetry_only):
         clock=lambda: datetime.now(UTC), expected_obligation=OBLIGATION if telemetry_only else None)
 
 
+def intake_evidence_command(args):
+    from types import SimpleNamespace
+
+    from sova.adapters.local_output import new_owned_output
+    from sova.domain.contracts import ContractError, canonical_json
+    from sova.domain.migration_program import CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, bind_program_observation
+    from sova.qualification.client_completion_runtime import (
+        _MAX_JOURNAL_BYTES, capture, measure, read_registration, snapshot_journals,
+    )
+
+    def write(path, contents):
+        with new_owned_output(path, label="Custodied client evidence") as output:
+            output.write(contents)
+
+    if args.command == "snapshot-intake-journals":
+        raw = canonical_json(snapshot_journals(args.journal), limit=_MAX_JOURNAL_BYTES).encode()
+        write(args.output, raw)
+        return {"journal_sha256": sha256(raw).hexdigest(), "signed": False, "authorizes_execution": False}
+
+    reference, contract, program = enrolled_program(args, now=datetime.now(UTC))
+    readers = read_registration(args.read_registration, args.read_registration_sha256, reference)
+    if args.command == "capture-fenced-intake":
+        raw = canonical_json(capture(args, program, reference, readers), limit=_MAX_JOURNAL_BYTES).encode()
+        write(args.output, raw)
+        return {"fenced_witness_sha256": sha256(raw).hexdigest(), "signed": False, "authorizes_execution": False}
+
+    if (args.fenced_witness is None) != (args.fenced_witness_sha256 is None):
+        raise ContractError("The fenced witness needs both a file and its retained pin")
+    observed, result, raw = measure(args, program, contract, reference, readers)
+    obligation, = (item.obligation for item in program.requirements
+                   if item.obligation.verifier_version == CLIENT_COMPLETION_VERIFIER)
+    channel = SimpleNamespace(OBLIGATION=obligation.obligation_id, VERIFIER=CLIENT_COMPLETION_VERIFIER,
+                              METHOD=observed.get("method", CLIENT_COMPLETION_METHOD))
+    artifact = bind_program_observation(program, contract.fingerprint, channel.OBLIGATION, observed, run=reference.run)
+    write(args.report_output, raw)
+    now = datetime.now(UTC)
+    signed = sign_program_artifact(args, program, artifact, channel=channel,
+        observed_at=now.isoformat(), expires=program.valid_until, now=now, result=result)
+    return signed | {"report_sha256": observed["report_sha256"], "verification_result": result.value}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Order-result measurement, not a production qualification")
     sub = parser.add_subparsers(dest="command", required=True)
     report = sub.add_parser("reconcile")
     report.add_argument("--journal", type=Path, required=True)
     report.add_argument("--observation", type=Path, required=True)
+    snapshot = sub.add_parser("snapshot-intake-journals", help="Freeze private request journals after their writers have stopped")
+    snapshot.add_argument("--journal", type=Path, action="append", required=True)
+    snapshot.add_argument("--output", type=Path, required=True)
+    fenced_intake = sub.add_parser("capture-fenced-intake", help="Read and retain a current fenced intake witness")
+    client_completion = sub.add_parser("sign-client-completion", help="Reconcile and sign receipts from registered read-only databases")
+    for read_parser in (fenced_intake, client_completion):
+        read_parser.add_argument("--read-registration", type=Path, required=True)
+        read_parser.add_argument("--read-registration-sha256", required=True)
+        read_parser.add_argument("--control-dsn-file", type=Path, required=True)
+    fenced_intake.add_argument("--output", type=Path, required=True)
+    for field in ("destination-dsn-file", "journal-snapshot", "report-output"):
+        client_completion.add_argument("--" + field, type=Path, required=True)
+    client_completion.add_argument("--journal-sha256", required=True)
+    client_completion.add_argument("--fenced-witness", type=Path)
+    client_completion.add_argument("--fenced-witness-sha256")
     slo = sub.add_parser("post-change-slo", help="Prepare an unsigned observation from two pinned private request reports")
     signed_slo = sub.add_parser("sign-post-change-slo", help="Sign independently measured HTTPS windows offline")
     capture = sub.add_parser("measure-slo-window", help="Record one registered HTTPS measurement window")
@@ -295,14 +351,14 @@ def main(argv=None):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
                              fresh_delivery, sealed_delivery, blob, signed_blob, vault, signed_vault, ai_ids, signed_ai, signed_ai_quality,
                              signed_harbor, signed_harbor_kube,
-                             signed_cost, signed_audit, observation_delivery):
+                             signed_cost, signed_audit, observation_delivery, fenced_intake, client_completion):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
     for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_vault, signed_ai,
                           signed_ai_quality, signed_harbor,
-                          signed_harbor_kube, signed_cost, signed_audit):
+                          signed_harbor_kube, signed_cost, signed_audit, client_completion):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
         signed_parser.add_argument("--key-id", required=True)
@@ -354,6 +410,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     journal = None
     try:
+        if args.command in ("snapshot-intake-journals", "capture-fenced-intake", "sign-client-completion"):
+            result = intake_evidence_command(args)
+            print(json.dumps(result, sort_keys=True, allow_nan=False))
+            return 0 if result.get("verification_result", "pass") == "pass" else 3
         if args.command == "post-change-slo":
             _, artifact = read_service_level(args, now=datetime.now(UTC))
             summary = {"artifact": artifact, "signed": False, "authorizes_execution": False}
