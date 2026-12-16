@@ -4,7 +4,7 @@ import asyncio
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import ssl
 import sys
@@ -31,7 +31,21 @@ def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
 
 
-def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=Path("/sys/fs/cgroup/cpu.stat")):
+def linux_cpu_cgroup(*, membership=Path("/proc/self/cgroup"), root=Path("/sys/fs/cgroup")):
+    try:
+        with membership.open() as source:
+            groups = source.read(4096).splitlines()
+    except OSError:
+        return None
+    for field in groups:
+        if field.startswith("0::/"):
+            group = PurePosixPath(field[3:])
+            if group.root == "/" and ".." not in group.parts:
+                return root.joinpath(*group.parts[1:], "cpu.stat")
+    return None
+
+
+def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=None):
     counters = {}
     try:
         with thread.open() as source:
@@ -41,6 +55,9 @@ def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=Path
                             event_loop_scheduling_periods=int(fields[2]))
     except OSError:
         pass
+    group = linux_cpu_cgroup() if group is None else group
+    if group is None:
+        return counters
     try:
         with group.open() as source:
             lines = source.read(4096).splitlines()
@@ -348,14 +365,16 @@ def main():
             marked_source_confirmation = True
 
     async def run():
-        before = linux_cpu_counters() if clock == "linux-container" else {}
+        measure_cpu = sys.platform == "linux"
+        before = linux_cpu_counters() if measure_cpu else {}
         outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                        synchronize_start=synchronize_start)
-        if clock == "linux-container":
+        if measure_cpu:
             after = linux_cpu_counters()
             delta = {key: after[key] - value for key, value in before.items() if after.get(key, -1) >= value}
             with (directory / f"client-{shard}.cpu-counters").open("x") as output:
                 json.dump(delta, output, sort_keys=True)
+        if clock == "linux-container":
             (directory / f"client-{shard}.work-complete").touch(exist_ok=False)
             await answer_clock_probes(directory, shard, "after", directory / "clock-finished")
         return outcome

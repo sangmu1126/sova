@@ -7,7 +7,7 @@ import httpx
 import pytest
 import qualification_linux_intake as linux_intake
 
-from qualification_intake_client import launch_offered_slots, linux_cpu_counters, poll_status_batches
+from qualification_intake_client import launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, poll_status_batches
 
 
 def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
@@ -22,6 +22,16 @@ def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
     thread.write_text("malformed counters\n")
     group.write_text("usage_usec -1213\nnr_throttled 3\nthrottled_usec unknown\n")
     assert linux_cpu_counters(thread=thread, group=group) == {"cgroup_throttled_periods": 3}
+
+
+@pytest.mark.parametrize(("text", "relative"), [
+    ("0::/\n", "cpu.stat"), ("0::/user.slice/run.scope\n", "user.slice/run.scope/cpu.stat"),
+    ("0::/../host\n", None), ("2:cpu:/test\n", None),
+])
+def test_intake_selects_only_its_unified_linux_cgroup(tmp_path, text, relative):
+    membership = tmp_path / "cgroup"
+    membership.write_text(text)
+    assert linux_cpu_cgroup(membership=membership, root=tmp_path) == (tmp_path / relative if relative else None)
 
 
 @pytest.mark.parametrize("last, message", [((5, 40_000), None), ((70_000_000, 80_000_000), "no common offset"),

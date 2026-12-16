@@ -965,7 +965,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 expected = {f"cutover-{number:03d}" for number in range(shard, count, client_count)}
                 if set(shard_timings) != expected or not set(shard_final) <= expected:
                     raise RuntimeError("An intake client did not submit its exact assigned requests")
-                if linux_image:
+                if linux_image or sys.platform == "linux":
                     linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
                 timings.update(shard_timings)
                 final.update(shard_final)
