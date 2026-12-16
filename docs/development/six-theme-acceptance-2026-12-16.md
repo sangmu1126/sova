@@ -363,6 +363,8 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 `af5c793`은 같은 백업·WAL·복구 지점에서 감사 검증용 사본을 따로 만들었다. 서비스 복구본은 읽기 전용으로 유지했고 그 사본에서만 복구를 완료했다. 새 검증자가 제품의 감사 내보내기 함수로 원장 두 건을 읽어 암호화 보존본과 대조했다. 원본 자격과 인증서, 다른 고객의 내보내기, 원장 직접 조회·삭제는 거부됐다. 서비스 복구본에서 주문·작업·영수증 20,000건을 읽고 이후 주문 10,000건을 배제했다. 두 독립 검증자의 복구·감사 결과를 같은 계획으로 읽었다. 공급자 전체 감사 수집 범위는 `UNKNOWN`이다. 복구 DB·검증 DB·제어 DB와 보존 저장소 컨테이너·볼륨을 회수했다. `sova-recovery-audit-product.Oih4bnMt/results/run.json` SHA-256은 `a8feb53470ae9043ef4e0897255c8b70dba0ebeaedab3822b1abdee7453cf177`이다.
 
+첫 시험에서 관리자와 감사자가 하나의 시험 인증서를 사용해 접속 역할 분리를 입증할 수 없었다. `3dd0f93`에서 두 인증서의 발급자와 주체를 분리하고 PostgreSQL의 로그인 매핑을 고정했다. 원본과 감사 검증용 사본에서 각각 감사자 인증서의 관리자 접속과 관리자 인증서의 감사자 접속이 거부됐다. 원본 감사자 인증서는 복구 사본에서 거부됐다. 재실행에서도 주문 20,000건과 감사 기록 두 건을 같은 계획에서 확인했고 이후 주문 10,000건은 빠졌다. 관련 회귀는 35개 통과·조건부 제외 2개였다. 최초 회귀의 루프백 포트 제한은 로컬 수신을 허용해 재시도했다. 시험 DB와 보존 저장소를 다시 회수했다. `sova-recovery-audit-mtls.RLgZJ3Jy/results/run.json` SHA-256은 `69eac8f6901eaa420354b0dc8c1d5c7c6c6501b17a4b4867206202fd956c4d0d`이다.
+
 ## DB 인증과 첨부 저장소 장애의 실제 경보 전달
 
 `e2216b0`의 별도 환경에서 실제 OpenTelemetry Collector, Prometheus, Alertmanager와 전용 HTTPS 수신기를 사용했다. DB 로그인 장애와 첨부 요청 장애에서 수신기가 첫 경보에 `503`을 보냈고, 재전달과 해제 경보는 각각 `204`로 받았다. 두 통합 시험이 통과했다. 전용 수집 네트워크와 컨테이너, DB 파일을 제거했다. `operational-evidence-and-alerts`의 `alerts/run.json`, `alerts/application-alert-delivery/qualification.json`, `alerts/attachment-alert-delivery/qualification.json` SHA-256은 각각 `01fe27e254e5367e50ffc30e71ffc9d93c045eb419c8522165697f72fc32cd85`, `540e033abb358c7f2bff584d343b5ad14ab74fdb2df16cb151f2052cc5fac655`, `dce1b3b58fcfc05cca71641f1fd2e6f10cd4eec1258bb8d286f91195f8ac5b26`이다.
