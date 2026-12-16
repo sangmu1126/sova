@@ -513,3 +513,25 @@ AWS→GCE→AWS 복귀 실행의 첫 감사 조회는 AWS 한 건·GCP 네 건�
 첫 로컬 시험의 목적지 조회 계정은 기본 접속이 차단돼 실패했다. 명시적인 DB 접속과 스키마 조회 권한을 부여한 뒤 VM에서 17개가 통과했다. 시험 계정, 세 DB, VM과 디스크를 회수했고 클라우드 자원을 만들지 않았다. 이 시험은 등록된 운영 프로그램의 서명 증거 제출과 운영 자격 발급까지 포함하지 않는다. `8a2d29bc`는 서명된 주문 완료 요약의 허용 건수를 등록·수집과 같은 10,000건으로 고정했다.
 
 원문은 `sova-sustained-client-evidence.nbwDvbO0/results`에 보존했다. `run.json`, `result.json`, `durable-order-independent-arrivals.json`, `intake-client-evidence.json` SHA-256은 각각 `114292a37d1c0e2a0f31bddf7a0fa226c764f9eaa9daec42732634d5785d8856`, `de80deb7fba6b4b59be56429b193a58067b44a135bffa056c355ae3506304314`, `da6e55dbd67aafba62d3e0929f85c597ceca51a5dc1a8029f5baabccbc170ba5`, `b63135517c292a28cffc2159829c6e66596624aaaa49fe27cd68bc4de3588bb8`다.
+
+## 지속 부하를 등록된 이전 계획과 서명 판정에 연결
+
+`c34b6f15`에서 실행 전에 업무량과 프로필을 등록했다. 먼저 로컬 TLS DB의 360건으로 API 제출과 판정을 확인했고, 이후 같은 코드로 ARM64 Debian 6 vCPU VM에서 62.5ms 간격의 3,600건을 시험했다. 3,600건의 최초 접수·확정·목적지 DB 대조가 일치했다. 원본 쓰기 차단 중 독립 계정이 접수 10건을 읽었다. 쓰기 정지 상한은 1,397ms, 예약부터 확정까지 p95는 1,116.16ms였다. API가 서명된 원문 지문을 HTTP 201로 받고 처음 등록한 실행을 `verified`로 표시했다. 조회자 제출과 같은 키로 서명한 다른 실행의 제출은 거부했다. 별도 검증 채널에는 통제된 시험 값을 사용했다.
+
+360건 원문의 완료 시간을 검산했을 때 예약부터 측정한 최장 지연은 2,138ms였고 기존 서명 요약은 2,135ms였다. `cddc257d`부터 예약 시각을 완료 지연의 시작점으로 사용한다. 같은 첫 전송 결과가 허용 범위여도 전체 완료 예산을 넘으면 실패한다. `02747783`의 로컬 TLS 이전 판정 회귀 13개가 통과했다. `sova-program-offered-deadline.V2RoXsIk/results/run.json`의 SHA-256은 `0a08350debd807bf930a94cfe030f8a483cd3ba78653d8fcba98126bd5447134`다.
+
+첫 온프렘 실행의 시험 DB·VM·디스크를 회수했다. `sova-sustained-intake-program.L5OOLXoz/results`의 실행·정리·서명 수락·검증자 원문 SHA-256은 순서대로 `ef5d47e8cdfae8a9c757759df7b52e12b56e9f4df199b281243373f8c3804c9c`, `38046e06e63768a9c5ffe8010eff5e5367dcb416e518d726ffb314c259612e0a`, `0b45ed5dbaedd921922a4ab3b984b75cc10bfaf2d2ef0cd1297e01ad5c8dd526`, `7062faee94aaadbc559c5c7d6824a1278bcf94bca71075b1ec1e40131055529b`다.
+
+예약 시각 보정과 실제 HTTPS 게시를 포함한 `02747783`의 첫 3,600건 재시험에서는 전부 접수·확정됐고 목적지 금액과 영수증이 일치했다. 첫 전송 3건이 62.5ms를 넘었고 최장은 144.577ms였다. 가장 늦은 요청은 예약 후 142.802ms에 주문 기록을 시작했다. 속도 기준 미충족으로 서명 게시 전에 멈췄으며 전용 DB·VM·디스크는 회수했다. `sova-sustained-intake-tls.oAMR0bS0/results`의 `run.json`, `result.json`, `intake-program-client-report.json` SHA-256은 각각 `a0a9a41452149fbb3f9e22297f8501c00fc60b4f51866ef0578639b3ac744745`, `b87bfd2b945a231a809a344d9e4680e42224e8e6622f0703871a7e2a757a1601`, `5158c9a8c31268bc14c83a1b967ea7c8192891e598fd96aff0080dd75b821fd1`다.
+
+`52610e71`에서 시간 초과의 서명 게시와 안정화 거부도 대조할 수 있게 했다. 로컬 전용 DB에서 서명된 시간 기준 실패가 안정화 완료를 거부하는 시험을 포함해 13개가 통과했다. 별도 시험에서는 360건을 실제 HTTPS로 서명 게시한 뒤 저장된 서명과 원문을 검산했고 이전 실행을 확인했다. 해당 부하 시험 17개가 통과했다. `sova-intake-signed-rejection.VtEhVzsh/results/run.json`과 `sova-intake-program-tls-moderate.ujy22elT/results/run.json`의 SHA-256은 각각 `4832b667b754405f34688b0f34392ed3c80d5fbb597fed90e3588b8f86693b19`, `04759d11fa90c56c6585f52ce520a1835b0ad1834d37bddb53858130bcc17d71`다.
+
+### 서명된 3,600건을 실제 HTTPS로 제출한 재시험
+
+`52610e71`로 동일 Debian ARM64 이미지의 전용 7 vCPU VM을 구성했다. 서버는 가상 CPU 3개, 클라이언트 네 개는 각각 다른 가상 CPU 한 개를 사용했다. 앞서 6 vCPU에서 네 개를 클라이언트에 배정한 시도는 기존 시험기의 서버 CPU 하한 검사에서 중단됐으며 해당 VM을 정리했다.
+
+225초 동안 들어온 주문 3,600건 모두가 62.5ms 안에 처음 전송됐다. 원문에서 독립 검산한 최장 첫 전송 지연은 26.582ms였다. 첫 접수·클라이언트 확정·목적지 금액과 영수증은 모두 일치했다. 쓰기 차단 중 접수돼 이후 목적지에서 확정된 주문은 14건이었다. 쓰기 정지 관측 상한은 1,637ms, 예약부터 확정까지 p95는 1,125.10ms였다. 서명 요약의 완료 시간 상한은 4,205ms였고 원문 재계산 결과와 일치했다. 조회 실패는 0건이었다.
+
+등록한 검증자의 서명을 인증된 로컬 HTTPS API가 HTTP 201로 수락했다. 재전송 결과는 동일했고 다른 실행의 서명은 거부됐다. 서명, 증거 원문 지문, 동일 실행 결속을 다시 검산했으며 판정은 `verified`였다. 선행·후속 판정 영수증을 모두 확인했다. 전용 DB·VM·디스크를 회수했다. 시험은 단일 전용 온프렘 VM의 합성 부하를 사용했으며 다른 테마의 운영 통제는 통제된 시험 값을 사용했다. 고객 운영 자격은 해당 환경의 반복 시험과 별도 인수로 확인한다.
+
+`sova-sustained-intake-7cpu.qD55XWbn/results`의 실행·정리·서명 수락·검증자 원문 SHA-256은 순서대로 `90a24afccc38641b4261713e79d6fc8167ef3e01822f30a3d7e8afb50051b594`, `811653beeefedba8dce7fb6066b22c941cdab06698636049ce69f3462d4cc571`, `89d38d295d67db03f7fc2e20454daeffa17d6094fd1fb395aeaef8d972a18eac`, `34e40435b6ab1fe206b816ad8892f2cc1659b5fa4128a24a9226534f34ab2673`다.
