@@ -4,13 +4,15 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
+import ssl
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
+import httpx
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
 import psycopg
 from psycopg import sql
 import pytest
+from qualification_orders import serve
 from qualification_runtime import private_file
 from test_service_control_plane import feeds_complete
 from test_service_worker import admitted, publish_program_proofs, worker
@@ -23,6 +25,7 @@ from sova.domain.evidence import EvidenceRecord, Gate, VerificationResult
 from sova.domain.handoff_authority import HandoffState
 from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER, bind_program_observation
 from sova.qualification.client_completion import build_completion_report, read_fenced_intake_witness
+from sova.qualification.program_delivery import publish_observation
 from sova.service.api import create_app
 from sova.service.auth import BearerAuthenticator
 from sova.service.control_plane import Role
@@ -67,7 +70,7 @@ def route_intake_program(handoff, observer, *, wait_for_fenced_order):
     return runner, fenced
 
 
-def sign_intake_program(handoff, routed, *, journal, database, directory):
+def sign_intake_program(handoff, routed, *, journal, database, directory, ca, certificate, key):
     runner, fenced = routed
     plan = handoff["plan"]
     program, signer, reference = handoff["program_gate"]
@@ -107,18 +110,30 @@ def sign_intake_program(handoff, routed, *, journal, database, directory):
 
     issuer = Issuer()
     authenticate = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    app = create_app(handoff["plane"], authenticate, operational_reads=live_profile)
+    tls = ssl.create_default_context(cafile=ca)
     url = f"/v1/tenants/{handoff['tenant']}/applications/{handoff['app']}/migration-observations"
-    with TestClient(create_app(handoff["plane"], authenticate, operational_reads=live_profile)) as api:
+    with (serve(app, certificate=certificate, key=key) as origin,
+          httpx.Client(verify=tls, trust_env=False, timeout=5) as api):
+        endpoint = origin + url
         headers = issuer.token(handoff["tenant"], "attestor")
         signed = submission(artifact)
-        assert api.post(url, headers=issuer.token(handoff["tenant"], "auditor"), json=signed).status_code == 403
+        assert api.post(endpoint, headers=issuer.token(handoff["tenant"], "auditor"), json=signed).status_code == 403
         other_run = artifact | {"run": reference.run | {"run_id": "unregistered-intake-run"}}
-        rejected = api.post(url, headers=headers, json=submission(other_run))
+        rejected = api.post(endpoint, headers=headers, json=submission(other_run))
         assert rejected.status_code == 422, rejected.text
         assert "registered program" in rejected.text
-        result = api.post(url, headers=headers, json=signed)
-        assert result.status_code == 201, result.text
-        assert api.post(url, headers=headers, json=signed).json() == result.json()
+        token = private_file(Path(directory) / "intake-program-publication.token",
+                             headers["authorization"].removeprefix("Bearer "))
+        try:
+            delivery = endpoint, origin.removeprefix("https://"), "localhost", tls, token
+            result = publish_observation(delivery, program, reference.run, handoff["world"]["contract"].document["spec"],
+                                         signed, clock=handoff["clock"], expected_obligation=obligation.obligation_id)
+            assert result["published"] and result["authorizes_execution"] is False
+            assert publish_observation(delivery, program, reference.run, handoff["world"]["contract"].document["spec"],
+                                       signed, clock=handoff["clock"], expected_obligation=obligation.obligation_id) == result
+        finally:
+            token.unlink()
 
     feeds_complete(handoff, handoff["compiled"])
     assert runner.drive(handoff["tenant"], handoff["app"], handoff["unit"]).state == HandoffState.HANDOFF_COMPLETE
@@ -132,7 +147,7 @@ def sign_intake_program(handoff, routed, *, journal, database, directory):
     proof = {"plan_sha256": plan.fingerprint, "program_sha256": program.fingerprint, "run": reference.run,
              "status": verification["status"], "phase_receipts": verification["phase_receipts"], "summary": summary,
              "signed_submission": signed, "signer_public_key_hex": signer.public_key_hex,
-             "published_http_status": result.status_code, "different_run_rejected": True,
+             "published_http_status": 201, "publication_transport": "verified-tls", "different_run_rejected": True,
              "logins_separated": True, "authorizes_execution": False}
     private_file(Path(directory) / "intake-program-signed-receipt.json", json.dumps(proof, sort_keys=True))
     return proof

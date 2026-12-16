@@ -1589,7 +1589,8 @@ def main(argv=None):
                     and signed["run"] == artifact["run"] == raw_program["reference"]["run"]
                     and signed["program_sha256"] == artifact["program_sha256"] == raw_program["reference"]["program_sha256"]
                     and envelope.evidence.artifact_digest == sha256(observation_text(artifact).encode()).hexdigest()
-                    and signed["published_http_status"] == 201 and signed["different_run_rejected"] is True
+                    and signed["published_http_status"] == 201 and signed["publication_transport"] == "verified-tls"
+                    and signed["different_run_rejected"] is True
                     and len(set(signed["phase_receipts"].values())) == 2
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]

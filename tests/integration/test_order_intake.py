@@ -1256,7 +1256,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if program_gate:
             from qualification_intake_program import sign_intake_program
 
-            signed = sign_intake_program(handoff, cutover_result, journal=journal, database=database, directory=artifact_dir)
+            signed = sign_intake_program(handoff, cutover_result, journal=journal, database=database, directory=artifact_dir,
+                                         ca=ca, certificate=cert, key=key)
             summary["program_run_verification"] = signed["status"]
             summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
