@@ -104,12 +104,20 @@ def runtime(stack, *, pg, root, data, name, log, env, options, replication=False
     certificates(root)
     auth = root / "server/pg_hba.conf"
     ident = root / "server/pg_ident.conf"
+    mapping = "sova_fixture_admin mq02-client postgres\n"
+    trusted = root / "ca.pem"
     if audit_role:
-        ident.write_text(f"sova_fixture_audit mq02-client {audit_role}\n")
+        audit_client = root / "audit-client"
+        audit_client.mkdir(mode=0o700)
+        certificates(audit_client, client_common_name="sova-pitr-audit-client")
+        trusted = root / "server/trusted-client-ca.pem"
+        trusted.write_bytes((root / "ca.pem").read_bytes() + (audit_client / "ca.pem").read_bytes())
+        mapping += f"sova_fixture_audit sova-pitr-audit-client {audit_role}\n"
+    ident.write_text(mapping)
     auth.write_text(
         "local all all reject\n"
         "hostnossl all all 127.0.0.1/32 reject\n"
-        "hostssl all postgres 127.0.0.1/32 trust clientcert=verify-ca\n"
+        "hostssl all postgres 127.0.0.1/32 cert map=sova_fixture_admin\n"
         + ("hostssl replication snapshot_reader 127.0.0.1/32 scram-sha-256 clientcert=verify-ca\n" if replication else "")
         + (f"hostssl postgres {audit_role} 127.0.0.1/32 cert map=sova_fixture_audit\n" if audit_role else "")
     )
@@ -120,9 +128,8 @@ def runtime(stack, *, pg, root, data, name, log, env, options, replication=False
         "listen_addresses": "127.0.0.1", "port": port, "unix_socket_directories": root,
         "cluster_name": name, "ssl": "on", "ssl_min_protocol_version": "TLSv1.2",
         "ssl_cert_file": root / "server/server.pem", "ssl_key_file": root / "server/server-key.pem",
-        "ssl_ca_file": root / "ca.pem", "hba_file": auth, "shared_buffers": "32MB", "max_connections": 12,
-        "fsync": "on", "hot_standby": "on", "archive_mode": "off",
-        **({"ident_file": ident} if audit_role else {}), **options,
+        "ssl_ca_file": trusted, "hba_file": auth, "ident_file": ident, "shared_buffers": "32MB", "max_connections": 12,
+        "fsync": "on", "hot_standby": "on", "archive_mode": "off", **options,
     }
     config = root / "postgresql.conf"
     config.write_text("".join(f"{key} = {config_value(value)}\n" for key, value in settings.items()))
@@ -185,8 +192,13 @@ def require_refusal(dsn, **transport):
         pass
 
 
-_AUDIT_ROLE = "mq02-client"  # Same subject as the source's disposable TLS client certificate.
+_AUDIT_ROLE = "sova_source_auditor"
 _RESTORE_ROLE = "sova_recovered_auditor"
+
+
+def audit_transport(runtime_dir):
+    client = runtime_dir / "audit-client"
+    return {"sslcert": str(client / "client.pem"), "sslkey": str(client / "client-key.pem")}
 
 
 def prepare_audit(conn):
@@ -218,12 +230,15 @@ def seal_audit(root, dsn, tools, out, start, end, env):
              "window_start": start.isoformat(), "window_end": end.isoformat()}
     registration, login, sealed = (root / name for name in ("audit-registration", "audit-login", "audit.age"))
     registration.write_text(json.dumps(scope | {"max_rows": 32, "recipient_file_sha256": digest(recipient)}))
-    login.write_text(make_conninfo(dsn, user=_AUDIT_ROLE))
+    transport = audit_transport(root / "source")
+    login.write_text(make_conninfo(dsn, user=_AUDIT_ROLE, **transport))
     try:
         result = seal_snapshot(registration, digest(registration), login, recipient, age, digest(age), sealed)
         assert result["state"] == "sealed" and result["event_count"] == 2
     finally:
         login.unlink(missing_ok=True)
+    require_refusal(dsn, **transport)
+    require_refusal(dsn, user=_AUDIT_ROLE)
     require_refusal(dsn, user=_RESTORE_ROLE)
     return scope, sealed, key, result
 
@@ -246,11 +261,13 @@ def compare_recovered_audit(root, peer, source_tls, archive, tools, env, paired_
         expiry, = admin.execute("SELECT clock_timestamp() + interval '5 minutes'").fetchone()
         grant_lifecycle_audit_export(admin, _RESTORE_ROLE, tenant_id=scope["tenant_id"],
                                      application_id=scope["application_id"], expires_at=expiry)
-    connect = partial(psycopg.connect, peer, user=_RESTORE_ROLE)
+    transport = audit_transport(root / "audit-verifier")
+    connect = partial(psycopg.connect, peer, user=_RESTORE_ROLE, **transport)
     snapshot = capture_snapshot(connect, scope, max_rows=32)
     assert [row["record_id"] for row in snapshot["events"]] == ["base-audit", "wal-audit"]
-    require_refusal(peer, user=_RESTORE_ROLE, sslcert=str(source_tls / "client.pem"),
-                    sslkey=str(source_tls / "client-key.pem"))
+    require_refusal(peer, user=_RESTORE_ROLE, **audit_transport(source_tls))
+    require_refusal(peer, **transport)
+    require_refusal(peer, user=_RESTORE_ROLE)
     for query in ("SELECT * FROM sova_control.lifecycle_audit",
                   "DELETE FROM sova_control.lifecycle_audit"):
         try:
@@ -274,7 +291,8 @@ def compare_recovered_audit(root, peer, source_tls, archive, tools, env, paired_
             paired_program.seal_audit(baseline, snapshot)
         return checked | {"sealed_sha256": digest(sealed), "outside_scope_and_later_rows_excluded": True,
                           "production_capture_on_isolated_copy": True, "inherited_source_login_refused": True,
-                          "foreign_client_certificate_refused": True, "audit_table_access_denied": True}
+                          "foreign_client_certificate_refused": True, "audit_table_access_denied": True,
+                          "admin_and_auditor_client_certificates_bound": True}
     finally:
         for path in (baseline, candidate):
             path.unlink(missing_ok=True)

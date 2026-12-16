@@ -44,7 +44,7 @@ INTAKE_LOAD_PROFILES = {
 }
 
 
-def certificates(directory, *, valid_until=None, peer_hostname=None):
+def certificates(directory, *, valid_until=None, peer_hostname=None, client_common_name="mq02-client"):
     now = datetime.now(UTC)
     expires = valid_until or now + timedelta(days=1)
     if expires.tzinfo is None or not now < expires <= now + timedelta(days=1):
@@ -77,7 +77,7 @@ def certificates(directory, *, valid_until=None, peer_hostname=None):
               .sign(ca_key, hashes.SHA256()))
     client_key = ec.generate_private_key(ec.SECP256R1())
     client = (x509.CertificateBuilder()
-              .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mq02-client")]))
+              .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, client_common_name)]))
               .issuer_name(ca_name).public_key(client_key.public_key())
               .serial_number(x509.random_serial_number())
               .not_valid_before(now - timedelta(minutes=1)).not_valid_after(expires)
