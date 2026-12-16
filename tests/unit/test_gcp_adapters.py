@@ -28,7 +28,8 @@ class Session:
     def __init__(self, routes):
         self.routes, self.requests = routes, []
 
-    def request(self, method, url, json=None, params=None, timeout=None):
+    def request(self, method, url, json=None, params=None, timeout=None, *, allow_redirects):
+        assert allow_redirects is False
         self.requests.append((method, url, json, params))
         for (m, prefix), answer in self.routes.items():
             if m == method and url.startswith(prefix):
@@ -50,6 +51,17 @@ def test_errors_carry_status_and_reason_never_the_body():
         r.get("https://x/a?token=abc")
     assert caught.value.status == 403 and caught.value.reason == "PERMISSION_DENIED"
     assert "hunter2" not in str(caught.value) and "token=abc" not in str(caught.value)
+
+
+def test_a_redirect_cannot_replay_an_authenticated_mutation():
+    url = "https://secretmanager.googleapis.com/v1/projects/sova-test-project/secrets/fixture:addVersion"
+    payload = {"payload": {"data": "c3ludGhldGlj"}}
+    client = rest({("POST", url): Response(307, {"location": "https://foreign.example.test/another-api"})})
+    with pytest.raises(GcpApiError) as caught:
+        client.post(url, payload)
+    assert caught.value.status == 307
+    assert client.session.requests == [("POST", url, payload, None)]
+    assert "foreign.example.test" not in str(caught.value)
 
 
 def test_missing_is_none_only_when_asked():

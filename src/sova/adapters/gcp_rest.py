@@ -51,8 +51,10 @@ class GcpRest:
         return cls(AuthorizedSession(credentials), project)
 
     def call(self, method, url, *, json=None, params=None, missing_ok=False):
+        # The adapter registers an exact API request. A redirect cannot select
+        # a different receiver for an authenticated mutation or its payload.
         response = self.session.request(method, url, json=json, params=params,
-                                        timeout=self.timeout)
+                                        timeout=self.timeout, allow_redirects=False)
         if response.status_code == 404 and missing_ok:
             return None
         if not 200 <= response.status_code < 300:
