@@ -126,6 +126,10 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 `4762238`은 전용 GCE VM에서 시험용 호스트 키를 만들고 SSH가 해당 키로 다시 열린 뒤에만 공개 키를 등록한다. 등록 요청은 실제 인스턴스 ID와 실행 표식을 확인한다. 같은 실행에서 서로 다른 공개 키가 보이면 접속 전에 실패한다. OpenSSH는 연결 시에도 등록 키를 엄격히 비교한다. AWS의 초기 구성 스크립트는 바이트 단위 대조를 통과했다. 공급자 범위와 키 조건 시험 36개가 통과했다. [Compute Engine 게스트 에이전트 구성](https://docs.cloud.google.com/compute/docs/images/manage-guest-agent) · [OpenSSH 호스트 키 확인](https://man.openbsd.org/ssh)
 
+같은 `4762238`로 실제 AWS EC2→GCE→AWS EC2를 재실행했다. AWS가 쓰기를 받는 중 발생한 주문 세 개가 GCE에 복제됐다. GCE에서 받은 신규 주문은 별도 복귀 승인 후 AWS에서 조회됐다. 브라우저는 세션 만료 뒤 재인증해 같은 복귀 계획을 다시 확인했고 HAProxy를 재시작한 후에도 같은 HTTPS 주소에서 주문을 처리했다. 복귀한 AWS DB는 GCE의 업무 자격을 거부했다. 각 쓰기 정지 구간의 `202` 접수는 활성 DB에서 확인됐다. 여덟 번의 제출에서 논리 주문 일곱 개를 모두 확정했고 HTTP 오류 응답 한 건, 전송 실패와 미확정 주문 0건을 기록했다. 경로 확인까지의 상한은 전환 26.449초, 복귀 26.595초였으며 시험 확인 대기를 포함한다. 전환은 `WATCH` 중 복귀했고 운영 자격은 발급하지 않았다.
+
+양쪽 전용 자원과 키, 전용 DB를 회수했다. 비공개 원문은 `browser-online-aws-gcp-failback-key-retry/results`의 `run.json`과 `workspace-user-journey-failback.json`에 있다. SHA-256은 각각 `2f706b6ad871fd1aa94ab47fdc6dc6e32db2e0e72e062503c1a266ae3eef2e7c`, `c5ef30b80dbce9bd3692283f3ada02d6bea8f87520f26ad7af30eac0ad902b24`다.
+
 ## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.
