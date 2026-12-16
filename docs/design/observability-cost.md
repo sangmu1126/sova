@@ -281,6 +281,8 @@ GCP 상세 내보내기의 태그 귀속 조회는 사용 시작과 종료가 �
 
 같은 리비전에서 실제 Collector·Prometheus 저장 시험 2개와 Alertmanager 전달 시험 2개가 통과했다. DB 연결과 첨부 읽기 장애 각각에서 mTLS 수신기의 최초 HTTP 503, 재전송 HTTP 204, 복구 알림 HTTP 204를 확인했다. 앱별 관측 API에서는 복구 뒤 활성 경보가 비어 있었다. 시험 자격으로 운영 합격을 발행하지 않았으며 전용 DB·컨테이너·네트워크를 회수했다. 실행 보고서 SHA-256은 `c94419b5cc00027242fcc4d147dd3aef652c153484118003769034e0f426b48f`, `a49e9f8bf611da0aa8e1d8e2adc9b3deb565475a95efe33d7727d74f4a28f10e`다.
 
+수신 재시작 시험의 전용 HTTPS 수신기는 경보를 SQLite에 커밋한 뒤 최초 발생 상태에 503을 반환한다. 수신기를 재시작하면 같은 앱·환경·자원·배포 지문의 경보, Alertmanager의 `fingerprint`와 `startsAt`, 발생·해제 상태를 대조한다. 같은 발생의 재전송은 저장한 영수증을 재사용하고 해제를 별도로 기록한다. 독립 조회기는 수신기 재시작 중에도 평가 상태를 읽는다. 여기서 확인하는 범위는 실제 Alertmanager에서 전용 수신기까지의 TLS 전달과 수신기 영수증 복구다. [Alertmanager 웹훅 필드](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
+
 `46c0726`부터 Prometheus가 조회 시 반환하는 시각과 계측 원본 시각을 함께 읽는다. 등록 범위의 표본이 오래됐거나 둘 이상의 원본과 연결되면 그 환경을 미확인으로 표시한다. `a03168b`의 콘솔은 원본 표본과 발행 등록 중 먼저 만료되는 시각을 반영한다. `eb03107`에서 실제 Collector·Prometheus의 양쪽 환경 검사 두 건, `902c670`에서 실제 Alertmanager의 DB 연결·첨부 읽기 경보 전달 두 건이 통과했다. 첨부 시험은 새 조회 형식에 맞춰 시험 도구를 고친 뒤 다시 실행했고, 발행 중단 후 남은 표본이 원본 시각 기준으로 만료되는 것도 확인했다. 전용 DB를 제거했다. 보고서는 `local-dev-records/sova-dec15-next.dGIJIc`의 `metrics-original-sample/collector/run.json`과 `metrics-alert-retry/alert-delivery/run.json`이며 SHA-256은 각각 `66b09b228721cbc9547dae09ddf482da40520f773be48b4c5a07ee9b7d78488d`, `37f9ae64f8ea8baabadd61039d1dfff4efaf1115d87e96d7cfa7847d44f64892`다.
 
 ### 동일 이전의 전후 서비스 수준 근거
