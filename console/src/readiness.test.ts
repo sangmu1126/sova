@@ -846,6 +846,7 @@ it("keeps model quality counts in the registered evaluation channel", () => {
   ).toEqual(multilingual);
   for (const bad of [
     { ...proof.ai_quality_evidence, correct: 7 },
+    { ...proof.ai_quality_evidence, correct: 0 },
     { ...proof.ai_quality_evidence, longest_case_ms: 0 },
     { ...multilingual, cases: 65 },
     { ...proof.ai_quality_evidence, output: "private" },
@@ -853,6 +854,16 @@ it("keeps model quality counts in the registered evaluation channel", () => {
     actual.proof = { ...proof, ai_quality_evidence: bad };
     expect(() => readiness(f, now)).toThrow();
   }
+  const failedQuality = { ...proof.ai_quality_evidence, correct: 0 };
+  f.report.areas[3].fully_verified = false;
+  actual.result = "fail";
+  actual.proof = { ...proof, ai_quality_evidence: failedQuality };
+  expect(
+    readiness(f, now).report?.areas[3].requirements[0].proof
+      ?.ai_quality_evidence,
+  ).toEqual(failedQuality);
+  actual.result = "unknown";
+  expect(() => readiness(f, now)).toThrow();
 });
 
 it("requires two distinct environments in a passing telemetry window", () => {

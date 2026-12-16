@@ -555,10 +555,10 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
     if ai_dispatch_evidence.applies(record, operations):
         ai_dispatch_evidence.check_observation(observation, operations[ai_dispatch_evidence.POLICY_FIELD], program,
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
-    if ai_quality_evidence.applies(record, operations):
+    if ai_quality_evidence.applies(record, operations, observation):
         ai_quality_evidence.check_observation(observation, operations[ai_quality_evidence.POLICY_FIELD],
             operations[ai_dispatch_evidence.POLICY_FIELD], program, observed_at=record.observed_at,
-            valid_until=record.valid_until, captured_after=captured_after)
+            valid_until=record.valid_until, captured_after=captured_after, result=record.result)
     if harbor_runtime_evidence.applies(record, operations):
         harbor_runtime_evidence.check_observation(observation, operations[harbor_runtime_evidence.POLICY_FIELD], program,
             observed_at=record.observed_at, captured_after=captured_after)
@@ -573,7 +573,7 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
 def reported_ai_dispatch(record, operations, observation):
     if ai_dispatch_evidence.applies(record, operations):
         return observation
-    if ai_quality_evidence.applies(record, operations):
+    if ai_quality_evidence.applies(record, operations, observation):
         return observation["dispatch"]
     return None
 
@@ -581,8 +581,9 @@ def reported_ai_dispatch(record, operations, observation):
 def require_program_publication_summary(record, spec, observation):
     availability, operations = spec["availability"], spec["operations"]
     if (post_change_slo.applies(record, availability) or telemetry_window.applies(record, availability)
+            or ai_quality_evidence.applies(record, operations, observation)
             or any(policy.applies(record, operations) for policy in (
-                azure_blob_parity, azure_vault_parity, ai_dispatch_evidence, ai_quality_evidence, harbor_runtime_evidence, priced_comparison,
+                azure_blob_parity, azure_vault_parity, ai_dispatch_evidence, harbor_runtime_evidence, priced_comparison,
                 retained_restore, audit_continuity,
             )) or (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS)):
         return

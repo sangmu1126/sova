@@ -807,7 +807,8 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
         }, sort_keys=True))
 
 
-def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys):
+@pytest.mark.parametrize("assessment", ["pass", "wrong-output", "latency"])
+def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys, assessment):
     from test_hosted_ai_text import route_document
     from sova_security.adapters.signed_evidence_codec import decode_envelope
 
@@ -928,17 +929,30 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
                         "--issuer", quality_signer.issuer_id, "--key-id", quality_signer.key_id, "--output", str(quality_path)]
         outcome = {"request_id": request_id, "input_sha256": case["input_sha256"],
                    "output_sha256": case["expected_output_sha256"], "elapsed_ms": 125}
-        for label, assessed, code in (("bad-output", outcome | {"output_sha256": "f" * 64}, 2),
-                                     ("bad-time", outcome | {"elapsed_ms": 5001}, 2),
-                                     ("valid-assessment", outcome, 0)):
-            content = json.dumps({"version": 1, "reference": reference, "outcomes": [assessed]})
-            assert cli(sign_quality + ["--quality-report", file(label, content),
-                                        "--quality-report-sha256", sha256(content.encode()).hexdigest()]) == code
-            assert quality_path.exists() is (code == 0)
+        invalid_input = json.dumps({"version": 1, "reference": reference, "outcomes": [outcome | {"input_sha256": "a" * 64}]})
+        assert cli(sign_quality + ["--quality-report", file("wrong-input", invalid_input),
+                                    "--quality-report-sha256", sha256(invalid_input.encode()).hexdigest()]) == 2
+        assert not quality_path.exists()
+        if assessment == "wrong-output":
+            outcome["output_sha256"] = "f" * 64
+        if assessment == "latency":
+            outcome["elapsed_ms"] = 5001
+        result_expected = VerificationResult.PASS if assessment == "pass" else VerificationResult.FAIL
+        content = json.dumps({"version": 1, "reference": reference, "outcomes": [outcome]})
+        capsys.readouterr()
+        command = sign_quality + ["--quality-report", file("assessment", content), "--quality-report-sha256", sha256(content.encode()).hexdigest()]
+        if result_expected == VerificationResult.FAIL:
+            assert cli(command) == 2 and not quality_path.exists()
+            capsys.readouterr()
+            command.append("--record-failure")
+        assert cli(command) == 0
+        assert json.loads(capsys.readouterr().out)["verification_result"] == result_expected.value
         assessed = json.loads(quality_path.read_text())
+        assert decode_envelope(assessed["envelope"]).evidence.result == result_expected
         wrong_observation = assessed["artifact"]["observation"] | {"dispatch": wrong}
         invalid = assessed["artifact"] | {"observation": wrong_observation}
         evidence = replace(incorrect, obligation_id=quality.obligation_id, verifier_version=quality.verifier_version,
+                           result=result_expected,
                            artifact_digest=sha256(observation_text(invalid).encode()).hexdigest())
         assert api.post(publish, headers=authorization, json={"envelope": quality_signer.sign(evidence, issued_at=stamp).document,
                                                             "artifact": invalid}).status_code == 422
@@ -954,11 +968,13 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
 
         def current_quality():
             result = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor")).json()["report"]
+            assert not result["execution_authorized"] and not result["gate_accepted"]
             return next(row for area in result["areas"] for row in area["requirements"] if row["id"] == quality.obligation_id)
 
         awarded = current_quality()
-        assert awarded["result"] == "pass"
-        assert awarded["proof"]["ai_quality_evidence"] == {"cases": 1, "correct": 1, "longest_case_ms": 125}
+        assert awarded["result"] == ("pass" if assessment == "pass" else "fail")
+        assert awarded["proof"]["ai_quality_evidence"] == {"cases": 1, "correct": int(assessment != "wrong-output"),
+                                                             "longest_case_ms": outcome["elapsed_ms"]}
         assert request_id not in json.dumps(awarded) and case["expected_output_sha256"] not in json.dumps(awarded)
         registry.publish(VerifierTrustChange(tenant, app, 2, replace(quality_trust, revoked=True), "requester", "approver",
                                             "Withdraw model evaluation trust", datetime.now(UTC), expires))

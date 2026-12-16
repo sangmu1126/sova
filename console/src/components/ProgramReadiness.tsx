@@ -302,6 +302,7 @@ export function ProgramReadiness({
                               "ko-KR",
                             )}
                             ms
+                            {req.result === "fail" && " · 등록 기준 미달"}
                           </small>
                         )}
                         {current && req.proof?.harbor_runtime_evidence && (

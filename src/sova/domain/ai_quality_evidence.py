@@ -74,7 +74,7 @@ def summarize(program, policy, dispatch, manifest, receipts, results):
     return observation
 
 
-def check_observation(observation, policy, dispatch, program, *, observed_at, valid_until, captured_after=None):
+def _quality_failure(observation, policy, dispatch, program, *, observed_at, valid_until, captured_after=None):
     check_policy(policy, dispatch)
     thresholds = policy.get(_GROUP_THRESHOLDS, {})
     fields = {"method", "suite_sha256", "correct", "longest_case_ms", "dispatch", "results_sha256"}
@@ -82,10 +82,11 @@ def check_observation(observation, policy, dispatch, program, *, observed_at, va
         fields.add("groups")
     if (type(observation) is not dict or set(observation) != fields
             or observation["method"] != METHOD or observation["suite_sha256"] != policy["suite_sha256"]
-            or type(observation["correct"]) is not int or not policy["minimum_correct"] <= observation["correct"] <= dispatch["samples"]
+            or type(observation["correct"]) is not int or not 0 <= observation["correct"] <= dispatch["samples"]
             or type(observation["longest_case_ms"]) is not int
-            or not 1 <= observation["longest_case_ms"] <= policy["maximum_case_ms"]):
-        raise ContractError("The enrolled model did not meet its accuracy or response-time bounds")
+            or not 1 <= observation["longest_case_ms"] <= 30_000):
+        raise ContractError("Incomplete or invalid measured model quality evidence")
+    failed_group = False
     if thresholds:
         groups = observation["groups"]
         if type(groups) is not dict or set(groups) != set(thresholds):
@@ -94,17 +95,38 @@ def check_observation(observation, policy, dispatch, program, *, observed_at, va
             group = groups[name]
             if (type(group) is not dict or set(group) != {"cases", "correct"}
                     or type(group["cases"]) is not int or type(group["correct"]) is not int
-                    or not minimum <= group["correct"] <= min(group["cases"], observation["correct"])
-                    or group["cases"] > dispatch["samples"]
+                    or not 0 <= group["correct"] <= min(group["cases"], observation["correct"])
+                    or not 1 <= group["cases"] <= dispatch["samples"]
                     or group["cases"] - group["correct"] > dispatch["samples"] - observation["correct"]):
-                raise ContractError("A registered model quality group did not meet its accuracy bound")
+                raise ContractError("A registered model quality group contains inconsistent measurements")
+            failed_group |= group["correct"] < minimum
         if sum(group["cases"] for group in groups.values()) < dispatch["samples"]:
             raise ContractError("Model quality groups do not cover the registered case count")
     digest(observation["results_sha256"])
     ai_dispatch_evidence.check_observation(observation["dispatch"], dispatch, program, observed_at=observed_at,
                                            valid_until=valid_until, captured_after=captured_after)
+    if observation["correct"] < policy["minimum_correct"] or observation["longest_case_ms"] > policy["maximum_case_ms"]:
+        return "The enrolled model did not meet its accuracy or response-time bounds"
+    if failed_group:
+        return "A registered model quality group did not meet its accuracy bound"
+    return None
 
 
-def applies(record, operations):
+def verdict(observation, policy, dispatch, program, *, observed_at, valid_until, captured_after=None):
+    failure = _quality_failure(observation, policy, dispatch, program, observed_at=observed_at,
+                               valid_until=valid_until, captured_after=captured_after)
+    return VerificationResult.FAIL if failure else VerificationResult.PASS
+
+
+def check_observation(observation, policy, dispatch, program, *, observed_at, valid_until, captured_after=None,
+                      result=VerificationResult.PASS):
+    failure = _quality_failure(observation, policy, dispatch, program, observed_at=observed_at,
+                               valid_until=valid_until, captured_after=captured_after)
+    if result != (VerificationResult.FAIL if failure else VerificationResult.PASS):
+        raise ContractError(failure or "The measured model quality satisfies every registered bound")
+
+
+def applies(record, operations, observation):
     return (POLICY_FIELD in operations and record.obligation_id == OBLIGATION
-            and record.verifier_version == VERIFIER and record.result == VerificationResult.PASS)
+            and record.verifier_version == VERIFIER and (record.result == VerificationResult.PASS
+                or (record.result == VerificationResult.FAIL and type(observation) is dict and observation.get("method") == METHOD)))

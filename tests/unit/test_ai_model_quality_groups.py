@@ -7,6 +7,7 @@ import pytest
 
 from sova.domain import ai_dispatch_evidence, ai_quality_evidence
 from sova.domain.contracts import ContractError, ResourceScope, canonical_json
+from sova.domain.evidence import VerificationResult
 
 
 def digest(value):
@@ -42,9 +43,16 @@ def test_aggregate_accuracy_cannot_hide_a_registered_language_failure():
     program, policy, dispatch, manifest, receipts, results, at, expires = inputs()
     assessment = ai_quality_evidence.summarize(program, policy, dispatch, manifest, receipts, results)
     ai_quality_evidence.check_observation(assessment, policy, dispatch, program, observed_at=at, valid_until=expires)
+    assert ai_quality_evidence.verdict(assessment, policy, dispatch, program, observed_at=at, valid_until=expires) == VerificationResult.PASS
+    with pytest.raises(ContractError, match="satisfies every registered bound"):
+        ai_quality_evidence.check_observation(assessment, policy, dispatch, program, observed_at=at,
+                                               valid_until=expires, result=VerificationResult.FAIL)
     results[0]["output_sha256"] = digest("other")
     assessment = ai_quality_evidence.summarize(program, policy, dispatch, manifest, receipts, results)
     assert assessment["correct"] == policy["minimum_correct"]
+    assert ai_quality_evidence.verdict(assessment, policy, dispatch, program, observed_at=at, valid_until=expires) == VerificationResult.FAIL
+    ai_quality_evidence.check_observation(assessment, policy, dispatch, program, observed_at=at, valid_until=expires,
+                                          result=VerificationResult.FAIL)
     with pytest.raises(ContractError, match="group did not meet"):
         ai_quality_evidence.check_observation(assessment, policy, dispatch, program, observed_at=at, valid_until=expires)
 

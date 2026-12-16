@@ -278,7 +278,7 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
                 summaries[record.evidence_id] = {"ai_dispatch_evidence": {
                     "verified_requests": document["observation"]["verified_requests"], "delivery_confirmed": False,
                 }}
-            if ai_quality_evidence.applies(record, contract["operations"]):
+            if ai_quality_evidence.applies(record, contract["operations"], document["observation"]):
                 assessment = document["observation"]
                 summaries[record.evidence_id] = {"ai_quality_evidence": {
                     "cases": assessment["dispatch"]["verified_requests"], "correct": assessment["correct"],

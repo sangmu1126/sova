@@ -487,7 +487,7 @@ function aiDispatchEvidence(value: unknown) {
   );
 }
 
-function aiQualityEvidence(value: unknown) {
+function aiQualityEvidence(value: unknown, minimumCorrect: number) {
   if (!object(value) || Object.keys(value).length !== 3) return false;
   const { cases, correct, longest_case_ms } = value;
   return (
@@ -497,7 +497,7 @@ function aiQualityEvidence(value: unknown) {
     cases <= 64 &&
     typeof correct === "number" &&
     Number.isSafeInteger(correct) &&
-    correct >= 1 &&
+    correct >= minimumCorrect &&
     correct <= cases &&
     typeof longest_case_ms === "number" &&
     Number.isSafeInteger(longest_case_ms) &&
@@ -546,6 +546,9 @@ function currentProof(
   expires: number,
 ) {
   const p = req.proof;
+  const modelQuality =
+    req.id === "ai_residency:approved-model-quality" &&
+    p?.verifier === "ai-model-quality-v1";
   return (
     object(p) &&
     typeof req.evidence_id === "string" &&
@@ -594,11 +597,12 @@ function currentProof(
     req.result === "pass"
       ? aiDispatchEvidence(p.ai_dispatch_evidence)
       : p.ai_dispatch_evidence === undefined) &&
-    (req.id === "ai_residency:approved-model-quality" &&
-    p.verifier === "ai-model-quality-v1" &&
-    req.result === "pass"
-      ? aiQualityEvidence(p.ai_quality_evidence)
-      : p.ai_quality_evidence === undefined) &&
+    (modelQuality && req.result === "pass"
+      ? aiQualityEvidence(p.ai_quality_evidence, 1)
+      : p.ai_quality_evidence === undefined ||
+        (modelQuality &&
+          req.result === "fail" &&
+          aiQualityEvidence(p.ai_quality_evidence, 0))) &&
     (p.harbor_runtime_evidence === undefined ||
       (req.id === "sandbox:same-artifact" &&
         p.verifier === "sandbox-artifact-readback-v1" &&

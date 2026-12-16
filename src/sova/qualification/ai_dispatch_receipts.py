@@ -59,6 +59,6 @@ def read_quality(args, reference, contract, program, *, now):
     expiry = ai_dispatch_evidence.expiry(assessment["dispatch"], program, dispatch)
     if not observed <= now < expiry:
         raise ContractError("AI quality evidence is outside its publication window")
-    ai_quality_evidence.check_observation(assessment, policy, dispatch, program, observed_at=observed, valid_until=expiry)
+    result = ai_quality_evidence.verdict(assessment, policy, dispatch, program, observed_at=observed, valid_until=expiry)
     return bind_program_observation(program, contract.fingerprint, ai_quality_evidence.OBLIGATION, assessment,
-                                    run=reference.run), observed, expiry
+                                    run=reference.run), observed, expiry, result

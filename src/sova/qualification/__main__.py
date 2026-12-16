@@ -281,6 +281,7 @@ def main(argv=None):
     ai_ids = sub.add_parser("ai-dispatch-request-ids", help="Show the approved probe request IDs for the migration run")
     signed_ai = sub.add_parser("sign-ai-dispatch-receipts", help="Sign pinned auditor receipts for AI provider attempts")
     signed_ai_quality = sub.add_parser("sign-ai-quality-evidence", help="Sign the registered model's redacted evaluation")
+    signed_ai_quality.add_argument("--record-failure", action="store_true", help="Sign a complete assessment that fails its enrolled bounds")
     signed_harbor = sub.add_parser("sign-harbor-runtime-observation", help="Sign a pinned running image report for this migration run")
     signed_harbor_kube = sub.add_parser("sign-harbor-kubernetes-runtime", help="Sign a pinned Kubernetes rollout collector result")
     signed_cost = sub.add_parser("sign-priced-comparison", help="Sign the exact enrolled cost estimate for this migration run")
@@ -405,14 +406,18 @@ def main(argv=None):
             return 0
         if args.command == "sign-ai-quality-evidence":
             from sova.domain import ai_quality_evidence
+            from sova.domain.contracts import ContractError
+            from sova.domain.evidence import VerificationResult
             from sova.qualification.ai_dispatch_receipts import read_quality
 
             now = datetime.now(UTC)
             reference, contract, program = enrolled_program(args, now=now)
-            artifact, observed, expires = read_quality(args, reference, contract, program, now=now)
+            artifact, observed, expires, result = read_quality(args, reference, contract, program, now=now)
+            if result == VerificationResult.FAIL and not args.record_failure:
+                raise ContractError("The enrolled model quality failed its bounds. Use --record-failure to sign the failed assessment")
             summary = sign_program_artifact(args, program, artifact, channel=ai_quality_evidence,
-                observed_at=observed.isoformat(), expires=expires, now=now)
-            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+                observed_at=observed.isoformat(), expires=expires, now=now, result=result)
+            print(json.dumps(summary | {"verification_result": result.value}, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command in ("sign-harbor-runtime-observation", "sign-harbor-kubernetes-runtime"):
             from sova.domain import harbor_runtime_evidence
