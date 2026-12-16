@@ -436,6 +436,12 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 같은 6 vCPU 배치에서 요청 간격 62.5ms의 1,440건을 짧게 비교했다. 1,437건이 첫 전송 기한을 지켰고 초과한 세 건 모두 기존 연결을 사용했다. 최장 첫 전송 지연은 99.90ms였다. 1,440건 전체의 접수·확정, 목적지 DB의 금액·영수증이 일치했다. 예약부터 확정까지 p95는 1,149.75ms, 쓰기 정지 상한은 461ms였다. 기능 시험 17개를 통과했고 전용 DB·VM·디스크를 회수했다. 62.5ms 전송 기준은 미충족이다. `standalone-lima-paced-double-rate/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `a45e8a9af2a3b7c77fd061a4808d3dd60e728eb9125448f0be0aa2279747d9df`, `e0f6ddcc38cfebe6311377734da415e19931535612ca8a0ef2acf21eae00579f`, `acd5ddba7a550ddf8754cdd88c98e0f65e6154fdbe2936562ab6027ac5c1936f`다.
 
+### 발행기 두 CPU의 후속 비교
+
+`b2f8f98`의 6 vCPU VM에서 서비스와 DB에 네 CPU를 두고, 발행기 네 개를 나머지 두 CPU에 두 개씩 고정했다. 62.5ms 첫 실행은 주문 1,440건의 확정·금액·영수증을 대조했고 1,403건이 첫 전송 기한을 지켰다. 호스트가 13:02:51부터 13:19:18 KST까지 절전에 들어간 기록이 있어 이 실행의 지연은 CPU 구성 비교에서 제외했다. DB·VM·디스크를 회수했다. `sova-dec16-continuation.gwu3vplg/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `eaefe2cfa3361d54c32521e5ac5ad8aefbeec8d31526a2e850ae77cf9f840f82`, `061f3645fb4a9682988eac3ab962a1c479127d53f5a6f5b1272c55ccb672cfd6`, `9ea36fbcf13ed17076e45e82b9fc74c6067f569a57b560c5ac4c5a4c09845c4e`다.
+
+같은 소스·CPU 배치에서 시험 동안 호스트 절전을 방지하고 재실행했다. 주문 1,440건 모두 62.5ms 첫 전송 기한을 지켰고 최장 첫 전송은 13.27ms였다. 전부 접수·확정했고 목적지 DB의 금액과 영수증이 일치했다. 예약부터 확정까지 p95는 1,114.41ms, 쓰기 정지 상한은 410ms였다. 기능 시험 17개와 부하의 예시 시간·업무 기준을 충족했으며 전용 DB·VM·디스크를 회수했다. 이 결과의 검증 범위는 합성 주문 1,440건의 단일 90초 부하다. `sova-dec16-continuation-awake.mrTGRTkb/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `05743c3b86d3a48b7892f08d192f0695c51df648a34db6dc7429829d8d981bcc`, `7d5d8f381d28adbe984cf24dc9ff8f540d7a21c0b2e00c0ea94f9f8d0de10c45`, `00d35312ad978fa0962c7cebfbed6be4f42f43c93486afa9e56eff61c1f9d99b`다.
+
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.

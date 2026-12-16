@@ -330,6 +330,8 @@ A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이
 
 전용 Linux VM에서 `--suite intake --profile sustained-high --intake-clients 4 --reserve-intake-client-cpu`를 사용하면 검증기와 그 하위 서비스 프로세스는 마지막 CPU를 제외한 배치로 기동한다. 네 발행기는 제외한 CPU에서 실행한다. 운영체제가 보고한 배치를 확인해야 결과가 채택되며, 각 발행기는 시작과 종료에 자기 배치를 확인한다. 발행기별 스레드 대기 카운터와 해당 CPU 그룹의 사용·할당량 제한 카운터를 기록한다. CPU 그룹을 공유하는 발행기의 사용량은 합산할 수 없다.
 
+발행기를 여러 CPU에 나눠 비교할 때는 `--reserve-intake-client-cpus 2`를 사용한다. 마지막 두 CPU에 발행기를 교대로 배치하며, 서비스와 PostgreSQL에는 최소 세 CPU를 남겨야 한다. 각 발행기는 개별 CPU 하나에 고정되고 검증 결과에는 실제로 관측한 서비스·발행기 배치가 모두 남는다.
+
 발행기 CPU를 구분한 4 vCPU VM에서 125ms 전송 기준을 넘긴 11건은 모두 기존 연결을 사용했다. 타이머가 실행되기까지 최대 247.78ms가 걸렸고, 다른 요청에서는 타이머 뒤 실제 발행 작업 시작 또는 기존 연결에 전송을 준비하는 구간에서 지연이 관측됐다. CPU 할당량 제한은 기록되지 않았다. 앱 접수·확정과 독립 DB 대조는 주문 3,600건에서 일치했다. 계약의 시간과 데이터 기준은 각각 확인한다. [VM·EC2 실행 근거](../development/six-theme-acceptance-2026-12-16.md#두-환경에서-같은-125ms-부하의-시간-기준-대조)
 
 별도 Debian 13 ARM64 VM에서 지속 부하를 재현할 때는 같은 옵션에 `--split-status-pool --batch-intake-status --prewarm-intake-writers --independent-intake-gateway --intake-status-start-delay-ms 62`를 사용했다. 첫 상태 조회만 늦추고 주문 예약 간격은 125ms로 유지했다. Mac의 전용 6 vCPU VM에서 5 vCPU는 서비스와 DB가, 마지막 하나는 발행기 네 개가 사용했다. 이 환경에서 한 차례 3,600건이 모두 전송 기한을 지켰다. 이 값을 용량 기준으로 채택하려면 고객의 실제 요청과 외부 부하 생성기로 같은 조건을 반복 확인해야 한다. [온프렘 지속 부하 관측](../development/six-theme-acceptance-2026-12-16.md#두-환경에서-같은-125ms-부하의-시간-기준-대조)
