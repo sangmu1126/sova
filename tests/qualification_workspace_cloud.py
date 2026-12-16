@@ -43,7 +43,7 @@ def read_workspace_cloud_peer(path, side):
                     "sslmode": "verify-full", "sslrootcert": str(ca), "passfile": str(passfile),
                     "connect_timeout": "5", "options": "-c row_security=off"}
         hostname, port = parameters.pop("host", ""), parameters.pop("port", "")
-        if (side != "source" or config["provider"] != "aws" or parameters != expected
+        if (side != "source" or parameters != expected
                 or not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname) or not re.fullmatch(r"[0-9]{1,5}", port)
                 or not 1024 <= int(port) <= 65535):
             raise ValueError("The logical publisher must use its scoped loopback TLS tunnel and passfile")
@@ -57,7 +57,7 @@ def read_workspace_cloud_peer(path, side):
         expected = {"hostaddr": "127.0.0.1", "port": "15443", "dbname": "source_orders", "user": _REPLICATION_ROLE,
                     "sslmode": "verify-full", "connect_timeout": "5", "sslrootcert": "/etc/sova-pg/replication-ca.pem",
                     "passfile": "/etc/sova-pg/replication.pgpass"}
-        if ((config["provider"], side) != ("gcp", "target") or parameters != expected
+        if (side != "target" or parameters != expected
                 or not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname)):
             raise ValueError("The subscriber must use the enrolled publisher's private TLS relay")
     return config
@@ -86,8 +86,7 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
                                replication_trial=False, publisher_config=None):
     if (provider not in {"aws", "gcp"} or side not in {"source", "target"}
             or (allow_temporary_role and provider != "aws")
-            or (replication_trial and (provider, side) != ("aws", "source"))
-            or (publisher_config is not None and (provider, side) != ("gcp", "target"))):
+            or (replication_trial and side != "source") or (publisher_config is not None and side != "target")):
         raise ValueError("A registered personal cloud peer and scoped access method are required")
     infrastructure = Path(__file__).resolve().parents[1] / "infra/personal-journey"
     sys.path.insert(0, str(infrastructure))
@@ -100,13 +99,15 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
     finally:
         sys.path.remove(str(infrastructure))
 
-    options = {"allow_temporary_role": allow_temporary_role, "replication_trial": replication_trial} if provider == "aws" else {}
+    options = {"replication_trial": replication_trial}
+    if provider == "aws":
+        options["allow_temporary_role"] = allow_temporary_role
     publisher = None
     if publisher_config is not None:
         registered = read_workspace_cloud_peer(publisher_config, "source")
-        if ((registered["run"], registered["app_token"], registered["tenant"]) != (run, token, TENANT)
+        if (registered["provider"] == provider or (registered["run"], registered["app_token"], registered["tenant"]) != (run, token, TENANT)
                 or "replication_dsn" not in registered):
-            raise ValueError("The GCP subscriber requires the exact enrolled AWS peer in the same run")
+            raise ValueError("The subscriber requires the exact enrolled peer from the other provider in the same run")
         binding = conninfo_to_dict(registered["replication_dsn"])
         passfile = private_text(binding["passfile"], limit=512).rstrip("\n")
         host, port, db = (binding[field] for field in ("host", "port", "dbname"))

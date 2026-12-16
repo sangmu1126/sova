@@ -5,7 +5,8 @@ from psycopg.conninfo import make_conninfo
 from qualification_workspace_cloud import read_workspace_cloud_peer, require_workspace_cloud_pair
 
 
-def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path):
+@pytest.mark.parametrize("provider", ["aws", "gcp"])
+def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path, provider):
     ca = tmp_path / "cloud-source-ca.pem"
     ca.write_text("fixture CA")
     passfile = tmp_path / "cloud-source-replication.pgpass"
@@ -18,7 +19,7 @@ def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path
         "passfile": str(passfile), "connect_timeout": 5, "options": "-c row_security=off",
     }
     peer = {
-        "provider": "aws", "tenant": "personal", "run": "workspace-" + "1" * 32,
+        "provider": provider, "tenant": "personal", "run": "workspace-" + "1" * 32,
         "database": "source_orders", "role": "orders_user", "password": "a" * 40, "app_token": "b" * 40,
         "app_port": 18080, "app_name": "app.example", "app_ca": str(ca), "app_digest": "sha256:" + "1" * 64,
     }
@@ -34,20 +35,21 @@ def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path
                       {"password": "inline"}, {"passfile": str(tmp_path / "other")}, {"dbname": "postgres"}):
         with pytest.raises(ValueError, match="scoped loopback TLS"):
             read(parameters=settings | overrides)
-    with pytest.raises(ValueError, match="scoped loopback TLS"):
-        read(config=peer | {"provider": "gcp"})
+    with pytest.raises(ValueError, match="run-owned cloud app peer"):
+        read(config=peer | {"provider": "azure"})
     passfile.write_text(expected_passfile + "other.example:15432:postgres:postgres:extra\n")
     with pytest.raises(ValueError, match="only the registered"):
         read()
 
 
-def test_gcp_subscription_uses_only_the_aws_peers_registered_loopback_relay(tmp_path):
+@pytest.mark.parametrize(("source_provider", "target_provider"), [("aws", "gcp"), ("gcp", "aws")])
+def test_cloud_subscription_uses_only_the_other_peers_registered_loopback_relay(tmp_path, source_provider, target_provider):
     ca = tmp_path / "target-ca.pem"
     ca.write_text("fixture CA")
-    config = {"provider": "gcp", "tenant": "personal", "run": "workspace-" + "1" * 32,
+    config = {"provider": target_provider, "tenant": "personal", "run": "workspace-" + "1" * 32,
         "database": "target_orders", "role": "orders_user", "password": "a" * 40, "app_token": "b" * 40,
         "app_port": 18080, "app_name": "target.example", "app_ca": str(ca), "app_digest": "sha256:" + "1" * 64}
-    source = config | {"provider": "aws", "database": "source_orders", "password": "s" * 40,
+    source = config | {"provider": source_provider, "database": "source_orders", "password": "s" * 40,
         "app_port": 18081, "app_name": "source.example", "app_ca": str(tmp_path / "source-ca.pem"),
         "replication_dsn": make_conninfo(host="db.source.example", hostaddr="127.0.0.1", dbname="source_orders")}
     settings = {"host": "db.source.example", "hostaddr": "127.0.0.1", "port": 15443, "dbname": "source_orders",
@@ -61,6 +63,8 @@ def test_gcp_subscription_uses_only_the_aws_peers_registered_loopback_relay(tmp_
         return read_workspace_cloud_peer(receipt, "target")
 
     require_workspace_cloud_pair(source, read())
+    with pytest.raises(ValueError, match="independent cloud peers"):
+        require_workspace_cloud_pair(source | {"provider": target_provider}, read())
     with pytest.raises(ValueError, match="reach the enrolled publisher"):
         require_workspace_cloud_pair(source, read(host="other.example"))
     for changed in ({"hostaddr": "192.0.2.33"}, {"port": 5432}, {"password": "inline"}, {"sslmode": "require"},

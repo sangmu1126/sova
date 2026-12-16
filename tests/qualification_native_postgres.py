@@ -388,12 +388,12 @@ def main(argv=None):
             or not args.journey_private_managed_peers.is_absolute()
             or not args.journey_private_managed_peers.is_file()):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
-    cloud_cdc_pair = set(clouds) == {"source", "target"} and clouds["source"][0] == "aws" and clouds["target"][0] == "gcp"
+    cloud_cdc_pair = set(clouds) == {"source", "target"}
     cloud_cdc_source = set(clouds) == {"source"} and providers == {"aws"}
     if args.journey_online_cdc and (args.suite != "journey" or args.journey_case not in ("complete", "failback")
             or not args.journey_haproxy or (clouds and not (cloud_cdc_source or cloud_cdc_pair))
             or linux_db or args.journey_private_managed_peers):
-        parser.error("Online CDC requires HAProxy and a native local target or a dedicated AWS to GCP pair")
+        parser.error("Online CDC requires HAProxy and a native local target or a dedicated AWS and GCP pair")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -1123,11 +1123,13 @@ def main(argv=None):
                     report["online_cdc_forward_stabilization_verified"] = bool(
                         report["browser_verified_online_cdc"] and continued_to_stabilization)
                     if clouds:
-                        report["aws_scoped_cdc_reader_verified"] = journey.get("aws_scoped_cdc_reader_verified") is True
-                        browser_verified &= report["aws_scoped_cdc_reader_verified"]
+                        scoped_reader = f"{clouds['source'][0]}_scoped_cdc_reader_verified"
+                        report[scoped_reader] = journey.get(scoped_reader) is True
+                        browser_verified &= report[scoped_reader]
                     if cloud_cdc_pair:
-                        report["gcp_private_subscription_confirmed"] = journey.get("gcp_private_subscription_confirmed") is True
-                        browser_verified &= report["gcp_private_subscription_confirmed"]
+                        private_subscription = f"{clouds['target'][0]}_private_subscription_confirmed"
+                        report[private_subscription] = journey.get(private_subscription) is True
+                        browser_verified &= report[private_subscription]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}

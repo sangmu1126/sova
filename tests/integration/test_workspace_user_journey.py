@@ -172,8 +172,8 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     cdc = os.environ.get("SOVA_TEST_WORKSPACE_ONLINE_CDC") == "1"
     if cdc:
         assert separate_databases and outcome in ("complete", "failback") and not any((managed_path, linux))
-        assert cloud is None or (cloud["provider"] == "aws" and "replication_dsn" in cloud)
-        assert cloud_target is None or (cloud_target["provider"] == "gcp" and "subscription_dsn" in cloud_target)
+        assert cloud is None or "replication_dsn" in cloud
+        assert cloud_target is None or "subscription_dsn" in cloud_target
     if placement:
         assert outcome == "complete" and cloud is None and cloud_target is None
     if cloud:
@@ -209,7 +209,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
               "operational_qualification": False,
               "independent_database_servers": separate_databases}
     if cdc and cloud:
-        report["aws_scoped_cdc_reader_verified"] = True
+        report[f"{cloud['provider']}_scoped_cdc_reader_verified"] = True
     if managed_path:
         report["private_managed_store_direction"] = business["workspace_managed_providers"]
     try:
@@ -310,7 +310,7 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                             registered, = connection.execute("SELECT subconninfo=%s FROM pg_subscription WHERE subname=%s",
                                 (cloud_target["subscription_dsn"], replication_name(source, target))).fetchone()
                         assert registered is True
-                        report["gcp_private_subscription_confirmed"] = True
+                        report[f"{cloud_target['provider']}_private_subscription_confirmed"] = True
                 if placement:
                     worker.wait(lambda: any(e.get("event") == "drive_returned" and e.get("state") == "SOURCE_ACTIVE"
                                             for e in worker.events()))

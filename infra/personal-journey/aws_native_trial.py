@@ -12,7 +12,7 @@ import stat
 from uuid import uuid4
 
 from aws_direct_trial import ACCOUNT, REGION, AWSPeer, aws_trial_role_lock
-from gcp_rke2_canary import TENANT, TrialConfig, reserve
+from gcp_rke2_canary import TENANT, ReplicationPublisher, TrialConfig, reserve
 from gcp_trial_source import save
 from workspace_source_orders import DATABASES, ROLE as TRIAL_ROLE, prepare_workspace_orders, retire_workspace_access_key
 
@@ -49,16 +49,18 @@ def _interrupted(signum, _frame):
 
 @contextmanager
 def aws_order_source(directory, *, run, tenant, token, allow_temporary_role=False,
-                     replication_trial=False, side="source"):
+                     replication_trial=False, side="source", publisher=None):
     with aws_trial_role_lock(), _aws_order_source(directory, run=run, tenant=tenant, token=token,
-            allow_temporary_role=allow_temporary_role, replication_trial=replication_trial, side=side) as trial:
+            allow_temporary_role=allow_temporary_role, replication_trial=replication_trial, side=side, publisher=publisher) as trial:
         yield trial
 
 
 @contextmanager
-def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, replication_trial, side):
-    if tenant != TENANT or side not in DATABASES:
-        raise ValueError("Personal AWS fixture requires its own registered tenant and side")
+def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, replication_trial, side, publisher):
+    if (tenant != TENANT or side not in DATABASES or (replication_trial and side != "source")
+            or (publisher is not None and (side != "target" or not isinstance(publisher, ReplicationPublisher)
+                                         or publisher.database != DATABASES["source"]))):
+        raise ValueError("Personal AWS fixture requires its own registered tenant, side and scoped publisher")
     directory = Path(directory).absolute()
     directory.mkdir(mode=0o700, exist_ok=False)
     record_file = directory / "result.json"
@@ -75,6 +77,7 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
         raise RuntimeError("Fresh AWS trial inventory must be empty")
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.replication_trial = replication_trial
+    config.workspace_publisher = publisher
     config.name, config.application, config.token = run, "orders", token
     config.app = TRIAL_ROLE
     config.roles = {TRIAL_ROLE: config.roles[next(iter(config.roles))]}

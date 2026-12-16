@@ -44,8 +44,8 @@ def _interrupted(signum, _frame):
 
 
 @contextmanager
-def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=None):
-    if (tenant != TENANT or side not in DATABASES or (publisher is not None
+def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=None, replication_trial=False):
+    if (tenant != TENANT or side not in DATABASES or (replication_trial and side != "source") or (publisher is not None
             and (side != "target" or not isinstance(publisher, ReplicationPublisher) or publisher.database != DATABASES["source"]))):
         raise ValueError("Personal GCP fixture requires its own registered tenant, side and scoped publisher")
     directory = Path(directory).absolute()
@@ -62,6 +62,7 @@ def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=
         raise RuntimeError("Pinned Compute Engine Debian image differs")
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.name, config.application, config.token = run, "orders", token
+    config.replication_trial = replication_trial
     config.workspace_publisher = publisher
     config.app, config.names["src" if side == "source" else "tgt"] = ROLE, DATABASES[side]
     config.roles = {ROLE: config.roles[next(iter(config.roles))]}
