@@ -4,7 +4,7 @@
 
 | 테마 | 확인한 범위 | 운영에서 확인할 사항 |
 | --- | --- | --- |
-| 무중단 이전 | EC2↔GCE 양방향에서 브라우저 승인, 온라인 복제와 안정화를 검증했다. 별도 AWS→독립 Linux VM→AWS 시험에서 전환·복귀 중 새 주문의 보존을 확인했다. 서울 `c7i.large`는 125ms 간격 주문 3,600건의 기준을 충족했고, 온프렘 4 vCPU 전용 CPU 시험은 첫 전송 11건이 기한을 넘겼다. [양방향 실행 기록](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인) | 고객 진입점과 실제 부하의 재접속·쓰기 정지·오류율·복구 시간을 반복 측정한다. |
+| 무중단 이전 | EC2↔GCE 양방향에서 브라우저 승인, 온라인 복제와 안정화를 검증했다. 별도 AWS→GCE→AWS와 AWS→독립 Linux VM→AWS에서 목적지의 신규 주문이 복귀한 AWS에 보존됐다. 서울 `c7i.large`는 125ms 간격 주문 3,600건의 기준을 충족했다. 온프렘 4 vCPU에서 발행 CPU와 첫 상태 조회 시점을 분리한 시험은 첫 전송 5건이 기한을 넘겼다. [양방향 실행 기록](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인) | 고객 진입점과 실제 부하의 재접속·쓰기 정지·오류율·복구 시간을 반복 측정한다. |
 | 보안·거버넌스 | 두 브라우저 실행의 실제 AWS·GCP 관리 이벤트를 같은 실행에 묶고, 재전송 중복과 다른 고객의 조회를 차단했다. 별도 TLS 시험에서 보안 보류·신뢰 회수와 실행 직전 재평가를 확인했다. [격리·감사 근거](../design/security-governance.md) | 고객 승인자·실행자·수집기·검증자의 권한 분리와 감사 수집 범위·장기 보존을 확인한다. |
 | 목적지 기능 재현 | 전용 HTTPS 보존 저장소를 재시작한 뒤 30,000건 중 지정 시점의 주문 20,000건을 복구했다. 상담 첨부파일 암호화와 WebSocket 재접속, 동기 DB 장애 뒤 승인된 주문 32건 보존도 확인했다. Azure Blob과 Key Vault는 통제된 응답을 실제 로컬 TLS에서 검증했다. [보존 백업 복구의 등록 범위](../restore-snapshot-consistency.md#승인-실행의-백업-복구-증거) | 고객의 저장소·키·업무량으로 복구와 원본 종속성 제거를 검증한다. Azure 실제 제공자 인수는 남아 있다. |
 | AI 리소스·데이터 위치 | 발신을 제한한 실제 로컬 Qwen에서 합성 문장 54건 중 47건이 일치했다. 등록 기준의 합격, 더 엄격한 지연 기준 미달, 더 엄격한 정확도 기준 미달을 각각 같은 이전 실행의 검증 결과로 읽었다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 고객 모델의 처리·전송·보존 위치와 업무별 품질·지연을 확인한다. |
@@ -430,6 +430,8 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 같은 CPU 배치의 별도 250ms 시험은 주문 3,600건 모두를 확정했고 목적지 금액·영수증이 일치했다. 첫 전송 기한을 넘긴 두 건은 기존 연결을 사용했다. 최장 첫 전송 지연은 381.36ms였고 쓰기 정지 상한은 903ms였다. 최종 확인과 쓰기 정지 기준은 충족했고 250ms 전송 기준은 미충족이었다. 기능 시험 17개와 전용 VM·디스크 제거를 확인했다. `standalone-lima-250ms-isolated-client/results`의 `run.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `7c01267bbc51c83d9cba689f0724335597a9c3d4bd29461c389157fdb17036ca`, `0855b591dbc0e7f0e553201d69677fae8912f4b78d911a8e66f0012f4a5def0d`다.
 
+`fc7b3b4`와 같은 4 vCPU 배치에서 첫 상태 조회만 62ms 늦추고 125ms 주문 간격을 유지했다. 3,595건이 처음부터 전송 기한을 지켰고, 초과한 5건 중 2건에 새 TCP 연결이 있었다. 최장 첫 전송 지연은 276.67ms였다. 주문 3,600건이 접수·확정됐고 목적지의 금액과 영수증이 일치했다. 예약부터 확정까지 p95 1,163.51ms, 최장 2,959.97ms, 쓰기 정지 상한 534ms였다. 기능 시험 17개가 통과했고 전용 DB·VM·디스크를 회수했다. 전송 시간 기준은 미충족이다. `standalone-lima-balanced-polling/results`의 `run.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `9f0ab2e51fe40ba0454960697a939af099f19d4c260757ad0013ca5e66988985`, `fdf3e03741db11cb57eaf0a5cd62cb7f30ca6c057b57b253c6fe68b30bb91747`다.
+
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
@@ -446,6 +448,8 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 브라우저 두 실행의 원본 실행 보고서와 각 공급자 영수증을 지문으로 고정했다. 두 실행에서 AWS 관리 이벤트 5건, GCP 관리 이벤트 4건을 각각 읽어 독립 TLS 감사 원장에 저장했다. 같은 실행의 시간 범위·등록 자원과 대조했고 재전송에 추가된 행은 없었다. 다른 고객·앱 조회와 수집자 계정의 직접 원장 읽기는 거부됐다. 승인·효과는 만들지 않았고 전체 감사 범위는 `UNKNOWN`을 유지했다. `browser-cloud-audit/{aws-gcp,gcp-aws}/report.json` SHA-256은 각각 `9c9fa67c2b3997e8abb275fd3955add039ac1bf7106ea0a9e2c2811c2aa7f305`, `fa1775144393c79f53f64dcd9b60ac63aff2cff0b056287032f612a978979458`이다.
 
+AWS→GCE→AWS 복귀 실행의 첫 감사 조회는 AWS 한 건·GCP 네 건만 확인돼 분류 검사를 보류했다. 같은 실행과 양쪽 영수증을 사용한 재조회에서는 AWS 다섯 건·GCP 네 건을 독립 TLS 원장에 저장했다. 같은 기록 재수집에서 추가된 행은 0건이었고, 다른 고객·앱의 조회와 수집자 계정의 원장 직접 읽기가 거부됐다. 관측은 승인·실행 권한을 발급하지 않았으며 전체 감사 범위는 `UNKNOWN`이다. 첫 조회와 재조회 `report.json` SHA-256은 각각 `487dda01a5ab0579194c1f46adb005973e9df429c907edbee373e883948f2617`, `6ff3aecf1127041305627ed8898e0491b3ef0f772ef5d595bc33a0359e1be568`이다.
+
 12:26 KST 공급자 조회에서 이번 작업의 AWS 실행 20회와 GCP 실행 11회의 소유 범위를 다시 확인했다. 전용 인스턴스·디스크·네트워크 및 AWS 전용 IAM 역할의 잔존 수가 모두 0이었다. 별도 DNS·로드밸런서·함수·리전 비밀의 정리 영수증도 대조했다. `final-cloud-cleanup-readback.json` SHA-256은 `88646093a2fdefeada1ad7ce77dd6a966b83c5e950acadcc0cbf2e6dd1e4f746`이다.
 
 ## 릴리스 이미지 검사와 콘솔 회귀
@@ -455,3 +459,7 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 `344df77` 전체 기본 회귀는 3,273개 통과, 별도 실행 조건 시험 1,247개 제외였고 Starlette 테스트 전송 경고 한 건이 남았다. 콘솔 빌드와 시험 183개가 통과했다. `89c4fa9`에서는 인증 브라우저에 실제 비용 기록과 합성 비용을 각각 연결해 시험 두 개씩을 통과했다. 앞선 기본 브라우저 시험에서는 Harbor 후보 조회 단계가 한 번 실패했다. 원인은 미확정이며 후속 실행에서는 통과했다. `latest-regression/pytest.log`, `measured-cost-browser-diagnostics/{results,default-results}/run.json` SHA-256은 각각 `34b13b2ec159a08abdf1c8f537a858048828dbd5a2c76a3edfa92724d49841ce`, `ae1eb7e6415038bd529d0506e3a6128388bb279679ece9709e46d4fc6445be96`, `848fbe1cfc2a5eac990a8d0e4a19405575157fdc14065661008e4e05e1e0dc`다.
 
 `6e2cc5e`의 전용 TLS PostgreSQL에서 운영 API 재시작, 보안 보류와 권한 회수, 쓰기 정지 시간 제한, 같은 실행의 검증 근거 대조를 독립 시험으로 다시 확인했다. 네 묶음에서 각각 4개, 7개, 5개, 13개가 통과했고 전용 DB를 회수했다. `current-runtime-and-protection` 아래 `service-runtime`, `protection`, `cutover-budget`, `program`의 `run.json` SHA-256은 각각 `308cb5f46f76db3b9b6955ce7cea7c998b95f050967d4926ac1fc2f74da22b37`, `2b51c86417aba69deee0cd0f03294717833c7a74a013fc434d9e32edf6db3d06`, `e5b20586307099c7db8d20eb9c982a75ae21cdf53bbcf968b40727cef6c615cf`, `a55564865497ec4df4161b5a869a301198cdd78dda38df405ab5d35c8fd12abc`다.
+
+`0c1d72f`는 PostgreSQL 발행과 복제 슬롯 조회에 같은 TLS 연결을 사용한다. 두 조회 결과는 매번 대조한다. 전용 TLS DB 시험은 326개 통과·실행 조건에 따른 제외 7개였다. 기본 회귀는 3,275개 통과·제외 1,249개였고 Starlette 테스트 전송 경고 한 건이 남았다. 콘솔 빌드와 시험 183개를 통과했다. 같은 커밋에서 실제 Chromium·Keycloak·HAProxy와 독립 PostgreSQL을 연결한 온라인 복제 및 안정화 시험도 통과했고 전용 DB를 회수했다. `final-code-validation`의 `core/run.json`, `pytest.log`, `console-test.log`, `journey/run.json` SHA-256은 각각 `b1555c4ac2bf21c1e0336942ffe16f926036c996167f632d878f9c956edb7d66`, `ce083c04176679b76b847d83717f2bbe3359b1ee0ec60f03e7a4f3f66c0e9c7e`, `808e52fa3cb248a25978038f2d4970bcfe459ee440ac32421137fb45d02d4b11`, `2d9cf284fc27c1d87f05d534495b44cf7a8e221a552a96052bee1462aa538030`이다.
+
+`4fda69c`에서 Azure 인벤토리·Blob·Key Vault·가격 계약과 AWS·GCP 청구 귀속을 함께 재검증했다. 첫 실행은 169개를 통과했으며 로컬 HTTPS 시험 한 건이 샌드박스의 포트 바인딩 제한에 걸렸다. 루프백 수신이 허용된 재실행에서는 실제 로컬 TLS의 고정 Blob 버전과 잘못된 TLS 상대 거부를 포함해 170개가 통과했다. Azure 실서비스를 호출하거나 자원을 만들지 않았다. `final-provider-evidence-regression`과 `final-provider-evidence-tls-retry`의 각 `pytest.log` SHA-256은 `4c99392a0b62657d8c1db85e0b32f3824044ed689a03a3b6374f7da327da9e87`와 `17e5c5ef22dc1c0954aff337d262d4145e768620c10a7142ddf54e65c8118c57`이다.
