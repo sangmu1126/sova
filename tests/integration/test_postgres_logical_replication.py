@@ -90,7 +90,7 @@ def table_rows(business, side, query):
         return conn.execute(query).fetchall()
 
 
-def test_replication_readback_uses_one_connection_per_database(cdc_world, monkeypatch):
+def test_replication_release_and_readback_each_use_one_connection_per_database(cdc_world, monkeypatch):
     adapter = cdc_world.adapter()
     for action in ("stage_target", "start_sync"):
         apply(adapter, action)
@@ -107,10 +107,16 @@ def test_replication_readback_uses_one_connection_per_database(cdc_world, monkey
     assert status == (False, {"publication": True, "slot": True, "subscription": True})
     assert opened == [adapter.source_db, adapter.target_db]
 
+    opened.clear()
     adapter.release_replication()
+    assert opened == [adapter.source_db, adapter.target_db]
     opened.clear()
     status = adapter.replication_released()
     assert status == (True, {"publication": False, "slot": False, "subscription": False})
+    assert opened == [adapter.source_db, adapter.target_db]
+
+    opened.clear()
+    adapter.release_replication()
     assert opened == [adapter.source_db, adapter.target_db]
 
 

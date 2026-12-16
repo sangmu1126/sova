@@ -141,21 +141,24 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._read_publication(conn), self._read_slot(conn)
 
     def _subscription(self):
+        with self.connect(self.target_db) as conn:
+            return self._read_subscription(conn)
+
+    def _read_subscription(self, conn):
         source_matches = sql.SQL("s.subconninfo = %s") if self.verify_subscription_source else sql.SQL("true")
         params = (self.name, self.target_db)
         if self.verify_subscription_source:
             params = (self.source_conninfo, *params)
-        with self.connect(self.target_db) as conn:
-            row = conn.execute(
-                sql.SQL("""SELECT s.subenabled, s.subslotname, s.subpublications, {},
-                           COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(n.nspname, c.relname, r.srsubstate))
-                           FROM pg_catalog.pg_subscription_rel r
-                           JOIN pg_catalog.pg_class c ON c.oid = r.srrelid
-                           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                           WHERE r.srsubid = s.oid), '[]'::jsonb)
-                    FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_database d ON d.oid = s.subdbid
-                    WHERE s.subname = %s AND d.datname = %s""").format(source_matches), params,
-            ).fetchone()
+        row = conn.execute(
+            sql.SQL("""SELECT s.subenabled, s.subslotname, s.subpublications, {},
+                       COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(n.nspname, c.relname, r.srsubstate))
+                       FROM pg_catalog.pg_subscription_rel r
+                       JOIN pg_catalog.pg_class c ON c.oid = r.srrelid
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                       WHERE r.srsubid = s.oid), '[]'::jsonb)
+                FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_database d ON d.oid = s.subdbid
+                WHERE s.subname = %s AND d.datname = %s""").format(source_matches), params,
+        ).fetchone()
         if row is None:
             return None
         enabled, slot, publications, matches, relations = row
@@ -334,32 +337,32 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
 
     def release_replication(self):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
-        self._source_replication_state()
-        if self._subscription() is not None:
+        name = sql.Identifier(self.name)
+        with self._autocommit("source") as source:
+            self._read_publication(source)
+            self._read_slot(source)
             with self._autocommit("target") as target:
-                name = sql.Identifier(self.name)
-                target.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(name))
-                # Detach the slot so dropping does not reach the source; the
-                # slot is dropped below once its sender has gone.
-                target.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name = NONE)").format(
-                    name))
-                target.execute(sql.SQL("DROP SUBSCRIPTION {}").format(name))
-        deadline = time.monotonic() + self.session_wait_seconds
-        while (slot := self._slot()) is not None:
-            if time.monotonic() >= deadline:
-                return  # retain the publication while its sender still holds the slot
-            if not slot["active"]:
-                with self.connect(self.source_db) as source:
+                if self._read_subscription(target) is not None:
+                    target.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(name))
+                    # Detach the slot before dropping the subscription so this
+                    # session does not open an unregistered publisher connection.
+                    target.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name = NONE)").format(name))
+                    target.execute(sql.SQL("DROP SUBSCRIPTION {}").format(name))
+            deadline = time.monotonic() + self.session_wait_seconds
+            # Autocommit gives each poll a fresh observation on the held
+            # source session. Read the exact slot again after the drop.
+            while (slot := self._read_slot(source)) is not None:
+                if time.monotonic() >= deadline:
+                    return  # retain the publication while its sender still holds the slot
+                if not slot["active"]:
                     source.execute(
                         "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
                         "WHERE slot_name=%s AND database=current_database() AND plugin='pgoutput' AND NOT active",
                         (self.name,))
-                continue
-            time.sleep(0.05)
-        with self.connect(self.source_db) as source:
+                    continue
+                time.sleep(0.05)
             if self._read_publication(source) is not None:
-                source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(
-                    sql.Identifier(self.name)))
+                source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(name))
 
     def _final_content_equal(self):
         source, source_sequences, source_definitions = self._content_and_sequences("source")
