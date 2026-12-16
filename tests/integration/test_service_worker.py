@@ -695,6 +695,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                            client_observation=(mismatched_fence, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
+    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+                           client_observation=(failure, VerificationResult.FAIL),
+                           service_level=(qualified_slo, VerificationResult.PASS))
+    with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+        drive()
     profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                      and ob.obligation_id != post_change_slo.OBLIGATION,
                                      client_observation=(real_receipt, VerificationResult.PASS))

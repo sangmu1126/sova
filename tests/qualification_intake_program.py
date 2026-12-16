@@ -92,7 +92,6 @@ def sign_intake_program(handoff, routed, *, journal, database, directory, ca, ce
         journal=journal, database_readback=database, authority_effects=tuple(effects[action] for action in actions),
         admission_window=window, availability=availability, fenced_intake=fenced)
     private_file(Path(directory) / "intake-program-client-report.json", raw.decode())
-    assert decision == VerificationResult.PASS, summary
 
     live_profile = publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                           and ob.verifier_version != CLIENT_COMPLETION_VERIFIER)
@@ -136,18 +135,26 @@ def sign_intake_program(handoff, routed, *, journal, database, directory, ca, ce
             token.unlink()
 
     feeds_complete(handoff, handoff["compiled"])
-    assert runner.drive(handoff["tenant"], handoff["app"], handoff["unit"]).state == HandoffState.HANDOFF_COMPLETE
+    result_args = handoff["tenant"], handoff["app"], handoff["unit"]
+    if decision == VerificationResult.PASS:
+        assert runner.drive(*result_args).state == HandoffState.HANDOFF_COMPLETE
+    else:
+        with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+            runner.drive(*result_args)
     auditor = handoff["people"][Role.AUDITOR]
     report = handoff["plane"].migration_readiness(auditor, handoff["app"], live_profile)["report"]
     verification = report["run_verification"]
-    assert verification["status"] == "verified", verification
-    observed, = (item["proof"]["client_completion"] for area in report["areas"] for item in area["requirements"]
-                 if "client_completion" in item.get("proof", {}))
-    assert observed["requests"] == profile["scheduled_requests"]
+    if decision == VerificationResult.PASS:
+        assert verification["status"] == "verified", verification
+        observed, = (item["proof"]["client_completion"] for area in report["areas"] for item in area["requirements"]
+                     if "client_completion" in item.get("proof", {}))
+        assert observed["requests"] == profile["scheduled_requests"]
+    else:
+        assert verification["status"] != "verified", verification
     proof = {"plan_sha256": plan.fingerprint, "program_sha256": program.fingerprint, "run": reference.run,
              "status": verification["status"], "phase_receipts": verification["phase_receipts"], "summary": summary,
              "signed_submission": signed, "signer_public_key_hex": signer.public_key_hex,
              "published_http_status": 201, "publication_transport": "verified-tls", "different_run_rejected": True,
-             "logins_separated": True, "authorizes_execution": False}
+             "published_decision": decision.value, "logins_separated": True, "authorizes_execution": False}
     private_file(Path(directory) / "intake-program-signed-receipt.json", json.dumps(proof, sort_keys=True))
     return proof

@@ -1259,7 +1259,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             signed = sign_intake_program(handoff, cutover_result, journal=journal, database=database, directory=artifact_dir,
                                          ca=ca, certificate=cert, key=key)
             summary["program_run_verification"] = signed["status"]
-            summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)
+            if signed["status"] == "verified":
+                summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         filename = "durable-order-independent-arrivals.json" if independent else "durable-order-arrivals.json"
         path = Path(directory) / filename

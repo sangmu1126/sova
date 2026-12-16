@@ -1583,20 +1583,27 @@ def main(argv=None):
                 public_key.verify(bytes.fromhex(envelope.signature_hex), envelope.signing_bytes)
                 report["intake_program_receipt_sha256"] = sha256(receipt).hexdigest()
                 report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
-                report["intake_program_run_verified"] = (
-                    signed["status"] == proof["program_run_verification"] == "verified"
+                report["intake_program_published_decision"] = signed["published_decision"]
+                report["intake_program_evidence_bound"] = (
+                    signed["status"] == proof["program_run_verification"]
                     and signed["plan_sha256"] == raw_program["plan_sha256"] == client_evidence["plan_sha256"]
                     and signed["run"] == artifact["run"] == raw_program["reference"]["run"]
                     and signed["program_sha256"] == artifact["program_sha256"] == raw_program["reference"]["program_sha256"]
                     and envelope.evidence.artifact_digest == sha256(observation_text(artifact).encode()).hexdigest()
                     and signed["published_http_status"] == 201 and signed["publication_transport"] == "verified-tls"
                     and signed["different_run_rejected"] is True
-                    and len(set(signed["phase_receipts"].values())) == 2
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
-                    and signed["summary"]["database_reconciled"] == count
+                    and signed["published_decision"] == envelope.evidence.result.value
                     and raw_program["journal"] == client_evidence["journal"]
                     and raw_program["database_readback"] == client_evidence["database_readback"]
+                )
+                report["intake_program_run_verified"] = (
+                    report["intake_program_evidence_bound"]
+                    and signed["published_decision"] == "pass"
+                    and signed["status"] == "verified"
+                    and len(set(signed["phase_receipts"].values())) == 2
+                    and signed["summary"]["database_reconciled"] == count
                 )
                 report["passed"] = report["passed"] and report["intake_program_run_verified"]
             if linux_intake_owner:
