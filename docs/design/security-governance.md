@@ -149,6 +149,8 @@ sova compare-lifecycle-audit --baseline /private/baseline.json \
 
 원본 내보내기 함수는 권한 바인딩에 행 잠금을 사용한다. PostgreSQL 복구 대기 상태에서는 시험용으로 별도 제공한 범위 제한 조회를 사용했다. 운영 복구본에서는 격리된 네트워크와 독립 인증으로 같은 조회 범위를 등록한다. 공급자 관리 감사의 수집 완전성은 계속 미확인이다. [PostgreSQL 복구 대기 서버의 읽기와 행 잠금 제약](https://www.postgresql.org/docs/17/hot-standby.html)
 
+제품의 감사 내보내기를 복구 검증에도 사용하려면 같은 검증된 백업과 WAL에서 감사 검증용 사본을 만든다. 원본 타임라인의 같은 복구 지점에서 사본의 복구만 완료하고, 외부 트래픽이나 복제를 연결하지 않는다. 이 사본에서 독립 인증서로 접속하는 새 검증자에게 `grant_lifecycle_audit_export`로 고객·앱·만료 시각을 부여한다. 기존 `capture` 함수로 원장을 다시 읽고 보존본과 대조한다. 이 흐름에서도 서비스 복구본은 전환 승인 전까지 읽기 전용으로 유지한다. [PostgreSQL 17 지정 시점 복구 동작](https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-RECOVERY-TARGET-ACTION) · [운영 경로 검증 기록](../development/six-theme-acceptance-2026-12-16.md#보존-저장소-재시작-뒤-주문-20000건-지정-시점-복구)
+
 ### 이전 계획에서 목적지 감사 기록 대조
 
 계약의 `operations.audit_continuity`에 기준 스냅샷의 `baseline_sha256`, `stream_id`, `minimum_records`, `maximum_age_seconds`를 등록한다. 프로그램에는 목적지에 속한 `destination:audit-continuity` 보호 단계와 별도 검증자 `destination-audit-continuity-v1`를 등록한다. 이 항목은 복구 또는 이전 전에 확보한 원장 스냅샷과 대상 환경에서 같은 조회 범위로 별도 수집한 스냅샷을 비교한다.

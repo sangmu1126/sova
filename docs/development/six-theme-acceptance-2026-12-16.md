@@ -361,6 +361,8 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 `353bc60`으로 실제 TLS PostgreSQL에 각 구간 10,000건씩 총 30,000건을 넣었다. 전용 HTTPS 보존 저장소를 재시작하고 원본을 끈 뒤, 지정 시점의 주문 20,000건을 읽기 전용으로 복구했다. 이후 10,000건이 제외됐고 분리된 두 검증 주체의 서명 결과와 감사 영수증을 프로그램에서 대조했다. 손상된 WAL과 올바른 클라이언트 인증서 없는 백업 요청을 거부했다. PostgreSQL 복구 시작부터 일시정지까지 1.006초가 걸렸다. 실제 고객 데이터와 원격 보관소의 전체 복구 시간은 별도 검증한다. 시험 DB·보관 컨테이너·볼륨을 제거했다. `retained-pitr-volume-confirmed/results`의 `run.json`, `paired-restore-report.json` SHA-256은 각각 `c39c5a488ce1a4f9a2995dc06041f7c17e46d89999f3f10fd9fbf52ecbacf865`, `6fdad19de18dec3d2f7aa6ec4968ec5d66b8ef107087c58206556f69cf3ec332`이다.
 
+`af5c793`은 같은 백업·WAL·복구 지점에서 감사 검증용 사본을 따로 만들었다. 서비스 복구본은 읽기 전용으로 유지했고 그 사본에서만 복구를 완료했다. 새 검증자가 제품의 감사 내보내기 함수로 원장 두 건을 읽어 암호화 보존본과 대조했다. 원본 자격과 인증서, 다른 고객의 내보내기, 원장 직접 조회·삭제는 거부됐다. 서비스 복구본에서 주문·작업·영수증 20,000건을 읽고 이후 주문 10,000건을 배제했다. 두 독립 검증자의 복구·감사 결과를 같은 계획으로 읽었다. 공급자 전체 감사 수집 범위는 `UNKNOWN`이다. 복구 DB·검증 DB·제어 DB와 보존 저장소 컨테이너·볼륨을 회수했다. `sova-recovery-audit-product.Oih4bnMt/results/run.json` SHA-256은 `a8feb53470ae9043ef4e0897255c8b70dba0ebeaedab3822b1abdee7453cf177`이다.
+
 ## DB 인증과 첨부 저장소 장애의 실제 경보 전달
 
 `e2216b0`의 별도 환경에서 실제 OpenTelemetry Collector, Prometheus, Alertmanager와 전용 HTTPS 수신기를 사용했다. DB 로그인 장애와 첨부 요청 장애에서 수신기가 첫 경보에 `503`을 보냈고, 재전달과 해제 경보는 각각 `204`로 받았다. 두 통합 시험이 통과했다. 전용 수집 네트워크와 컨테이너, DB 파일을 제거했다. `operational-evidence-and-alerts`의 `alerts/run.json`, `alerts/application-alert-delivery/qualification.json`, `alerts/attachment-alert-delivery/qualification.json` SHA-256은 각각 `01fe27e254e5367e50ffc30e71ffc9d93c045eb419c8522165697f72fc32cd85`, `540e033abb358c7f2bff584d343b5ad14ab74fdb2df16cb151f2052cc5fac655`, `dce1b3b58fcfc05cca71641f1fd2e6f10cd4eec1258bb8d286f91195f8ac5b26`이다.
