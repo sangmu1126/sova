@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import signal
 import stat
+from subprocess import TimeoutExpired
 from uuid import uuid4
 
 from botocore.exceptions import ClientError
 
 from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer, aws_trial_role_lock
+from capture_cloud_trial_footprint import capture
 from gcp_rke2_canary import TENANT, TrialConfig, gce, reserve
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_gcp_rke2 import confirm_private_peer, interrupted, perform
@@ -78,8 +80,19 @@ def cleanup_receipt(directory, direction):
     return report
 
 
+def measure_gcp_footprint(directory, source, expected_instance):
+    try:
+        capture(source, expected_instance, directory / "gcp-footprint.json")
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, TimeoutExpired) as error:
+        return {"state": "UNKNOWN", "error_type": type(error).__name__}
+    return {"state": "OBSERVED", "artifact": "gcp-footprint.json"}
+
+
 def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
-        allow_temporary_eice_role=False, measure=False, periodic=False, online_cdc=False, intake_postgres=None):
+        allow_temporary_eice_role=False, measure=False, periodic=False, online_cdc=False, intake_postgres=None,
+        observe_gcp_footprint=False):
     os.umask(0o077)
     directory = Path(os.path.abspath(directory))
     path = directory / "result.json"
@@ -174,6 +187,8 @@ def run(directory, direction, profile, cleanup_only=False, preflight_only=False,
                     ):
                         raise RuntimeError("Unexpected personal GCE instance receipt")
                     report["peer_instances"]["gcp"] = gcp_status["instance_id"]
+                    if observe_gcp_footprint:
+                        report["gcp_footprint"] = measure_gcp_footprint(directory, gcp, gcp_status["instance_id"])
                     phase("gcp_workload_preparing")
                     stack.enter_context(gce(config, gcp_status, side=gcp_side, source=gcp))
                     phase("business_verification")
@@ -226,6 +241,7 @@ def main():
     parser.add_argument("--allow-temporary-eice-role", action="store_true")
     parser.add_argument("--measure", action="store_true", help="Capture private OTel client measurements")
     parser.add_argument("--observe-periodic", action="store_true", help="Qualify the recurring observer over the live peers")
+    parser.add_argument("--observe-gcp-footprint", action="store_true", help="Save a private GCE footprint for cost estimation")
     parser.add_argument("--online-cdc", action="store_true", help="Copy registered tables before fencing using TLS replication")
     parser.add_argument("--intake-postgres-bin", type=Path, help="Pinned local PostgreSQL for live fenced order admission")
     parser.add_argument("--intake-postgres-sha256")
@@ -234,6 +250,8 @@ def main():
     actions.add_argument("--preflight-only", action="store_true")
     actions.add_argument("--cleanup-only", action="store_true")
     args = parser.parse_args()
+    if args.observe_gcp_footprint and (args.preflight_only or args.cleanup_only):
+        parser.error("The GCE footprint requires a live owned trial")
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", PROJECT):
         parser.error("Set SOVA_GCP_TRIAL_PROJECT to the approved personal project ID")
     intake_postgres = None
@@ -251,7 +269,8 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     with nullcontext() if args.preflight_only else aws_trial_role_lock():
         report = run(args.artifacts, args.direction, args.aws_profile, args.cleanup_only, args.preflight_only,
-                     args.allow_temporary_eice_role, args.measure, args.observe_periodic, args.online_cdc, intake_postgres)
+                     args.allow_temporary_eice_role, args.measure, args.observe_periodic, args.online_cdc, intake_postgres,
+                     observe_gcp_footprint=args.observe_gcp_footprint)
     print(json.dumps({key: report.get(key) for key in ("direction", "preflight_passed", "passed", "cleanup_verified")}),
           flush=True)
 

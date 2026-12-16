@@ -84,6 +84,8 @@ def test_footprint_capture_reads_ownership_and_omits_vm_metadata(inputs):
 
     rows = footprint["provider_records"]
     rows["instances"]["metadata"] = {"items": [{"key": "startup-script", "value": "private-fixture-input"}]}
+    rows["instances"]["labels"]["additional-label"] = "unrelated-vm-label"
+    rows["disks"]["labels"]["additional-label"] = "unrelated-disk-label"
     calls = []
     source = SimpleNamespace(resources=("instances", "disks"), run_id=run["run_id"], describe=rows.get,
                              owned=lambda resource, row: calls.append((resource, row["name"])))
@@ -91,6 +93,7 @@ def test_footprint_capture_reads_ownership_and_omits_vm_metadata(inputs):
     reported = observe(source, run["instance"], clock=lambda: stamp)
     assert calls == [(kind, rows[kind]["name"]) for kind in ("instances", "disks")]
     assert "private-fixture-input" not in str(reported)
+    assert "additional-label" not in str(reported)
     with pytest.raises(RuntimeError, match="differs from the trial receipt"):
         observe(source, "9999", clock=lambda: stamp)
 

@@ -34,6 +34,19 @@ def test_cleanup_reaches_gcp_after_aws_session_failure(runner):
     }
 
 
+def test_cost_capture_records_missing_measurement_and_preserves_interrupt(runner, tmp_path, monkeypatch):
+    source = object()
+    artifact = tmp_path / "gcp-footprint.json"
+    capture = Mock(side_effect=[None, RuntimeError("private provider detail"), InterruptedError()])
+    monkeypatch.setattr(runner, "capture", capture)
+    assert runner.measure_gcp_footprint(tmp_path, source, "123") == {"state": "OBSERVED", "artifact": artifact.name}
+    assert runner.measure_gcp_footprint(tmp_path, source, "123") == {"state": "UNKNOWN", "error_type": "RuntimeError"}
+    with pytest.raises(InterruptedError):
+        runner.measure_gcp_footprint(tmp_path, source, "123")
+    assert capture.call_count == 3
+    capture.assert_called_with(source, "123", artifact)
+
+
 def test_initial_preflight_never_mutates_either_provider(runner, tmp_path, monkeypatch):
     calls = []
 
