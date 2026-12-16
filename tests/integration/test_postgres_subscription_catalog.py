@@ -177,6 +177,26 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             with world["connect"](target) as conn:
                 conn.execute(sql.SQL("ALTER SUBSCRIPTION {} CONNECTION {}").format(subscription, sql.Literal(stored)))
                 conn.execute(sql.SQL("ALTER SUBSCRIPTION {} ENABLE").format(subscription))
+        for db in (source, target):
+            with world["connect"](db) as conn:
+                conn.execute("CREATE SCHEMA IF NOT EXISTS other_scope")
+                conn.execute("CREATE TABLE IF NOT EXISTS other_scope.other_orders (id int PRIMARY KEY)")
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("ALTER PUBLICATION {} ADD TABLE other_scope.other_orders").format(publication))
+        refresh = sql.SQL("ALTER SUBSCRIPTION {} REFRESH PUBLICATION WITH (copy_data=false)").format(subscription)
+        with psycopg.connect(world["admin_dsns"][target], dbname=target, autocommit=True) as conn:
+            try:
+                conn.execute(refresh)
+            finally:
+                with world["connect"](source) as origin:
+                    origin.execute(sql.SQL("ALTER PUBLICATION {} DROP TABLE other_scope.other_orders").format(publication))
+            try:
+                with pytest.raises(ContractError, match="tables outside the registered PostgreSQL scope"):
+                    adapter.replication_released()
+                with pytest.raises(ContractError, match="tables outside the registered PostgreSQL scope"):
+                    adapter.release_replication()
+            finally:
+                conn.execute(refresh)
         with world["connect_as"](source, app) as conn:
             conn.execute("INSERT INTO orders VALUES (771,'late','after-copy',19.70)")
             conn.execute("INSERT INTO work_items VALUES (771,771,'done')")
@@ -207,5 +227,6 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "reader_reconnected_after_fence": True,
             "different_slot_left_untouched": True,
             "different_subscription_resources_left_untouched": True,
+            "unexpected_subscribed_table_rejected": True,
             "operational_qualification": False,
         }))

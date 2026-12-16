@@ -134,28 +134,34 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         return {"active": row[0], "wal_status": row[5], "safe_wal_bytes": row[6]}
 
     def _subscription(self):
+        source_matches = sql.SQL("s.subconninfo = %s") if self.verify_subscription_source else sql.SQL("true")
+        params = (self.name, self.target_db)
+        if self.verify_subscription_source:
+            params = (self.source_conninfo, *params)
         with self.connect(self.target_db) as conn:
             row = conn.execute(
-                "SELECT s.oid, s.subenabled, s.subslotname, s.subpublications "
-                "FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid "
-                "WHERE s.subname=%s AND d.datname=%s", (self.name, self.target_db)).fetchone()
-            if row is None:
-                return None
-            if self.verify_subscription_source:
-                matches = conn.execute(
-                    "SELECT subconninfo = %s FROM pg_subscription WHERE oid=%s",
-                    (self.source_conninfo, row[0]),
-                ).fetchone()
-                if matches != (True,):
-                    raise ContractError("Existing subscription differs from the registered PostgreSQL source")
-            if (list(row[3]) != [self.name]
-                    or (row[2] != self.name and (row[2] is not None or row[1]))):
-                raise ContractError("Existing subscription does not name the registered publication and slot")
-            states = dict(conn.execute(
-                "SELECT c.relname, r.srsubstate FROM pg_subscription_rel r "
-                "JOIN pg_class c ON c.oid = r.srrelid WHERE r.srsubid=%s", (row[0],)).fetchall())
-        return {"enabled": row[1], "slot": row[2], "publications": list(row[3]),
-                "tables": {t: states.get(t) for t, _ in self.tables}}
+                sql.SQL("""SELECT s.subenabled, s.subslotname, s.subpublications, {},
+                           COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(n.nspname, c.relname, r.srsubstate))
+                           FROM pg_catalog.pg_subscription_rel r
+                           JOIN pg_catalog.pg_class c ON c.oid = r.srrelid
+                           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                           WHERE r.srsubid = s.oid), '[]'::jsonb)
+                    FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_database d ON d.oid = s.subdbid
+                    WHERE s.subname = %s AND d.datname = %s""").format(source_matches), params,
+            ).fetchone()
+        if row is None:
+            return None
+        enabled, slot, publications, matches, relations = row
+        if matches is not True:
+            raise ContractError("Existing subscription differs from the registered PostgreSQL source")
+        if (list(publications) != [self.name] or (slot != self.name and (slot is not None or enabled))):
+            raise ContractError("Existing subscription does not name the registered publication and slot")
+        states = dict.fromkeys(table for table, _ in self.tables)
+        for schema, name, state in relations:
+            if schema != "public" or name not in states or states[name] is not None:
+                raise ContractError("Existing subscription contains tables outside the registered PostgreSQL scope")
+            states[name] = state
+        return {"enabled": enabled, "slot": slot, "publications": list(publications), "tables": states}
 
     def replication_released(self):
         """``(released, detail)``: no publication, slot or subscription of this handoff."""
@@ -169,44 +175,40 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         if self.replication_reader is None:
             return
         with self.connect(self.source_db) as conn:
-            role = conn.execute(
-                """SELECT r.oid, r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
-                                 AND r.oid<>d.datdba,
+            reader = conn.execute(
+                """SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
+                          AND r.oid<>d.datdba,
                           EXISTS (SELECT FROM pg_catalog.aclexplode(d.datacl) acl
-                                  WHERE acl.grantee=r.oid AND acl.privilege_type='CONNECT')
-                   FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_database d
-                   WHERE r.rolname=%s AND d.datname=pg_catalog.current_database()""",
-                (self.replication_reader,),
-            ).fetchone()
-            if role is None or not role[2]:
-                raise ContractError("Replication reader requires explicit CONNECT on the source database")
-            reader_oid, is_dedicated, _ = role
-            allowed = conn.execute(
-                """SELECT NOT (
-                       pg_catalog.has_database_privilege(%(reader)s::oid, pg_catalog.current_database(), 'CREATE')
-                       OR pg_catalog.has_schema_privilege(%(reader)s::oid, 'public', 'CREATE')
+                                  WHERE acl.grantee=r.oid AND acl.privilege_type='CONNECT'),
+                          NOT (
+                       pg_catalog.has_database_privilege(r.oid, d.oid, 'CREATE')
+                       OR pg_catalog.has_schema_privilege(r.oid, 'public', 'CREATE')
                        OR EXISTS (SELECT FROM pg_catalog.pg_roles writer WHERE writer.rolname=ANY(%(writers)s)
-                                  AND pg_catalog.pg_has_role(%(reader)s::oid, writer.oid, 'MEMBER'))
+                                  AND pg_catalog.pg_has_role(r.oid, writer.oid, 'MEMBER'))
                        OR EXISTS (
                            SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                            WHERE n.nspname='public' AND c.relname=ANY(%(tables)s)
                              AND CASE WHEN c.relkind IN ('r','p') THEN
-                                 NOT pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'SELECT')
-                                 OR pg_catalog.has_table_privilege(%(reader)s::oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
-                                 OR pg_catalog.has_any_column_privilege(%(reader)s::oid, c.oid, 'INSERT,UPDATE')
+                                 NOT pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')
+                                 OR pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                                 OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')
                                  ELSE true END
                        )
                        OR EXISTS (
                            SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                            WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN
-                               pg_catalog.has_sequence_privilege(%(reader)s::oid, c.oid, 'USAGE,UPDATE')
+                               pg_catalog.has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')
                                ELSE false END
                        )
-                   )""",
-                {"reader": reader_oid, "writers": list(self.writer_roles),
+                   )
+                   FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_database d
+                   WHERE r.rolname=%(reader)s AND d.datname=pg_catalog.current_database()""",
+                {"reader": self.replication_reader, "writers": list(self.writer_roles),
                  "tables": [table for table, _ in self.tables]},
-            ).fetchone()[0]
-            if not (is_dedicated and allowed):
+            ).fetchone()
+            if reader is None or reader[1] is not True:
+                raise ContractError("Replication reader requires explicit CONNECT on the source database")
+            if not (reader[0] and reader[2]):
                 raise ContractError("Replication reader must be read-only on the registered workload")
 
     def _pause_admission(self):

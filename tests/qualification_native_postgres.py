@@ -1421,6 +1421,7 @@ def main(argv=None):
                     "public_only_reader_connection_denied_before_setup", "write_capable_replication_reader_denied",
                     "reader_reconnected_after_fence", "different_slot_left_untouched",
                     "different_subscription_resources_left_untouched",
+                    "unexpected_subscribed_table_rejected",
                 )) and recorded.get("different_publications_left_untouched") == 4
                 report["passed"] = (report["passed"] and recorded.get("subscription_has_inline_password") is False
                                     and recorded.get("operational_qualification") is False)
