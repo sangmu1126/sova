@@ -381,6 +381,8 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 `e358aef`에서 검증기와 하위 시험이 같은 고정 소스를 읽도록 바꿨다. 셸의 `PYTHONPATH`를 비운 독립 Mac TLS PostgreSQL에서 250ms 간격 주문 360건의 업무와 최종 근거 검사를 완료했다. 예제 부하 조건을 통과했고 전용 DB를 제거했다. `standalone-native-supervisor/results/run.json` SHA-256은 `1872394fd8f5c1c97d909bdf8ac374839d2dc07ea054d0b52b3c4b9fe69184a6`다.
 
+서울 `c7i.large`에서 수정된 검증기 `35fff7f`로 125ms 시험을 재실행했다. 주문 3,600건이 모두 최초 전송 기준을 충족했고 접수·완료·독립 DB 금액·영수증이 일치했다. 최초 전송 지연 최댓값은 6.12ms, 쓰기 정지 관측 상한은 684ms였다. 실제 PostgreSQL의 독립 접수 게이트웨이와 별도 부하 생성기를 사용했고 시계·근거 대조까지 포함한 시험 17개가 통과했다. 전용 AWS 자원·접속 키·시험 DB를 제거했다. 운영 자격은 발행하지 않았다. `aws-fixed-native-final-report/results`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `607d762c150f952c2cbc7c252109bfd35d95156263c8ae7ff33bae9aac251c1d`, `edb5252edc67049c37cb9b607d213d81d4e242218ba1d2582b0ca1b13cdd77af`, `5166ecd8c1fc3e513bd93a62462ac4324b6ac5ee2196726a34eb7d92bfd63c20`이다.
+
 `bf751e9`의 독립 로컬 TLS PostgreSQL에서 브라우저 승인부터 온라인 복제, 목적지 활성화와 안정화까지 다시 확인했다. 출발지가 쓰기를 받을 때 발생한 주문 세 건이 목적지에서 읽혔고 전용 발행·슬롯·구독을 제거했다. 인증과 시험 DB를 회수했다. `browser-online-cdc-current-local/results/run.json` SHA-256은 `0bcf7be316f69532bb608045aa316cd8e6b982a6c5d371cb5e24638326b876ca`다.
 
 ## 실제 모델의 합격과 기준 미달을 같은 계약 구조로 검증
