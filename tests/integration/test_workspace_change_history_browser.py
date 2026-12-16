@@ -363,6 +363,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "trialCost": trial_expected,
                       "trialBilling": {key: trial_billing[key] for key in ("start", "end_exclusive", "providers")}
                           | {"record_sha256": cross_cloud["billing"]["record_sha256"]},
+                      "billingFixtureFile": str(billing_file) if fixture_trial_billing else None,
                       "firstUploadOverage": first_upload_overage,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
@@ -389,6 +390,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["provider_rate_capture_visible"] is True
             assert report["same_run_trial_cost_visible"] is True
             assert report["pinned_trial_billing_visible"] is True
+            assert report["altered_trial_billing_rejected"] is fixture_trial_billing
             assert report["onprem_metered_estimate_visible"] is True
             assert report["onprem_meter_window_visible"] is True
             assert report["harbor_scoped_readback_visible"] is True

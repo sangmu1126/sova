@@ -1239,6 +1239,7 @@ def main(argv=None):
                                     and history["same_run_trial_cost_visible"] is True
                                     and history["pinned_trial_billing_visible"] is True
                                     and failed_history["pinned_trial_billing_visible"] is True
+                                    and failed_history["altered_trial_billing_rejected"] is True
                                     and history["fixture_trial_costs"] is (not bool(measured_cost))
                                     and failed_history["fixture_trial_costs"] is True
                                     and history["trial_cost_screenshot_sha256"] == cost_screenshot_sha256

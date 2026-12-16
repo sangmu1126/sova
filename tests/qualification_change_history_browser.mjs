@@ -79,6 +79,29 @@ try {
     }
   }
   await billed.screenshot({ path: join(c.directory, "trial-billing.png") });
+  let alteredBillingRejected = false;
+  if (c.billingFixtureFile) {
+    const original = await readFile(c.billingFixtureFile, "utf8");
+    const altered = JSON.parse(original);
+    altered.providers.aws.amount = "987654.32";
+    try {
+      await writeFile(c.billingFixtureFile, JSON.stringify(altered), { mode: 0o600 });
+      const waitingForRefresh = page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/operational-observations"));
+      await page.getByRole("button", { name: "관측 새로고침", exact: true }).click();
+      const changed = await waitingForRefresh;
+      const readback = await changed.text();
+      if (changed.status() !== 200 || JSON.parse(readback).cross_cloud?.billing?.state !== "unavailable" ||
+          readback.includes(altered.providers.aws.amount))
+        throw new Error("A modified billing file was accepted by the application");
+      const awsAmount = billed.getByRole("row").filter({ hasText: "AWS EC2" }).getByRole("cell").nth(1);
+      await awsAmount.getByText("미확인", { exact: true }).waitFor();
+      if (await billed.getByText("USD " + c.trialBilling.providers.aws.amount, { exact: true }).count())
+        throw new Error("Previously shown billing survived invalidation");
+      alteredBillingRejected = true;
+    } finally {
+      await writeFile(c.billingFixtureFile, original, { mode: 0o600 });
+    }
+  }
   const focus = operational.focus_billing;
   if (billingResponse.status() !== 200 || focus?.complete_invoice !== false ||
       focus.comparison_authorized !== false || focus.authorizes_execution !== false ||
@@ -220,6 +243,7 @@ try {
     bounded_client_completion_visible: !c.firstUploadOverage, signed_first_upload_failure_visible: c.firstUploadOverage,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
     same_run_trial_cost_visible: true, pinned_trial_billing_visible: true,
+    altered_trial_billing_rejected: alteredBillingRejected,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,
     harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
