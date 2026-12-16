@@ -33,7 +33,7 @@ from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, Verification
 from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.migration_program import (
     CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, program_run_digest,
-    six_area_program,
+    require_program_publication_summary, six_area_program,
 )
 from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.operations import OperationRequest
@@ -966,8 +966,14 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):
+    from sova.domain.service_contracts import ServiceContract
+
     plane, tenant, app = service["plane"], service["tenant"], service["app"]
-    contract = service["world"]["contract"]
+    contract_document = service["world"]["contract"].document
+    workload = {"sha256": "b" * 64, "scheduled_requests": 120, "max_first_upload_delay_ms": 125}
+    contract_document["spec"]["security"]["program_gate_required"] = True
+    contract_document["spec"]["availability"]["client_workload_profile"] = workload
+    contract = ServiceContract.from_document(contract_document)
     source = ResourceScope(tenant, app, "cloud-a", "orders")
     target = replace(source, environment_id="onprem")
     revision = RevisionSet(*("a" * 64,) * 4)
@@ -1005,6 +1011,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
         "report_sha256": "e" * 64, "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120,
         "database_reconciled": 120, "maximum_completion_ms": bounds["max_client_completion_wait_ms"],
         "write_admission_pause_ms": bounds["max_write_admission_pause_ms"],
+        "workload_profile_sha256": workload["sha256"], "maximum_first_upload_delay_ms": 125,
     }
     with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
         statuses = (
@@ -1033,6 +1040,8 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
                     "completion_budget_ms": bounds["max_client_completion_wait_ms"],
                     "write_admission_pause_ms": bounds["max_write_admission_pause_ms"],
                     "write_pause_budget_ms": bounds["max_write_admission_pause_ms"],
+                    "workload_profile_sha256": workload["sha256"],
+                    "first_upload": {"maximum_delay_ms": 125, "budget_ms": 125},
                 }
             else:
                 assert "proof" not in row
@@ -1047,6 +1056,30 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     valid_artifact = observations.record(app, item.obligation_id,
         bind_program_observation(program, saved.digest, item.obligation_id, projection))
     pg_programs.require_evidence(phase, (replace(evidence, artifact_digest=valid_artifact),))
+
+    overage = {"first_upload_overage": {"workload_profile_sha256": workload["sha256"],
+        "completed_requests": 120, "maximum_delay_ms": 287}, "report_sha256": "e" * 64}
+    with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
+        for index, observed in enumerate((overage, overage | {"first_upload_overage":
+                overage["first_upload_overage"] | {"workload_profile_sha256": "a" * 64}}), start=10):
+            stamp = at + timedelta(microseconds=index)
+            artifact = observations.record(app, item.obligation_id,
+                bind_program_observation(program, saved.digest, item.obligation_id, observed))
+            failed = replace(evidence, evidence_id=f"client-case-{index}", artifact_digest=artifact,
+                             result=VerificationResult.FAIL, observed_at=stamp)
+            if index == 10:
+                require_program_publication_summary(failed, contract.document["spec"], observed)
+            else:
+                with pytest.raises(ContractError, match="independently retained report digest"):
+                    require_program_publication_summary(failed, contract.document["spec"], observed)
+            signed.save_envelope(signer.sign(failed, issued_at=stamp))
+            response = client.get(url, headers=issuer.token(tenant, "auditor"))
+            report = response.json()["report"]
+            row = next(row for group in report["areas"] for row in group["requirements"] if row["id"] == item.obligation_id)
+            assert response.status_code == 200 and row["result"] == "fail" and not report["execution_authorized"]
+            assert row["proof"].get("first_upload_overage") == (
+                {"completed_requests": 120, "maximum_delay_ms": 287, "budget_ms": 125} if index == 10 else None)
+            assert "client_completion" not in row["proof"]
 
 
 def test_native_readiness_verifies_one_run_and_its_completed_phases(service, now, adapter, monkeypatch):

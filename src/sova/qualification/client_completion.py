@@ -14,6 +14,7 @@ from sova.domain.migration_program import (
     FENCED_INTAKE_COMPLETION_METHOD,
     MigrationProgramReference,
     _within_client_completion_budget,
+    public_first_upload_overage,
     write_admission_pause_bound_ms,
 )
 from sova.domain.plans import LifecyclePlan
@@ -234,5 +235,12 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
     passed = measured["data_integrity"] == "SATISFIED" and _within_client_completion_budget(evidence, availability)
     if not passed:
-        return {"report_sha256": evidence["report_sha256"]}, VerificationResult.FAIL, private_report
+        failure = {"report_sha256": evidence["report_sha256"]}
+        if (measured["data_integrity"] == "SATISFIED" and upload_budget is not None and upload_delay > upload_budget
+                and _within_client_completion_budget(evidence | {"maximum_first_upload_delay_ms": upload_budget}, availability)):
+            timing_failure = failure | {"first_upload_overage": {"workload_profile_sha256": workload_profile_digest,
+                "completed_requests": confirmed, "maximum_delay_ms": upload_delay}}
+            if public_first_upload_overage(timing_failure, availability) is not None:
+                failure = timing_failure
+        return failure, VerificationResult.FAIL, private_report
     return evidence, VerificationResult.PASS, private_report

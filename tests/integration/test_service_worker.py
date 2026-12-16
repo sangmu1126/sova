@@ -583,8 +583,11 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert verdict == VerificationResult.UNKNOWN
     prior_offer, remaining_offer = receipts["journal"]["offers"]
     delayed = receipts["journal"] | {"offers": [prior_offer | {"offered_ns": prior_offer["offered_ns"] - 2 * 10**9}, remaining_offer]}
-    _, verdict, _ = build_completion_report(**(receipts | {"journal": delayed}))
+    failure, verdict, _ = build_completion_report(**(receipts | {"journal": delayed}))
     assert verdict == VerificationResult.FAIL
+    assert failure["first_upload_overage"]["completed_requests"] == 2
+    assert failure["first_upload_overage"]["workload_profile_sha256"] == workload
+    assert failure["first_upload_overage"]["maximum_delay_ms"] >= 2000
     assert real_receipt["fenced_intake"]["confirmed"] == 1
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
     unobserved, unavailable, _ = build_completion_report(**(receipts | {"fenced_intake": None}))

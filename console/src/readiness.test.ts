@@ -54,6 +54,46 @@ it("shows unavailable definitions without creating a verified report", () => {
 it("accepts bound unknown obligations but never grants execution", () => {
   expect(readiness(fixture(), now).report?.execution_authorized).toBe(false);
 });
+it("accepts a bounded first upload failure only on a failed client verification", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const verifier = "resource-client-completion-budget-v1";
+  const req = f.report.areas[0].requirements[0];
+  Object.assign(f.catalog[0].requirements[0], { verifier });
+  const proof = {
+    artifact_digest: "b".repeat(64),
+    verifier,
+    observed_at: new Date(now - 1000).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    first_upload_overage: {
+      completed_requests: 3600,
+      maximum_delay_ms: 286,
+      budget_ms: 125,
+    },
+  };
+  Object.assign(req, {
+    result: "fail",
+    evidence_id: "late-first-upload",
+    proof,
+  });
+  const outcome = readiness(f, now).report;
+  expect(outcome?.areas[0].requirements[0].proof?.first_upload_overage).toEqual(
+    proof.first_upload_overage,
+  );
+  expect(outcome?.gate_accepted).toBe(false);
+  for (const invalid of [
+    { ...proof.first_upload_overage, maximum_delay_ms: 125 },
+    { ...proof.first_upload_overage, completed_requests: -1 },
+    { ...proof.first_upload_overage, client_record: "private-data" },
+  ]) {
+    Object.assign(req, { proof: { ...proof, first_upload_overage: invalid } });
+    expect(() => readiness(f, now)).toThrow();
+  }
+  Object.assign(req, { result: "unknown", proof });
+  expect(() => readiness(f, now)).toThrow();
+});
 it("uses current evidence only for the selected plan program and run", () => {
   const original = fixture();
   const f = {

@@ -586,9 +586,37 @@ def require_program_publication_summary(record, spec, observation):
                 retained_restore, audit_continuity,
             )) or (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS)):
         return
+    if (record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.FAIL
+            and public_first_upload_overage(observation, availability) is not None):
+        return
     if type(observation) is not dict or observation.keys() != {"report_sha256"}:
         raise ContractError("General observations carry only the independently retained report digest")
     digest(observation["report_sha256"])
+
+
+def public_first_upload_overage(observation, availability):
+    """Publish only the bounded timing figures for a reconciled, failed load."""
+    if (type(availability) is not dict or type(observation) is not dict
+            or observation.keys() != {"report_sha256", "first_upload_overage"}):
+        return None
+    profile = availability.get("client_workload_profile")
+    overage = observation["first_upload_overage"]
+    if type(profile) is not dict or type(overage) is not dict or overage.keys() != {
+        "workload_profile_sha256", "completed_requests", "maximum_delay_ms",
+    }:
+        return None
+    budget, maximum = profile.get("max_first_upload_delay_ms"), overage["maximum_delay_ms"]
+    requests = overage["completed_requests"]
+    if (type(budget) is not int or type(maximum) is not int or not 1 <= budget <= 60_000
+            or not budget < maximum <= 3_600_000 or type(requests) is not int or not 1 <= requests <= 1_000_000
+            or (overage["workload_profile_sha256"], requests) != (profile.get("sha256"), profile.get("scheduled_requests"))):
+        return None
+    try:
+        digest(observation["report_sha256"])
+        digest(overage["workload_profile_sha256"])
+    except ContractError:
+        return None
+    return {"completed_requests": requests, "maximum_delay_ms": maximum, "budget_ms": budget}
 
 
 def require_program_policy_channels(program, spec):

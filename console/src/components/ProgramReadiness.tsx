@@ -434,6 +434,24 @@ export function ProgramReadiness({
                             )}
                           </small>
                         )}
+                        {current && req.proof?.first_upload_overage && (
+                          <small>
+                            주문{" "}
+                            {req.proof.first_upload_overage.completed_requests.toLocaleString(
+                              "ko-KR",
+                            )}
+                            건 DB 대조 완료
+                            <br />첫 전송 최장{" "}
+                            {req.proof.first_upload_overage.maximum_delay_ms.toLocaleString(
+                              "ko-KR",
+                            )}
+                            ms · 허용{" "}
+                            {req.proof.first_upload_overage.budget_ms.toLocaleString(
+                              "ko-KR",
+                            )}
+                            ms
+                          </small>
+                        )}
                       </span>
                     </li>
                   ))}

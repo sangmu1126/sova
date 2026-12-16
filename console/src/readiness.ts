@@ -71,6 +71,11 @@ export interface ReadinessRequirement {
         observed_at: string;
       };
     };
+    first_upload_overage?: {
+      completed_requests: number;
+      maximum_delay_ms: number;
+      budget_ms: number;
+    };
     service_level?: ServiceLevelProof;
     retained_restore?: RetainedRestoreProof;
     telemetry_window?: TelemetryWindowProof;
@@ -207,6 +212,25 @@ function areas(value: unknown): value is ReadinessArea[] {
 }
 
 const clientCompletionVerifier = "resource-client-completion-budget-v1";
+
+function firstUploadOverage(value: unknown) {
+  if (!object(value) || Object.keys(value).length !== 3) return false;
+  const { completed_requests, maximum_delay_ms, budget_ms } = value;
+  return (
+    typeof completed_requests === "number" &&
+    Number.isSafeInteger(completed_requests) &&
+    completed_requests >= 1 &&
+    completed_requests <= 1_000_000 &&
+    typeof budget_ms === "number" &&
+    Number.isSafeInteger(budget_ms) &&
+    budget_ms >= 1 &&
+    budget_ms <= 60_000 &&
+    typeof maximum_delay_ms === "number" &&
+    Number.isSafeInteger(maximum_delay_ms) &&
+    maximum_delay_ms > budget_ms &&
+    maximum_delay_ms <= 3_600_000
+  );
+}
 
 function clientCompletion(proof: unknown) {
   if (!object(proof)) return false;
@@ -530,6 +554,10 @@ function currentProof(
     (p.verifier === clientCompletionVerifier && req.result === "pass"
       ? clientCompletion(p.client_completion)
       : p.client_completion === undefined) &&
+    (p.first_upload_overage === undefined ||
+      (p.verifier === clientCompletionVerifier &&
+        req.result === "fail" &&
+        firstUploadOverage(p.first_upload_overage))) &&
     (p.service_level === undefined ||
       (req.id === "cost_observability:post-change-slo" &&
         p.verifier === "post-change-slo-v1" &&

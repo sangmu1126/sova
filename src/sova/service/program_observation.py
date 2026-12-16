@@ -30,7 +30,7 @@ from sova.domain import (
 )
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    reported_ai_dispatch, require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
+    public_first_upload_overage, reported_ai_dispatch, require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
     six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
@@ -256,6 +256,10 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             result.append(envelope)
             if record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.PASS:
                 completions[record.evidence_id] = _public_client_completion(document, availability)
+            if record.verifier_version == CLIENT_COMPLETION_VERIFIER and record.result == VerificationResult.FAIL:
+                overage = public_first_upload_overage(document["observation"], availability)
+                if overage is not None:
+                    summaries[record.evidence_id] = {"first_upload_overage": overage}
             if post_change_slo.applies(record, availability):
                 service_levels[record.evidence_id] = document["observation"]
             if retained_restore.applies(record, contract["operations"]):
