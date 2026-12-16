@@ -80,7 +80,7 @@ class OperationalReadModels:
                     identifier(spec["run_id"])
             cross_cloud = row.get("cross_cloud")
             if cross_cloud is not None:
-                if type(cross_cloud) is not dict or set(cross_cloud) - {"periodic", "billing_file"} != {
+                if type(cross_cloud) is not dict or set(cross_cloud) - {"periodic", "billing_file", "trial_cost"} != {
                     "run_id", "monitoring_file", "pricing_file"
                 }:
                     raise ContractError("Exact direct-cloud registration required")
@@ -95,6 +95,12 @@ class OperationalReadModels:
                             or type(periodic["file"]) is not str or not Path(periodic["file"]).is_absolute()):
                         raise ContractError("Operator-selected registered periodic observation required")
                     digest(periodic["profile_sha256"])
+                if "trial_cost" in cross_cloud:
+                    trial_cost = cross_cloud["trial_cost"]
+                    if (type(trial_cost) is not dict or set(trial_cost) != {"file", "record_sha256"}
+                            or type(trial_cost["file"]) is not str or not Path(trial_cost["file"]).is_absolute()):
+                        raise ContractError("Operator-selected pinned trial cost record required")
+                    digest(trial_cost["record_sha256"])
             capabilities = row.get("destination_capabilities")
             if capabilities is not None:
                 check_capability_registration(capabilities)

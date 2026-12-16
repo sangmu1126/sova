@@ -18,6 +18,7 @@ RATE_PROFILES = PROFILES | {
 }
 PHASES = ("before", "after_cutover", "after_failback")
 HOURS = 730
+TRIAL_COST_BASES = {"aws": "configured_footprint", "gcp": "observed_footprint"}
 
 
 def _keys(value, fields):
@@ -163,6 +164,33 @@ def _billing(raw, scope, run_id):
             "complete_tco": False}
 
 
+def trial_cost_projection(raw, scope, run_id, monitoring, now):
+    _keys(raw, "version tenant_id application_id run_id observed_at monitoring_sha256 trial_receipt_sha256 "
+               "window_start window_end window_seconds currency providers")
+    if (type(raw["version"]) is not int or raw["version"] != 1 or raw["currency"] != "USD"
+            or (raw["tenant_id"], raw["application_id"], raw["run_id"]) != (*scope, run_id)
+            or digest(raw["monitoring_sha256"]) != monitoring.get("record_sha256")):
+        raise ContractError("Trial cost needs the selected application's same-run observations")
+    digest(raw["trial_receipt_sha256"])
+    started, ended, captured = (utc(datetime.fromisoformat(raw[key])) for key in ("window_start", "window_end", "observed_at"))
+    observed = utc(datetime.fromisoformat(monitoring["observed_at"]))
+    seconds = raw["window_seconds"]
+    if (not started < ended or not started <= observed <= ended <= captured <= now
+            or type(seconds) is not int or seconds != math.ceil((ended - started).total_seconds())
+            or not 1 <= seconds <= 7200):
+        raise ContractError("Trial cost and observations must share a completed bounded window")
+    _keys(raw["providers"], "aws gcp")
+    for provider, basis in TRIAL_COST_BASES.items():
+        charge = raw["providers"][provider]
+        _keys(charge, "basis estimate_usd")
+        value = charge["estimate_usd"]
+        if (charge["basis"] != basis or type(value) is not str or re.fullmatch(r"[0-9]{1,3}\.[0-9]{8}", value) is None
+                or not 0 < Decimal(value) < 1000):
+            raise ContractError("Trial estimate must identify its actual scope and bounded USD amount")
+    return {"window_start": started.isoformat(), "window_end": ended.isoformat(), "window_seconds": seconds,
+            "currency": "USD", "providers": raw["providers"], "billed_cost_verified": False, "authorizes_execution": False}
+
+
 def read_cross_cloud(spec, scope, now, load):
     frames = {}
     readers = {
@@ -197,4 +225,13 @@ def read_cross_cloud(spec, scope, now, load):
                                   "record_sha256": record_digest}
         except (OSError, ContractError, KeyError, TypeError, ValueError, OverflowError):
             frames["periodic"] = {"state": "unavailable", "reason": "collector_record_invalid_or_unreadable"}
+    if trial := spec.get("trial_cost"):
+        try:
+            raw, record_digest = load(trial["file"])
+            if record_digest != trial["record_sha256"]:
+                raise ContractError("The registered trial cost record changed")
+            projected = trial_cost_projection(raw, scope, spec["run_id"], frames["monitoring"], now)
+            frames["trial_cost"] = {**_frame(raw, record_digest, now, timedelta(hours=24)), **projected}
+        except (OSError, ContractError, KeyError, TypeError, ValueError, OverflowError, InvalidOperation):
+            frames["trial_cost"] = {"state": "unavailable", "reason": "collector_record_invalid_or_unreadable"}
     return frames

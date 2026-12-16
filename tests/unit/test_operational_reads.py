@@ -814,6 +814,36 @@ def test_cloud_health_and_compute_pricing_project_independently(tmp_path):
     assert "cross_cloud" not in reader.read("tenant", "other")
 
 
+def test_direct_trial_cost_is_pinned_to_same_execution_and_leaves_other_observations_available(tmp_path):
+    entry, monitoring, sample, *_ = direct_cloud(tmp_path)
+    sample["windows"].append(sample["windows"][0] | {"provider": "gcp"})
+    monitoring.write_text(json.dumps(sample))
+    path = tmp_path / "trial-cost.json"
+    path.touch(mode=0o600)
+    captured = NOW + timedelta(seconds=20)
+    record = {"version": 1, "tenant_id": "tenant", "application_id": "orders", "run_id": "run-1",
+        "observed_at": captured.isoformat(), "monitoring_sha256": hashlib.sha256(monitoring.read_bytes()).hexdigest(),
+        "trial_receipt_sha256": "e" * 64, "window_start": (NOW - timedelta(seconds=25)).isoformat(),
+        "window_end": (NOW + timedelta(seconds=5)).isoformat(), "window_seconds": 30, "currency": "USD",
+        "providers": {"aws": {"basis": "configured_footprint", "estimate_usd": "0.00040001"},
+                      "gcp": {"basis": "observed_footprint", "estimate_usd": "0.00030002"}}}
+    path.write_text(json.dumps(record))
+    entry["cross_cloud"]["trial_cost"] = {"file": str(path), "record_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    read = OperationalReadModels([entry], clock=lambda: captured)
+    projected = read.read("tenant", "orders")["cross_cloud"]
+    cost = projected["trial_cost"]
+    assert cost["providers"] == record["providers"] and cost["window_seconds"] == 30 and cost["state"] == "fresh"
+    assert cost["billed_cost_verified"] is False and cost["authorizes_execution"] is False
+    assert "trial_receipt_sha256" not in cost and "monitoring_sha256" not in cost
+    assert "cross_cloud" not in read.read("another-tenant", "orders")
+    monitoring.write_text(json.dumps(sample | {"write_windows_ms": {}}))
+    changed_monitor = read.read("tenant", "orders")["cross_cloud"]
+    assert changed_monitor["trial_cost"]["state"] == "unavailable" and changed_monitor["monitoring"]["state"] == "fresh"
+    monitoring.write_text(json.dumps(sample))
+    path.write_text(json.dumps(record | {"window_seconds": 35}))
+    assert read.read("tenant", "orders")["cross_cloud"]["trial_cost"]["state"] == "unavailable"
+
+
 @pytest.mark.parametrize("invalid", [None, "future_row", "incorrect_bundle_time"])
 def test_public_rate_recency_is_bound_to_each_capture(tmp_path, invalid):
     entry, _, _, path, rates = direct_cloud(tmp_path)

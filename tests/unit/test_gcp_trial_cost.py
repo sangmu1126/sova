@@ -78,6 +78,29 @@ def test_completed_cross_cloud_run_uses_only_its_own_observed_gcp_footprint(inpu
             estimator.estimate(receipt, footprint, prices, project=project, now=now)
 
 
+def test_combined_estimates_keep_both_provider_quotes_on_the_same_migration_window(inputs):
+    from publish_trial_cost_evidence import projection
+
+    _, native, _, _, _ = inputs
+    receipt = native | {"scope": "direct-private-order-canary", "passed": True, "cleanup_verified": True,
+        "production_cutover": False, "continuous_service_qualified": False, "workload_bundle": "sha256:" + "c" * 64}
+    monitoring = {"run_id": receipt["run_id"], "workload_digest": "c" * 64, "unreconciled_attempts": 0,
+                  "tenant_id": "test-tenant", "application_id": "orders", "observed_at": "2026-12-15T00:00:10+00:00"}
+    window_start = receipt["started_at"]
+    window_end = receipt["completed_at"]
+    seconds = int((datetime.fromisoformat(window_end) - datetime.fromisoformat(window_start)).total_seconds())
+    quote = {"currency": "USD", "billed_cost_verified": False, "authorizes_execution": False,
+             "source_sha256": {"run": "a" * 64}, "window_start": window_start, "window_end": window_end,
+             "window_seconds": seconds, "estimate_usd": "0.10000000"}
+    quotes = {"aws": quote | {"kind": "estimated_configured_footprint"}, "gcp": quote | {"kind": "estimated_observed_footprint"}}
+    options = {"receipt_digest": "a" * 64, "monitoring_digest": "b" * 64, "now": datetime(2026, 12, 15, 1, tzinfo=UTC)}
+    result = projection(receipt, monitoring, quotes, **options)
+    assert result["providers"]["gcp"] == {"basis": "observed_footprint", "estimate_usd": "0.10000000"}
+    quotes["gcp"] |= {"source_sha256": {"run": "e" * 64}}
+    with pytest.raises(ContractError, match="same completed trial window"):
+        projection(receipt, monitoring, quotes, **options)
+
+
 def test_footprint_capture_reads_ownership_and_omits_vm_metadata(inputs):
     _, run, footprint, _, _ = inputs
     from capture_cloud_trial_footprint import observe
