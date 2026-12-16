@@ -108,7 +108,7 @@ class RecoveryProgram:
         self._seal(retained_restore, "sign-retained-restore-observation", ["--restore-report", str(file),
                    "--restore-report-sha256", sha256(file.read_bytes()).hexdigest()])
 
-    def verify(self, pg, env):
+    def verify(self, pg, env, *, orders_per_phase=1):
         stopped, denied = {}, {}
         target = self.program.target_scope
         with TemporaryDirectory(prefix="pitr-program-control-") as control:
@@ -155,11 +155,14 @@ class RecoveryProgram:
                     rows = {row["id"]: row for area in report["areas"] for row in area["requirements"]}
                     restore, audit = (rows[channel.OBLIGATION] for channel in (retained_restore, audit_continuity))
                     assert restore["result"] == audit["result"] == "pass"
-                    assert restore["proof"]["retained_restore"]["recovered_rows"] == 2
+                    restore_summary = restore["proof"]["retained_restore"]
+                    assert restore_summary["recovered_rows"] == 2 * orders_per_phase
+                    assert restore_summary["excluded_later_rows"] == orders_per_phase
                     assert audit["proof"]["audit_continuity"] == {"matched_records": 2, "new_records": 0, "provider_coverage": "UNKNOWN"}
                     assert report["execution_authorized"] is False
             assert stopped["control"] and denied["control"]
-        return {"paired_readback": True, "recovered_rows": 2, "matched_audit_records": 2,
+        return {"paired_readback": True, "recovered_rows": restore_summary["recovered_rows"],
+                "excluded_later_rows": restore_summary["excluded_later_rows"], "matched_audit_records": 2,
                 "independent_verifiers": len(set(self.issuers.values())), "authorizes_execution": False,
                 "control_database_removed": not Path(control).exists(), "program_sha256": self.program.fingerprint,
                 "observation_sha256": {channel.OBLIGATION: sha256(file.read_bytes()).hexdigest() for channel, file in self.signed.items()}}

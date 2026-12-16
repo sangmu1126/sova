@@ -547,7 +547,7 @@ def main():
             "environment_id": paired_program.program.target_scope.environment_id,
             "archive_profile_sha256": paired_program.archive_profile_sha256}
         paired_program.seal_restore(retained_report(result, registration))
-        report["paired_program"] = paired_program.verify(pg, env)
+        report["paired_program"] = paired_program.verify(pg, env, orders_per_phase=args.orders_per_phase)
         if not report["paired_program"]["control_database_removed"]:
             raise ValueError("Paired verification control data cleanup is unconfirmed")
     with (out / "run.json").open("x") as output:
