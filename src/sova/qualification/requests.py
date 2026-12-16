@@ -184,37 +184,49 @@ class RequestJournal:
         return value
 
     def request(self, intent):
+        with self.db:
+            self._record_request(intent)
+
+    def _record_request(self, intent):
         if not isinstance(intent, OrderIntent):
             raise ValueError("A typed order intent is required")
         document = asdict(intent)
-        with self.db:
-            found = self.db.execute("SELECT * FROM requests WHERE request_id=?",
-                                    (intent.request_id,)).fetchone()
-            if found:
-                if any(found[k] != v for k, v in document.items()):
-                    raise ValueError("Request ID already binds another intent")
-                return
-            same_key = self.db.execute(
-                "SELECT amount FROM requests WHERE customer=? AND idempotency_key=?",
-                (intent.customer, intent.idempotency_key)).fetchall()
-            if any(r[0] != intent.amount for r in same_key):
-                raise ValueError("Idempotency key already binds another amount")
-            if same_key:
-                raise ValueError("Business key already belongs to another logical request")
-            self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)",
-                            (*document.values(), self.clock_id, self._now()))
+        found = self.db.execute("SELECT * FROM requests WHERE request_id=?",
+                                (intent.request_id,)).fetchone()
+        if found:
+            if any(found[k] != v for k, v in document.items()):
+                raise ValueError("Request ID already binds another intent")
+            return
+        same_key = self.db.execute(
+            "SELECT amount FROM requests WHERE customer=? AND idempotency_key=?",
+            (intent.customer, intent.idempotency_key)).fetchall()
+        if any(r[0] != intent.amount for r in same_key):
+            raise ValueError("Idempotency key already binds another amount")
+        if same_key:
+            raise ValueError("Business key already belongs to another logical request")
+        self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)",
+                        (*document.values(), self.clock_id, self._now()))
 
     def record_offer(self, intent, *, offered_ns):
+        with self.db:
+            self._record_offer(intent, offered_ns)
+
+    def _record_offer(self, intent, offered_ns):
         if not self.captures_uploads or type(offered_ns) is not int or not 0 <= offered_ns < 2**63:
             raise ValueError("A bounded local offer timestamp requires an upload journal")
-        self.request(intent)
+        self._record_request(intent)
+        inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
+            SELECT request_id,clock_id,? FROM requests WHERE request_id=? AND clock_id=?
+            AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)
+            ON CONFLICT DO NOTHING RETURNING 1""", (offered_ns, intent.request_id, self.clock_id)).fetchone()
+        if inserted is None:
+            raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
+
+    def begin_offered(self, intent, *, offered_ns):
+        """Commit the offer, intent and first attempt together before sending."""
         with self.db:
-            inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
-                SELECT request_id,clock_id,? FROM requests WHERE request_id=? AND clock_id=?
-                AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)
-                ON CONFLICT DO NOTHING RETURNING 1""", (offered_ns, intent.request_id, self.clock_id)).fetchone()
-            if inserted is None:
-                raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
+            self._record_offer(intent, offered_ns)
+            return self._begin_attempt(intent.request_id, "submit")
 
     def upload_timestamp(self):
         if not self.captures_uploads:
@@ -222,6 +234,10 @@ class RequestJournal:
         return self._now()
 
     def begin(self, request_id, *, kind="submit"):
+        with self.db:
+            return self._begin_attempt(request_id, kind)
+
+    def _begin_attempt(self, request_id, kind):
         if kind not in ("submit", "lookup"):
             raise ValueError("Unknown attempt kind")
         attempt_id = uuid4().hex
@@ -240,9 +256,8 @@ class RequestJournal:
             raise ValueError("Lookup requires a previously recorded submission attempt")
         if request["clock_id"] == self.clock_id and start < request["created_ns"]:
             raise ValueError("Monotonic clock regressed")
-        with self.db:
-            self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
-                            (attempt_id, request_id, kind, self.clock_id, start))
+        self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
+                        (attempt_id, request_id, kind, self.clock_id, start))
         return attempt_id
 
     def finish(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None):

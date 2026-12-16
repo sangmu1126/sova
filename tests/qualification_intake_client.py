@@ -181,9 +181,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             admitted = None
             first_upload_events = {}
             sent_ns = None
+            first_journal_commit_ms = None
             if journal is not None:
                 intent = OrderIntent(key, "load-test", key, "12.34")
-                journal.record_offer(intent, offered_ns=round(offered_at * 1_000_000_000))
 
             async def trace_first_upload(event, _details):
                 nonlocal sent_ns
@@ -204,7 +204,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 journal.finish(attempt_id, status=status, error=error, receipt=receipt, upload_sent_ns=upload)
 
             for attempt in range(3):
-                attempt_id = journal.begin(key) if journal is not None else None
+                attempt_id = None
+                if journal is not None:
+                    if attempt == 0:
+                        before_commit = loop.time()
+                        attempt_id = journal.begin_offered(intent, offered_ns=round(offered_at * 1_000_000_000))
+                        first_journal_commit_ms = elapsed_ms(before_commit, loop.time())
+                    else:
+                        attempt_id = journal.begin(key)
                 try:
                     response = await writer.post(
                         entry + "/order-intake", headers=headers | {"idempotency-key": key},
@@ -252,6 +259,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_delay_ms": elapsed_ms(offered_at, first_sent_at),
                 "first_upload_from_launch_ms": elapsed_ms(started, first_sent_at),
                 "first_upload_tcp_started": tcp_at is not None,
+                "first_journal_commit_ms": first_journal_commit_ms,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, tcp_at if tcp_at is not None else headers_at),
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_upload_events.get("tcp_complete")),
                 "first_upload_tls_ms": elapsed_ms(first_upload_events.get("tls_started"),

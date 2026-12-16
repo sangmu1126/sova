@@ -1162,6 +1162,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("scheduled_to_wake", "scheduler_wake_delay_ms", timings),
         ("wake_to_launch", "wake_to_launch_ms", timings),
         ("launch_to_first_upload", "first_upload_from_launch_ms", timings),
+        ("initial_journal_commit", "first_journal_commit_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
@@ -1187,6 +1188,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             missed_uploads.append({field: timing[field] for field in (
                 "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
                 "scheduler_wake_delay_ms", "wake_to_launch_ms",
+                "first_journal_commit_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms",
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome})
@@ -1289,6 +1291,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert stages["scheduled_to_launch"]["samples"] == stages["launch_to_acceptance"]["samples"] == count
     assert stages["acceptance_to_confirmation"]["samples"] == stages["scheduled_to_confirmation"]["samples"] == count
     assert stages["launch_to_first_upload"]["samples"] == len(uploads)
+    assert stages["initial_journal_commit"]["samples"] == (count if capture_client else 0)
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)
     tls_handshakes = stages["tls_handshake"]["samples"]
     assert tls_handshakes <= stages["tcp_connect"]["samples"]

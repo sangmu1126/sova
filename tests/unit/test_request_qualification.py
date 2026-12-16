@@ -248,6 +248,34 @@ def test_a_timeout_can_have_committed_and_never_leaks_its_error(journal):
     assert reconcile(journal.snapshot(), observation(journal))["requests"][0]["resolution"] == "UNRESOLVED_COMMIT"
 
 
+def test_first_offered_attempt_is_atomic_and_durable(tmp_path):
+    clock = [1_000_000]
+    journal = RequestJournal.create(tmp_path / "offered.sqlite", run_id="r", tenant_id="t",
+                                    profile_digest="a" * 64, clock=lambda: clock[0], capture_uploads=True)
+    try:
+        with pytest.raises(ValueError, match="must follow its registered offer"):
+            journal.begin_offered(INTENT, offered_ns=2_000_000)
+        snapshot = journal.snapshot()
+        assert not (snapshot["requests"] or snapshot["offers"] or snapshot["attempts"])
+        clock[0] = 3_000_000
+        statements = []
+        journal.db.set_trace_callback(statements.append)
+        attempt = journal.begin_offered(INTENT, offered_ns=2_000_000)
+        assert statements.count("COMMIT") == 1
+        with pytest.raises(ValueError, match="only be recorded once"):
+            journal.begin_offered(INTENT, offered_ns=2_000_000)
+        assert journal.db.execute("PRAGMA synchronous").fetchone()[0] == 2
+    finally:
+        journal.close()
+    reopened = RequestJournal(journal.path, read_only=True)
+    try:
+        snapshot = reopened.snapshot()
+        assert len(snapshot["requests"]) == len(snapshot["offers"]) == len(snapshot["attempts"]) == 1
+        assert snapshot["attempts"][0]["attempt_id"] == attempt and not snapshot["outcomes"]
+    finally:
+        reopened.close()
+
+
 def test_upload_journal_keeps_the_registered_offer_and_transport_event(tmp_path):
     clock = [1_000_000]
     journal = RequestJournal.create(tmp_path / "uploads.sqlite", run_id="r", tenant_id="t", profile_digest="a" * 64,
