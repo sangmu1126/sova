@@ -101,13 +101,16 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
             candidate[candidate.index("--" + option.replace("_", "-")) + 1] = value
         return candidate
 
-    def refused(**replacements):
+    def refused(*, reason=None, **replacements):
         assert main(with_options(**replacements)) == 2
         assert not output.exists() and not raw.exists()
-        assert "unavailable" in capsys.readouterr().err
+        warning = capsys.readouterr().err
+        assert "unavailable" in warning
+        if reason is not None:
+            assert warning.strip() == f"Qualification measurement input is invalid or unavailable [{reason}]"
 
     try:
-        refused(issuer="unregistered-receipt-issuer")
+        refused(reason="receipt_signing_rejected", issuer="unregistered-receipt-issuer")
         refused(report_output=str(output))
         conflicting_report = private_file(folder / "conflicting-report.json", "{}")
         refused(report_output=str(conflicting_report))
@@ -124,7 +127,8 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
         changed["admissions"][0]["amount"] = "99.00"
         changed_witness = json.dumps(changed)
         wrong_witness = private_file(folder / "wrong-witness.json", changed_witness)
-        refused(fenced_witness=str(wrong_witness), fenced_witness_sha256=sha256(changed_witness.encode()).hexdigest())
+        refused(reason="fenced_witness_changed", fenced_witness=str(wrong_witness),
+                fenced_witness_sha256=sha256(changed_witness.encode()).hexdigest())
         with business["connect"](destination) as admin:
             admin.execute(sql.SQL("GRANT UPDATE(amount) ON orders TO {}").format(login))
         try:

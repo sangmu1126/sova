@@ -1284,8 +1284,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             from qualification_intake_program import sign_intake_program
 
             journals = tuple(events_dir / f"client-{shard}.sqlite" for shard in range(client_count))
-            signed = sign_intake_program(handoff, cutover_result, registration=registration, journals=journals, directory=artifact_dir,
-                                         ca=ca, certificate=cert, key=key)
+            try:
+                signed = sign_intake_program(handoff, cutover_result, registration=registration, journals=journals,
+                                             directory=artifact_dir, ca=ca, certificate=cert, key=key)
+            except AssertionError:
+                diagnosis = summary | {"program_run_verification": "unavailable"}
+                private_file(artifact_dir / "intake-program-unavailable.json",
+                             json.dumps(diagnosis, sort_keys=True, allow_nan=False))
+                raise
             summary["program_run_verification"] = signed["status"]
             if signed["status"] == "verified":
                 summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)

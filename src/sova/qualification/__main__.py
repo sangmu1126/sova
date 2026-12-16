@@ -279,7 +279,7 @@ def intake_evidence_command(args):
     from sova.domain.contracts import ContractError, canonical_json
     from sova.domain.migration_program import CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, bind_program_observation
     from sova.qualification.client_completion_runtime import (
-        _MAX_JOURNAL_BYTES, capture, measure, read_registration, snapshot_journals,
+        _MAX_JOURNAL_BYTES, IntakeEvidenceRefusal, capture, measure, read_registration, snapshot_journals,
     )
 
     def write(path, contents):
@@ -311,11 +311,17 @@ def intake_evidence_command(args):
                    if item.obligation.verifier_version == CLIENT_COMPLETION_VERIFIER)
     channel = SimpleNamespace(OBLIGATION=obligation.obligation_id, VERIFIER=CLIENT_COMPLETION_VERIFIER,
                               METHOD=observed.get("method", CLIENT_COMPLETION_METHOD))
-    artifact = bind_program_observation(program, contract.fingerprint, channel.OBLIGATION, observed, run=reference.run)
+    try:
+        artifact = bind_program_observation(program, contract.fingerprint, channel.OBLIGATION, observed, run=reference.run)
+    except ContractError as exc:
+        raise IntakeEvidenceRefusal("observation_binding_rejected", "The observation could not be bound to its run") from exc
     now = datetime.now(UTC)
-    signed = sign_program_artifact(args, program, artifact, channel=channel,
-        observed_at=now.isoformat(), expires=program.valid_until, now=now, result=result,
-        retained_report=(args.report_output, raw))
+    try:
+        signed = sign_program_artifact(args, program, artifact, channel=channel,
+            observed_at=now.isoformat(), expires=program.valid_until, now=now, result=result,
+            retained_report=(args.report_output, raw))
+    except (ValueError, OSError) as exc:
+        raise IntakeEvidenceRefusal("receipt_signing_rejected", "The signed receipt could not be retained") from exc
     return signed | {"report_sha256": observed["report_sha256"], "verification_result": result.value}
 
 
@@ -426,7 +432,13 @@ def main(argv=None):
     journal = None
     try:
         if args.command in ("snapshot-intake-journals", "capture-fenced-intake", "sign-client-completion"):
-            result = intake_evidence_command(args)
+            from sova.qualification.client_completion_runtime import IntakeEvidenceRefusal
+
+            try:
+                result = intake_evidence_command(args)
+            except IntakeEvidenceRefusal as exc:
+                print(f"Qualification measurement input is invalid or unavailable [{exc.reason}]", file=sys.stderr)
+                return 2
             print(json.dumps(result, sort_keys=True, allow_nan=False))
             return 0 if result.get("verification_result", "pass") == "pass" else 3
         if args.command == "post-change-slo":

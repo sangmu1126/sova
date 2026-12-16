@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import sys
@@ -55,7 +56,10 @@ def allow_intake_witness(admin_dsn, role):
 def _receipt_command(*args, expected=(0,)):
     command = subprocess.run([sys.executable, "-m", "sova.qualification", *map(str, args)],
                              capture_output=True, timeout=20, check=False)
-    assert command.returncode in expected, f"Registered client evidence command {args[0]} exited {command.returncode}"
+    refusal = re.fullmatch(r"Qualification measurement input is invalid or unavailable \[([a-z_]{1,64})\]\s*",
+                           command.stderr.decode(errors="replace"))
+    reason = f" ({refusal.group(1)})" if refusal else ""
+    assert command.returncode in expected, f"Registered client evidence command {args[0]} exited {command.returncode}{reason}"
     return json.loads(command.stdout)
 
 

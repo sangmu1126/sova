@@ -36,6 +36,14 @@ _CONTROL_TABLES = ("program_handoff_bindings", "plans", "handoff_authority", "ef
 _DESTINATION_TABLES = ("orders", "work_items", "idempotency_results")
 
 
+class IntakeEvidenceRefusal(ContractError):
+    """An intake check failed with a bounded, operator-visible reason."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 def read_pinned_document(path, expected, limit):
     raw = private_text(path, limit=limit)
     if sha256(raw.encode()).hexdigest() != digest(expected):
@@ -85,7 +93,8 @@ def _snapshot(path, registration, *, schema, tables):
             _require_tables(conn, schema, tables, visible_complete=schema == "public")
             yield conn
     except (psycopg.Error, RecordNotFound) as exc:
-        raise ContractError("The registered receipt database could not be read") from exc
+        reason = "control_database_unreadable" if schema == "sova_control" else "destination_database_unreadable"
+        raise IntakeEvidenceRefusal(reason, "The registered receipt database could not be read") from exc
 
 
 def _require_tables(conn, schema, tables, *, visible_complete=False):
@@ -168,7 +177,7 @@ def _check_fenced_witness(conn, witness, plan, reference):
     if (fenced != read_handoff_source_fence(conn, plan)
             or not fenced < observed <= read_handoff_activation_start(conn, plan)
             or read_fenced_admissions(conn, scope, fenced, observed) != witness["admissions"]):
-        raise ContractError("The retained intake witness differs from the durable source fence")
+        raise IntakeEvidenceRefusal("fenced_witness_changed", "The retained intake witness differs from the durable source fence")
 
 
 def measure(args, program, contract, reference, readers):
@@ -213,6 +222,9 @@ def measure(args, program, contract, reference, readers):
         _check_fenced_witness(conn, witness, plan, reference)
         with _snapshot(args.destination_dsn_file, readers["destination"], schema="public", tables=_DESTINATION_TABLES) as destination:
             database = read_order_snapshot(journal, destination)
-    return build_completion_report(reference=reference, plan=plan, workload_profile_digest=workload["sha256"],
-        scheduled=scheduled, journal=journal, database_readback=database, authority_effects=tuple(effects[step] for step in steps),
-        admission_window=window, availability=availability, fenced_intake=witness, write_timeline=timeline)
+    try:
+        return build_completion_report(reference=reference, plan=plan, workload_profile_digest=workload["sha256"],
+            scheduled=scheduled, journal=journal, database_readback=database, authority_effects=tuple(effects[step] for step in steps),
+            admission_window=window, availability=availability, fenced_intake=witness, write_timeline=timeline)
+    except ContractError as exc:
+        raise IntakeEvidenceRefusal("reconciliation_rejected", "The client evidence could not be reconciled") from exc
