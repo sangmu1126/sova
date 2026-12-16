@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 
-from aws_direct_trial import ACCOUNT, REGION
+from aws_direct_trial import ACCOUNT, DEFAULT_INSTANCE_TYPE, REGION, SUSTAINED_INSTANCE_TYPE
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.costs import amount
@@ -21,8 +21,8 @@ MAX_SCOPE_SECONDS = 7200
 _MINIMUM_INSTANCE_SECONDS = 60
 _QUANTUM = Decimal("0.00000001")
 METERS = {
-    "ec2": ("AmazonEC2", "APN2-BoxUsage:t3.small", "Hrs", "Compute Instance", {
-        "regionCode": REGION, "instanceType": "t3.small", "capacitystatus": "Used", "operatingSystem": "Linux",
+    "ec2": ("AmazonEC2", "APN2-BoxUsage:", "Hrs", "Compute Instance", {
+        "regionCode": REGION, "capacitystatus": "Used", "operatingSystem": "Linux",
         "operation": "RunInstances", "tenancy": "Shared", "licenseModel": "No License required",
         "preInstalledSw": "NA", "marketoption": "OnDemand",
     }),
@@ -31,6 +31,7 @@ METERS = {
     "ipv4": ("AmazonVPC", "APN2-PublicIPv4:InUseAddress", "Hrs", None,
              {"regionCode": REGION, "group": "VPCPublicIPv4Address"}),
 }
+FOOTPRINTS = {DEFAULT_INSTANCE_TYPE: "t3_small_linux_shared", SUSTAINED_INSTANCE_TYPE: "c7i_large_linux_shared"}
 
 
 def read_pinned(path, expected):
@@ -48,8 +49,11 @@ def _timestamp(value):
     return utc(datetime.fromisoformat(value))
 
 
-def flat_rate(name, entries, *, began, observed):
+def flat_rate(name, entries, *, began, observed, instance_type=DEFAULT_INSTANCE_TYPE):
     service, usage, unit, family, required = METERS[name]
+    if name == "ec2":
+        usage += instance_type
+        required = required | {"instanceType": instance_type}
     if type(entries) is not list or not 1 <= len(entries) <= 20 or any(type(item) is not dict for item in entries):
         raise ContractError("A complete bounded AWS catalog extract is required")
     matches = [entry for entry in entries if entry["product"]["attributes"]["usagetype"] == usage]
@@ -91,12 +95,19 @@ def flat_rate(name, entries, *, began, observed):
 def estimate(run, price_records, *, observed, now):
     if type(run) is not dict:
         raise ContractError("The cleaned personal AWS trial is required")
+    instance_type = DEFAULT_INSTANCE_TYPE
     if run.get("scope") == "direct-private-order-canary":
         expected_instance = run.get("peer_instances", {}).get("aws", "")
         completed = (run.get("passed") is True and run.get("cleanup_verified") is True
                      and run.get("cleanup", {}).get("aws", {}).get("verified_absent") is True
                      and run.get("local_access_keys", {}).get("aws", {}).get("verified_absent") is True
                      and type(expected_instance) is str and re.fullmatch(r"i-(?:[0-9a-f]{8}|[0-9a-f]{17})", expected_instance))
+    elif run.get("purpose") == "isolated-native-order-arrivals":
+        instance_type = run.get("observed_instance_type")
+        completed = (run.get("scope") == "aws-native-linux-vm" and instance_type == run.get("requested_instance_type")
+                     and type(instance_type) is str and instance_type in FOOTPRINTS
+                     and run.get("aws_cleanup_verified") is True and run.get("local_access_key_absent") is True
+                     and type(run.get("remote_exit_code")) is int and run["remote_exit_code"] == 0)
     else:
         completed = (run.get("scope") == "aws-native-linux-vm" and run.get("aws_source_ready") is True
                      and run.get("aws_cleanup_verified") is True)
@@ -118,7 +129,7 @@ def estimate(run, price_records, *, observed, now):
         hours = Decimal(max(seconds, _MINIMUM_INSTANCE_SECONDS)) / Decimal(3600)
         rows = []
         for name in METERS:
-            value, public = flat_rate(name, price_records[name], began=start, observed=observed)
+            value, public = flat_rate(name, price_records[name], began=start, observed=observed, instance_type=instance_type)
             quantity = hours * Decimal(12) / Decimal(HOURS_PER_STORAGE_MONTH) if name == "gp3" else hours
             rows.append({"meter": name, **public, "published_usd": format(value, "f"),
                          "window_estimate_usd": format((quantity * value).quantize(_QUANTUM, rounding=ROUND_CEILING), "f")})
@@ -128,7 +139,7 @@ def estimate(run, price_records, *, observed, now):
         "additional_transfer_usage_known": False, "billed_cost_verified": False, "authorizes_execution": False,
         "window_seconds": seconds, "window_start": start.isoformat(), "window_end": end.isoformat(),
         "collected_at": observed.isoformat(),
-        "configured_footprint": {"t3_small_linux_shared": 1, "gp3_gib": 12, "public_ipv4_addresses": 1},
+        "configured_footprint": {FOOTPRINTS[instance_type]: 1, "gp3_gib": 12, "public_ipv4_addresses": 1},
         "storage_month_assumption_hours": HOURS_PER_STORAGE_MONTH,
         "items": rows, "estimate_usd": format(total, "f"),
         "unmeasured": ["data_transfer", "account_discounts", "tax", "credits", "any_other_services"],
