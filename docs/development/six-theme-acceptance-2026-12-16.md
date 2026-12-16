@@ -323,6 +323,18 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 
 관측에는 진입점에서 실제 보낸 HTTP 요청을 사용했다. 정해진 두 주문을 확인했으며 지속 부하와 고객 연속성 자격은 발급하지 않았다. 전용 접수 DB와 비밀 파일, 양쪽 클라우드의 시험 자원과 로컬 접근 키를 회수했다. `owned-cross-cloud-intake-verified/aws-to-gcp`의 `result.json`, `monitoring.json` SHA-256은 각각 `5319dc187ef73b12ebc38e671f06ddc6cc0ecd30da3af43a2950b3b6b2448781`, `07d41c4c2ccfe96c943ba5b7f3044d9c30cc5a7573259ad35ebec885ac28c534`다.
 
+동일 소스로 GCP GCE에서 출발한 별도 실행도 완료했다. 순방향과 복귀 모두 쓰기 차단 중 접수에 성공했고 같은 접수 ID를 재조회했다. 경로 전환과 접수 서버 재기동 뒤 영수증·DB 주문이 일치했다. 쓰기 정지 구간은 전환 15.68초, 복귀 11.47초였으며 접수부터 완료 확인까지 15.65초와 14.75초가 걸렸다. 별도 접수 DB·접근 키·클라우드 시험 자원을 회수했다. `owned-cross-cloud-intake-verified/gcp-to-aws`의 `result.json`, `monitoring.json` SHA-256은 각각 `59ca95747868779e7a2751ee70d05b1f762656d9b6b1e456a1e83032693c5477`, `f7f8b2c37e9655ce17ede1106324adbe5995ca4c810d86cb0084a2d0d9ad1550`이다.
+
+## 접수 상한 변경 뒤 Linux 발행기에서 재측정
+
+`7346038`의 독립 Mac TLS PostgreSQL 세 곳과 Linux 발행기 네 곳에서 125ms 간격으로 주문 3,600건을 보냈다. 모두 접수·완료했고 목적지의 금액과 영수증이 일치했다. 최초 전송 3,591건이 기한을 지켰고 최장은 285.59ms였다. 초과한 9건은 기존 연결을 사용했다. 일부는 타이머가 늦게 실행됐고 일부는 발행 후 전송 준비가 늦었다. 쓰기 정지 관측 상한은 953ms였다. 기능 시험 17개는 통과했으며 부하 시간 기준은 미충족이다. 이전 반복과 실행 환경이 달라 개선 효과의 크기는 산정하지 않았다. 전용 DB와 발행기를 회수했다. `counted-intake-release-regression/sustained-high`의 `run.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `c7719248f4258489f76fe02f0eb333dcae4d89ea18bbf01c3195684e9b0ab98c`, `f843adf3c55cac803bc0c40370eb09c1a6b5fd4edb96f94339a8e49b66`이다.
+
+## 플랫폼 접근 회수 뒤 고객 운영 검증
+
+`da48030`의 전용 로컬 kind·Keycloak·PostgreSQL·S3 호환 저장소를 사용했다. 이전에 보유한 플랫폼의 Kubernetes·DB·인증·객체 저장소 권한을 고객 계정으로 회수했다. 열린 플랫폼 DB 세션의 잔여 수는 0이었다. 고객 계정만으로 새 앱을 배포하고, 회전한 비밀을 새 Pod가 실제 사용함을 Pod 내부의 대조로 확인했다. 이어 새 DB 연결로 주문을 쓰고 백업·복구 및 고객 비밀번호 재설정을 확인했다. 비밀 값이나 전체 환경 변수를 검증 출력으로 받지 않았다.
+
+플랫폼 권한 종료 시험은 `PASS`였고 공급자 종료는 `UNKNOWN`이었다. 실제 고객 클라우드의 자체 운영 자격은 부여하지 않았다. 시험 전용 컨테이너·볼륨과 TLS DB를 회수했다. `platform-exit-private-workload-rotation/qualification`의 `run.json`, `customer-operations-after-platform-exit.json` SHA-256은 각각 `a6137b7f8b5920daf38464fb933fab997030ae79b1efd85785d20223ca06f61d`, `624a3c08c3e461e11dc289b27a5644db73b5a2f030a8ee0aaba26a7837ca02db`다.
+
 ## 독립 온프레미스 VM의 사전 인수
 
 `dfa843a`로 이 Mac에 별도 Debian 13 ARM64 VM을 준비했다. 공식 이미지의 SHA-512를 대조했고 호스트 파일이나 SSH 에이전트를 공유하지 않았다. VM에 주문 앱과 TLS PostgreSQL을 기동했다. 인증서 이름을 검증하는 업무·DB 연결과 양쪽 복제에 사용할 루프백 중계를 확인했다. 시험 VM과 전용 접근 키를 제거했고 AWS 자원을 생성하지 않았다. `independent-lima-preflight/results/result.json`의 SHA-256은 `bc570fcea5828b0b08e87b47690043eb7f12ab18170ec7e67508a2adb446d309`다. [Lima의 전용 VM 설정](https://lima-vm.io/docs/config/plain/) · [Lima 포트 전달 제한](https://lima-vm.io/docs/config/port/)
