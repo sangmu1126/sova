@@ -348,3 +348,17 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 첫 HTTPS 시험은 등록한 출발지에서 한 번 응답을 받은 뒤 연속 관측의 기준선이 확정되기 전에 중단됐다. 시험 자원을 회수했다. `eac641f5`에서 출발지 URL 맵 설정과 연속 HTTPS 응답 6개가 일치할 때까지 기다린 뒤 전환했다. TLS 검증에 등록한 CA와 주소를 사용했고 잘못된 CA는 거부됐다. 목적지 응답과 설정이 일치하는 데 226초가 걸렸다. 동일 전환 재호출은 이미 적용된 상태로 확인됐고, 이전 설정 지문으로 쓴 요청은 거부됐다. 이 시험은 HTTPS 진입점을 검증했다. DB와 함께 실행한 고객 업무 전환과 시간 기준은 별도 인수다.
 
 시험의 GCP HTTPS 전달 규칙·프록시·URL 맵·백엔드·Cloud Run·인증서·주소의 이름으로 재조회해 전용 자원 0개를 확인했다. `owned-gcp-https-edge-settled/gcp.xml`, `cleanup.json`의 SHA-256은 각각 `7771e282a18f59604457ce23520467faf56be94ca78c237a5bd30b74d07c371f`, `02de58cd8dd284998f0b402dbdc8db59d895c82a2294a918d2ebcbdfe212cee1`이다.
+
+## 이전 실행의 감사 기록과 공개 요율 대조
+
+`85b58bd`에서 쓰기 정지 중 주문을 받은 두 실행의 실제 AWS CloudTrail과 Google Cloud Audit Logs를 읽었다. AWS 출발 실행은 AWS 6건과 GCP 4건, GCP 출발 실행은 AWS 5건과 GCP 4건을 같은 실행의 환경·자원·시간과 연결했다. 재수집의 추가 행은 양쪽 모두 0건이었다. 대상과 다른 고객 계정, 원장에 직접 접속하는 감사 계정, 올바른 인증서가 없는 연결의 조회를 각각 거부했다. 결재나 계획 상태는 변경되지 않았고, 공급자 전체 감사 범위는 `UNKNOWN`으로 유지했다. 전용 PostgreSQL 파일을 회수했다. `fenced-order-same-run-cloud-audit`의 `aws-to-gcp/report.json`, `gcp-to-aws/report.json` SHA-256은 각각 `b1f2a84685b0728363e62fda81a02081cac7439727e848b7836f0d67ba69e48c`, `d0511d1e1d3b9479d2e892a5ba7f8ec8db06cee058c498c2776df091a0655151`이다.
+
+AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지문을 보존했다. 시험 시작부터 정리까지의 구성 비용은 AWS 출발 780초에 `USD 0.00704602`, GCP 출발 777초에 `USD 0.00701891`로 추정됐다. EC2 `t3.small` Linux Shared, 12GiB `gp3`, 공용 IPv4 한 개의 AWS 구성만 반영했다. 실제 청구와 전송료는 미확인이다. 기존 두 실행에서는 GCE가 기동 중일 때 해당 VM·디스크의 비용 자료를 채집하지 않아 GCP 추정에 연결하지 않았다. `fenced-trial-aws-public-quote`의 두 보고서 SHA-256은 각각 `f7c7b2ad55fd361f6694671281dffc2de6cfaff46d237cee4cfb07ed59bcce44`, `a9fe7347ef6398d9801dcdb7d52dfc2e4cc1c96ec5c0fd7a013d6a1febbc8dd2`이다. [AWS 공개 단가 조회 계약](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html)
+
+## 보존 저장소 재시작 뒤 주문 20,000건 지정 시점 복구
+
+`353bc60`으로 실제 TLS PostgreSQL에 각 구간 10,000건씩 총 30,000건을 넣었다. 전용 HTTPS 보존 저장소를 재시작하고 원본을 끈 뒤, 지정 시점의 주문 20,000건을 읽기 전용으로 복구했다. 이후 10,000건이 제외됐고 분리된 두 검증 주체의 서명 결과와 감사 영수증을 프로그램에서 대조했다. 손상된 WAL과 올바른 클라이언트 인증서 없는 백업 요청을 거부했다. PostgreSQL 복구 시작부터 일시정지까지 1.006초가 걸렸다. 실제 고객 데이터와 원격 보관소의 전체 복구 시간은 별도 검증한다. 시험 DB·보관 컨테이너·볼륨을 제거했다. `retained-pitr-volume-confirmed/results`의 `run.json`, `paired-restore-report.json` SHA-256은 각각 `c39c5a488ce1a4f9a2995dc06041f7c17e46d89999f3f10fd9fbf52ecbacf865`, `6fdad19de18dec3d2f7aa6ec4968ec5d66b8ef107087c58206556f69cf3ec332`이다.
+
+## DB 인증과 첨부 저장소 장애의 실제 경보 전달
+
+`e2216b0`의 별도 환경에서 실제 OpenTelemetry Collector, Prometheus, Alertmanager와 전용 HTTPS 수신기를 사용했다. DB 로그인 장애와 첨부 요청 장애에서 수신기가 첫 경보에 `503`을 보냈고, 재전달과 해제 경보는 각각 `204`로 받았다. 두 통합 시험이 통과했다. 전용 수집 네트워크와 컨테이너, DB 파일을 제거했다. `operational-evidence-and-alerts`의 `alerts/run.json`, `alerts/application-alert-delivery/qualification.json`, `alerts/attachment-alert-delivery/qualification.json` SHA-256은 각각 `01fe27e254e5367e50ffc30e71ffc9d93c045eb419c8522165697f72fc32cd85`, `540e033abb358c7f2bff584d343b5ad14ab74fdb2df16cb151f2052cc5fac655`, `dce1b3b58fcfc05cca71641f1fd2e6f10cd4eec1258bb8d286f91195f8ac5b26`이다.
