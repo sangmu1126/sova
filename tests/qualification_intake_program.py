@@ -5,6 +5,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import ssl
+import subprocess
+import sys
 from uuid import uuid4
 
 import httpx
@@ -17,14 +19,11 @@ from qualification_runtime import private_file
 from test_service_control_plane import feeds_complete
 from test_service_worker import admitted, publish_program_proofs, worker
 
-from sova.adapters.postgres_effects import PostgresEffectJournal, read_handoff_admission_window
 from sova.adapters.postgres_evidence_observations import observation_text
-from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.domain.evidence import EvidenceRecord, Gate, VerificationResult
 from sova.domain.handoff_authority import HandoffState
-from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER, bind_program_observation
-from sova.qualification.client_completion import build_completion_report, read_fenced_intake_witness
+from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER
 from sova.qualification.program_delivery import publish_observation
 from sova.service.api import create_app
 from sova.service.auth import BearerAuthenticator
@@ -53,53 +52,59 @@ def allow_intake_witness(admin_dsn, role):
             admin.execute(sql.SQL(grant).format(sql.Identifier(role)))
 
 
-def route_intake_program(handoff, observer, *, wait_for_fenced_order):
-    plan = handoff["plan"]
-    _, _, reference = handoff["program_gate"]
+def _receipt_command(*args, expected=(0,)):
+    command = subprocess.run([sys.executable, "-m", "sova.qualification", *map(str, args)],
+                             capture_output=True, timeout=20, check=False)
+    assert command.returncode in expected, "Registered client evidence command failed"
+    return json.loads(command.stdout)
+
+
+def route_intake_program(handoff, registration, *, wait_for_fenced_order):
     runner = worker(handoff, "sustained-intake-worker")
     publish_program_proofs(handoff, include=lambda ob: ob.due_gate <= Gate.PROTECTION)
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
 
     wait_for_fenced_order()
-    fenced = read_fenced_intake_witness(observer.connect, reference=reference, plan=plan)
-    assert fenced["admissions"], "The independent witness must see a committed intake receipt before activation"
+    folder, arguments, _, _ = registration
+    witness = folder / "fenced.json"
+    captured = _receipt_command("capture-fenced-intake", *arguments, "--output", witness)
+    assert json.loads(witness.read_bytes())["admissions"], "The independent reader must see an intake receipt before activation"
     publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.PREFLIGHT)
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
-    return runner, fenced
+    return runner, witness, captured["fenced_witness_sha256"]
 
 
-def sign_intake_program(handoff, routed, *, journal, database, directory, ca, certificate, key):
-    runner, fenced = routed
+def sign_intake_program(handoff, routed, *, registration, journals, directory, ca, certificate, key):
+    runner, witness, witness_pin = routed
     plan = handoff["plan"]
     program, signer, reference = handoff["program_gate"]
-    lifecycle = PostgresLifecycleRepository(handoff["connect"], tenant_id=handoff["tenant"])
-    actions = ("pause_admission", "activate_target", "commit_route")
-    with lifecycle.transaction() as conn:
-        conn.execute("SET TRANSACTION READ ONLY")
-        rows = conn.execute("""SELECT fingerprint,command_document,status,revision,observation_document
-            FROM sova_control.effects WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
-              AND command_document->>'action'=ANY(%s::text[]) AND status='confirmed_applied'""",
-                            (handoff["tenant"], handoff["app"], plan.plan_id, list(actions))).fetchall()
-        window = read_handoff_admission_window(conn, plan)
-    assert len(rows) == len(actions)
-    effects = {row[1]["action"]: PostgresEffectJournal._decode(row) for row in rows}
-    availability = handoff["world"]["contract"].document["spec"]["availability"]
-    profile = availability["client_workload_profile"]
-    summary, decision, raw = build_completion_report(
-        reference=reference, plan=plan, workload_profile_digest=profile["sha256"], scheduled=profile["scheduled_requests"],
-        journal=journal, database_readback=database, authority_effects=tuple(effects[action] for action in actions),
-        admission_window=window, availability=availability, fenced_intake=fenced)
-    private_file(Path(directory) / "intake-program-client-report.json", raw.decode())
+    folder, arguments, target_dsn, _ = registration
+    snapshot = folder / "journal.json"
+    frozen = _receipt_command("snapshot-intake-journals", "--output", snapshot,
+                              *(arg for path in journals for arg in ("--journal", path)))
+    sealed_path = folder / "signed.json"
+    signing_key = private_file(folder / "commitment-key", handoff["program_signing_key"].private_bytes_raw().hex())
+    try:
+        sealed = _receipt_command("sign-client-completion", *arguments, "--destination-dsn-file", target_dsn,
+            "--journal-snapshot", snapshot, "--journal-sha256", frozen["journal_sha256"],
+            "--fenced-witness", witness, "--fenced-witness-sha256", witness_pin,
+            "--key-file", signing_key, "--issuer", signer.issuer_id, "--key-id", signer.key_id,
+            "--report-output", Path(directory) / "intake-program-client-report.json", "--output", sealed_path,
+            expected=(0, 3))
+    finally:
+        signing_key.unlink()
+    signed = json.loads(sealed_path.read_bytes())
+    decision = VerificationResult(sealed["verification_result"])
+    artifact = signed["artifact"]
+    summary = artifact["observation"]
+    profile = handoff["world"]["contract"].document["spec"]["availability"]["client_workload_profile"]
 
     live_profile = publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                           and ob.verifier_version != CLIENT_COMPLETION_VERIFIER)
     obligation, = (req.obligation for req in program.requirements
                    if req.obligation.verifier_version == CLIENT_COMPLETION_VERIFIER)
-    artifact = bind_program_observation(program, program.service_contract_digest, obligation.obligation_id,
-                                        summary, run=reference.run)
-
     def submission(document):
         at = datetime.now(UTC) - timedelta(milliseconds=1)
         record = EvidenceRecord("intake-" + uuid4().hex, obligation.obligation_id, obligation.scope,
@@ -116,7 +121,6 @@ def sign_intake_program(handoff, routed, *, journal, database, directory, ca, ce
           httpx.Client(verify=tls, trust_env=False, timeout=5) as api):
         endpoint = origin + url
         headers = issuer.token(handoff["tenant"], "attestor")
-        signed = submission(artifact)
         assert api.post(endpoint, headers=issuer.token(handoff["tenant"], "auditor"), json=signed).status_code == 403
         other_run = artifact | {"run": reference.run | {"run_id": "unregistered-intake-run"}}
         rejected = api.post(endpoint, headers=headers, json=submission(other_run))
@@ -155,6 +159,7 @@ def sign_intake_program(handoff, routed, *, journal, database, directory, ca, ce
              "status": verification["status"], "phase_receipts": verification["phase_receipts"], "summary": summary,
              "signed_submission": signed, "signer_public_key_hex": signer.public_key_hex,
              "published_http_status": 201, "publication_transport": "verified-tls", "different_run_rejected": True,
-             "published_decision": decision.value, "logins_separated": True, "authorizes_execution": False}
+             "published_decision": decision.value, "registered_reader_commands": True,
+             "logins_separated": True, "authorizes_execution": False}
     private_file(Path(directory) / "intake-program-signed-receipt.json", json.dumps(proof, sort_keys=True))
     return proof

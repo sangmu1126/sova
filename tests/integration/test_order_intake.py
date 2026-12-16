@@ -828,9 +828,19 @@ def partitioned_client_evidence(events_dir, *, scope, business, partitions, coun
 @pytest.mark.parametrize("independent", [False, True], ids=["offline-single-server", "logical-independent-servers"])
 def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         postgres_database, intake_roles, tmp_path, request, independent):
-    b = independent_business(postgres_database[0]) if independent else request.getfixturevalue("http_business")
-    strategy = "snapshot-cdc" if independent else "offline-copy"
     program_gate = os.environ.get("SOVA_TEST_INTAKE_PROGRAM_GATE") == "1"
+    cloud_source = cloud_target = None
+    if cloud_pair := os.environ.get("SOVA_TEST_INTAKE_CLOUD_PAIR"):
+        from qualification_workspace_cloud import read_workspace_cloud_peer, require_workspace_cloud_pair
+
+        assert cloud_pair == "1" and independent and program_gate
+        cloud_source = read_workspace_cloud_peer(os.environ["SOVA_TEST_WORKSPACE_CLOUD_SOURCE"], "source")
+        cloud_target = read_workspace_cloud_peer(os.environ["SOVA_TEST_WORKSPACE_CLOUD_TARGET"], "target")
+        require_workspace_cloud_pair(cloud_source, cloud_target)
+        assert "replication_dsn" in cloud_source and "subscription_dsn" in cloud_target
+    b = (independent_business(postgres_database[0], cloud_source=cloud_source, cloud_target=cloud_target)
+         if independent else request.getfixturevalue("http_business"))
+    strategy = "snapshot-cdc" if independent else "offline-copy"
     use_control_pool = independent and not program_gate and os.environ.get("SOVA_TEST_INTAKE_CONTROL_POOL") == "1"
     connect = None
     if use_control_pool:
@@ -877,10 +887,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                             status_pool_connections=4 if split_status and not separate_gateway else 0)
     dispatch, dispatch_role = intake_roles(tenant, run, dispatch=True, capacity=capacity, window=completion_window)
     if program_gate:
+        from qualification_intake_cli import prepare_receipt_registration
         from qualification_intake_program import allow_intake_witness
 
-        observer, role = intake_roles(tenant, run, observe_only=True, capacity=capacity, window=completion_window)
+        _, role = intake_roles(tenant, run, observe_only=True, capacity=capacity, window=completion_window)
         allow_intake_witness(postgres_database[0], role)
+        registration = prepare_receipt_registration(tmp_path, request, postgres_database, b, handoff, role)
     separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
@@ -934,7 +946,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if program_gate:
             from qualification_intake_program import route_intake_program
 
-            return route_intake_program(handoff, observer, wait_for_fenced_order=wait_for_fenced_order)
+            return route_intake_program(handoff, registration, wait_for_fenced_order=wait_for_fenced_order)
         if not use_admin_pool:
             return migrate(postgres_database, handoff, b, route, before=while_fenced, cdc=independent,
                            operation=operation)
@@ -977,7 +989,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     except asyncio.CancelledError:
                         pass
 
-    def observe_independent_client(entry):
+    def observe_independent_client(entry, cutover_future):
         nonlocal linux_clock_evidence, native_affinity
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
@@ -1033,6 +1045,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 release("start.monotonic", time.monotonic() + .25)
             deadline = time.monotonic() + interval * count + 122
             while any(proc.poll() is None for proc, _ in children):
+                if cutover_future.done():
+                    cutover_future.result()
                 if (events_dir / "source-confirmed").exists():
                     before_cutover.set()
                 if (events_dir / "accepted-while-fenced").exists() and route.get() == b["names"]["src"]:
@@ -1102,7 +1116,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         with ThreadPoolExecutor(max_workers=1) as pool:
             changed = pool.submit(cutover)
             if separate_client:
-                timings, final = observe_independent_client(entry)
+                timings, final = observe_independent_client(entry, changed)
             else:
                 timings, final = asyncio.run(observe_users(entry, origin))
             cutover_result = changed.result(timeout=20)
@@ -1256,11 +1270,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if program_gate:
             from qualification_intake_program import sign_intake_program
 
-            signed = sign_intake_program(handoff, cutover_result, journal=journal, database=database, directory=artifact_dir,
+            journals = tuple(events_dir / f"client-{shard}.sqlite" for shard in range(client_count))
+            signed = sign_intake_program(handoff, cutover_result, registration=registration, journals=journals, directory=artifact_dir,
                                          ca=ca, certificate=cert, key=key)
             summary["program_run_verification"] = signed["status"]
             if signed["status"] == "verified":
                 summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)
+    if cloud_pair:
+        summary["cloud_databases"] = {"source": cloud_source["provider"], "target": cloud_target["provider"]}
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         filename = "durable-order-independent-arrivals.json" if independent else "durable-order-arrivals.json"
         path = Path(directory) / filename

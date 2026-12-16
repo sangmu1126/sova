@@ -282,6 +282,8 @@ def main(argv=None):
                         help="Preserve private per-order journal and independent database evidence for this intake run")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
+    parser.add_argument("--intake-cloud-pair", action="store_true",
+                        help="Use run-owned AWS and GCP databases for the signed intake suite")
     parser.add_argument("--intake-linux-client-image",
                         help="Use an immutable local Linux image for the isolated order generators")
     clients = parser.add_mutually_exclusive_group()
@@ -362,6 +364,8 @@ def main(argv=None):
         parser.error("Client evidence capture requires the intake suite with native client processes")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
+    if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
+        parser.error("Cloud intake requires the intake suite and signed program evidence")
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -400,17 +404,19 @@ def main(argv=None):
         destination = aws or gcp
         if destination is None:
             continue
-        if (args.suite != "journey" or not args.journey_haproxy
+        if ((not args.intake_cloud_pair and (args.suite != "journey" or not args.journey_haproxy))
                 or not destination.is_absolute() or destination.exists()
                 or destination.parent.resolve(strict=True) != destination.parent
                 or destination == args.artifacts.resolve()):
-            parser.error("Cloud browser journeys require HAProxy and fresh absolute cloud receipt directories")
+            parser.error("Cloud peers require a browser journey with HAProxy or signed intake and fresh absolute receipt directories")
         clouds[side] = ("aws" if aws else "gcp", destination)
     providers = {provider for provider, _ in clouds.values()}
     if "target" in clouds and (len(providers) != 2 or linux_db
                                or clouds["source"][1] == clouds["target"][1]
-                               or args.journey_case not in ("complete", "failback")):
-        parser.error("A cloud-to-cloud browser journey requires two distinct providers and receipt directories")
+                               or (not args.intake_cloud_pair and args.journey_case not in ("complete", "failback"))):
+        parser.error("A cloud pair requires two distinct providers and receipt directories")
+    if args.intake_cloud_pair and set(clouds) != {"source", "target"}:
+        parser.error("Signed cloud intake requires one AWS peer and one GCP peer")
     if "source" in clouds and "target" not in clouds and not linux_db and not args.journey_online_cdc:
         parser.error("A single cloud source requires the separately configured Linux target")
     if args.journey_allow_temporary_aws_role and "aws" not in providers:
@@ -423,6 +429,7 @@ def main(argv=None):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
     cloud_cdc_pair = set(clouds) == {"source", "target"}
     cloud_cdc_source = set(clouds) == {"source"} and providers == {"aws"}
+    use_cloud_cdc = args.journey_online_cdc or args.intake_cloud_pair
     if args.journey_online_cdc and (args.suite != "journey" or args.journey_case not in ("complete", "failback")
             or not args.journey_haproxy or (clouds and not (cloud_cdc_source or cloud_cdc_pair))
             or linux_db or args.journey_private_managed_peers):
@@ -815,6 +822,21 @@ def main(argv=None):
             "src/sova/adapters/postgres_handoff_authority.py",
             "tests/handoff_support.py", "tests/postgres_fixtures.py",
         ))
+    if args.suite == "intake" and args.intake_program_gate:
+        sources.extend(repo / path for path in (
+            "tests/qualification_intake_cli.py", "tests/qualification_intake_program.py",
+            "tests/integration/test_service_worker.py", "src/sova/qualification/client_completion_runtime.py",
+            "src/sova/qualification/__main__.py", "src/sova/adapters/postgres_readonly.py",
+            "src/sova/adapters/postgres_effects.py", "src/sova/qualification/postgres_orders.py",
+        ))
+    if clouds:
+        sources.extend(repo / "infra/personal-journey" / name for name in (
+            "aws_native_trial.py", "aws_direct_trial.py", "gcp_native_trial.py", "gcp_rke2_canary.py",
+            "gcp_trial_source.py", "qualify_aws_gcp.py", "workspace_source_orders.py",
+        ))
+    if args.intake_cloud_pair:
+        report["runtime"] = "owned AWS and GCP PostgreSQL peers, native control database and local HTTPS applications"
+        sources.append(repo / "tests/qualification_workspace_cloud.py")
     if args.suite == "journey":
         if args.journey_haproxy:
             report["haproxy_binary_sha256"] = args.journey_haproxy_sha256
@@ -832,10 +854,6 @@ def main(argv=None):
             else:
                 target_name = "local Linux VM target" if linux_db else "independent native local PostgreSQL target"
             report["runtime"] = f"owned {source_name} app and PostgreSQL, {target_name}, native control database"
-            sources.extend(repo / "infra/personal-journey" / name for name in (
-                "aws_native_trial.py", "aws_direct_trial.py", "gcp_native_trial.py", "gcp_rke2_canary.py",
-                "gcp_trial_source.py", "qualify_aws_gcp.py", "workspace_source_orders.py",
-            ))
         if args.journey_private_managed_peers:
             report["runtime"] = "owned private RDS and Cloud SQL with a native control database and local HTTPS apps"
             report["external_owned_managed_peers"] = True
@@ -1012,11 +1030,11 @@ def main(argv=None):
 
                 run, token = "workspace-" + uuid4().hex, token_urlsafe(40)
                 for side, (provider, destination) in clouds.items():
-                    publisher = cloud_configs["source"] if args.journey_online_cdc and cloud_cdc_pair and side == "target" else None
+                    publisher = cloud_configs["source"] if use_cloud_cdc and cloud_cdc_pair and side == "target" else None
                     servers[side], cloud_configs[side], cloud_receipts[side] = start_workspace_cloud_peer(
                         root, stack, provider=provider, side=side, artifacts=destination, run=run, token=token,
                         allow_temporary_role=args.journey_allow_temporary_aws_role and provider == "aws",
-                        replication_trial=args.journey_online_cdc and side == "source", publisher_config=publisher,
+                        replication_trial=use_cloud_cdc and side == "source", publisher_config=publisher,
                     )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
@@ -1051,6 +1069,8 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
+                if args.intake_cloud_pair:
+                    local["SOVA_TEST_INTAKE_CLOUD_PAIR"] = "1"
                 if client_cpus:
                     local["SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS"] = ",".join(map(str, client_cpus))
             if args.suite == "authority":
@@ -1557,6 +1577,10 @@ def main(argv=None):
             pause_upper_bound_ms = write_admission_pause_bound_ms((dispatch, confirmation))
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
+            if args.intake_cloud_pair:
+                pair = {side: provider for side, (provider, _) in clouds.items()}
+                report["intake_cloud_databases"] = pair
+                report["passed"] = report["passed"] and proof.get("cloud_databases") == pair
             if args.capture_intake_client_evidence:
                 from sova.qualification.requests import reconcile
 
@@ -1590,6 +1614,7 @@ def main(argv=None):
                 report["intake_program_receipt_sha256"] = sha256(receipt).hexdigest()
                 report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
                 report["intake_program_published_decision"] = signed["published_decision"]
+                report["intake_program_registered_readers"] = signed["registered_reader_commands"] is True
                 report["intake_program_evidence_bound"] = (
                     signed["status"] == proof["program_run_verification"]
                     and signed["plan_sha256"] == raw_program["plan_sha256"] == client_evidence["plan_sha256"]
@@ -1598,6 +1623,7 @@ def main(argv=None):
                     and envelope.evidence.artifact_digest == sha256(observation_text(artifact).encode()).hexdigest()
                     and signed["published_http_status"] == 201 and signed["publication_transport"] == "verified-tls"
                     and signed["different_run_rejected"] is True
+                    and report["intake_program_registered_readers"]
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
                     and signed["published_decision"] == envelope.evidence.result.value
@@ -1631,7 +1657,7 @@ def main(argv=None):
                 }
             report["met_example_budgets"] = bool(
                 report["passed"]
-                and len(stopped) == 3
+                and set(stopped) == expected_local
                 and proof["client_processes"] == intake_clients
                 and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
                 and proof["independent_intake_gateway"] is args.independent_intake_gateway

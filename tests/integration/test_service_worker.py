@@ -191,6 +191,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
                 "route": route, "placement": FixturePlacement(tenant_id, application_id, control_connect=connect)}
         if strategy == "snapshot-cdc":
             resources["source_conninfo"] = business["subscription_conninfo"](names["src"])
+            resources["verify_subscription_source"] = business.get("workspace_cloud_source") is not None
         return resources
 
     adapter_id = world["manifest"].adapter_id

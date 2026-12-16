@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from qualification_runtime import private_file
 from sova.qualification.__main__ import main
 from sova.service.api import create_app
@@ -23,7 +23,7 @@ def _identity(admin, role):
     return {"database_name": filename, "database_oid": oid, "system_identifier": cluster, "reader_role": role}
 
 
-def capture_receipt_program(tmp_path, request, capsys, postgres_database, business, handoff, observer_role):
+def prepare_receipt_registration(tmp_path, request, postgres_database, business, handoff, observer_role):
     folder = tmp_path / "receipt-cli"
     folder.mkdir(mode=0o700)
     dsn = postgres_database[0]
@@ -57,11 +57,21 @@ def capture_receipt_program(tmp_path, request, capsys, postgres_database, busine
     binding = private_file(folder / "run.json", json.dumps(reference.document))
     contract = private_file(folder / "contract.json", handoff["world"]["contract"].canonical)
     registration = private_file(folder / "registration.json", raw_registration)
-    target_dsn = private_file(folder / "target.dsn", make_conninfo(business["admin_dsns"][destination], dbname=destination,
-                                                                 user=reader, password=password))
+    parameters = conninfo_to_dict(business["admin_dsns"][destination])
+    transport = {key: parameters[key] for key in (
+        "host", "hostaddr", "port", "sslmode", "sslrootcert", "connect_timeout",
+    ) if key in parameters}
+    target_dsn = private_file(folder / "target.dsn", make_conninfo(dbname=destination, user=reader,
+                                                                 password=password, **transport))
     arguments = ["--program", str(program_path), "--contract", str(contract), "--run-binding", str(binding),
                  "--read-registration", str(registration), "--read-registration-sha256", sha256(raw_registration.encode()).hexdigest(),
                  "--control-dsn-file", str(tmp_path / observer_role)]
+    return folder, arguments, str(target_dsn), login
+
+
+def capture_receipt_program(tmp_path, request, capsys, postgres_database, business, handoff, observer_role):
+    folder, arguments, target_dsn, login = prepare_receipt_registration(
+        tmp_path, request, postgres_database, business, handoff, observer_role)
     witness = folder / "fenced.json"
     assert main(["capture-fenced-intake", *arguments, "--output", str(witness)]) == 0
     fingerprint = json.loads(capsys.readouterr().out)["fenced_witness_sha256"]
