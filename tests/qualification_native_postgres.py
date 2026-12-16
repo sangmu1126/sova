@@ -316,7 +316,7 @@ def main(argv=None):
     parser.add_argument("--scanner-order-harbor", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
-    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54", "latency-block-54"))
+    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54", "latency-block-54", "accuracy-block-54"))
     parser.add_argument("--audit-age", type=Path)
     parser.add_argument("--audit-age-sha256")
     parser.add_argument("--audit-age-keygen-sha256")
@@ -1309,7 +1309,7 @@ def main(argv=None):
                     classified = json.loads(assessment.read_bytes())
                     proof = classified.get("same_run_quality_evidence") or {}
                     expected_samples, expected_groups = (6, 0) if args.local_model_quality == "english-six" else (54, 12)
-                    expected_quality = "fail" if args.local_model_quality == "latency-block-54" else "pass"
+                    expected_quality = "fail" if args.local_model_quality in ("latency-block-54", "accuracy-block-54") else "pass"
                     report["passed"] = (report["passed"] and proof.get("cases") == expected_samples
                                         and proof.get("verified_group_count") == expected_groups
                                         and proof.get("verification_result") == expected_quality

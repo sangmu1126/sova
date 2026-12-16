@@ -1008,7 +1008,7 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
 
 
 @pytest.mark.postgres_tls
-@pytest.mark.parametrize("profile", ["english-six", "multilingual-54", "latency-block-54"])
+@pytest.mark.parametrize("profile", ["english-six", "multilingual-54", "latency-block-54", "accuracy-block-54"])
 def test_local_model_quality_for_synthetic_ticket_classification(postgres_database, tmp_path, now, profile):
     from math import ceil
     import time
@@ -1046,7 +1046,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
                       for label, examples in labels.items() for text in examples)
         prefix = ("Classify the support ticket. login = cannot access account. billing = charges, invoices, payments, refunds. "
                   "other = everything else. Reply with exactly one lowercase label. Ticket: ")
-        required_correct = 45
+        required_correct = len(cases) if profile == "accuracy-block-54" else 45
         thresholds = {locale: 15 for locale in MULTILINGUAL_TICKETS}
         thresholds.update({f"{locale}-{label}": 4 for locale, labels in MULTILINGUAL_TICKETS.items() for label in labels})
     dataset = hashlib.sha256(json.dumps({"instructions": prefix, "cases": cases},
@@ -1156,6 +1156,9 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     if profile == "latency-block-54":
         assert not accepted and quality_proof["verification_result"] == "fail"
         assert quality_proof["longest_case_ms"] > maximum_case_ms
+    elif profile == "accuracy-block-54":
+        assert not accepted and quality_proof["verification_result"] == "fail"
+        assert quality_proof["correct"] < required_correct and quality_proof["longest_case_ms"] <= maximum_case_ms
     else:
         assert accepted and quality_proof["verification_result"] == "pass"
 
