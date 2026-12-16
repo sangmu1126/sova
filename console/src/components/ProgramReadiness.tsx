@@ -268,6 +268,8 @@ export function ProgramReadiness({
                             {req.proof.telemetry_window
                               .maximum_sample_gap_ms !== undefined &&
                               ` · 허용 ${req.proof.telemetry_window.maximum_sample_gap_ms.toLocaleString("ko-KR")}ms`}
+                            {req.proof.telemetry_window.require_success_only &&
+                              " · 2xx 이외 응답 0건"}
                           </small>
                         )}
                         {current && req.proof?.azure_blob_parity && (

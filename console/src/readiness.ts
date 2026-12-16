@@ -35,6 +35,7 @@ interface TelemetryWindowProof {
   ended_at: string;
   minimum_successes: number;
   maximum_sample_gap_ms?: number;
+  require_success_only?: true;
   environments: {
     environment_id: string;
     sampled_successes: number;
@@ -366,6 +367,7 @@ function telemetryWindow(value: unknown, observed: number) {
     ended_at,
     minimum_successes,
     maximum_sample_gap_ms,
+    require_success_only,
     environments,
   } = value;
   if (
@@ -390,6 +392,7 @@ function telemetryWindow(value: unknown, observed: number) {
     end <= observed &&
     end - start >= 2000 &&
     end - start <= 30000 &&
+    (require_success_only === undefined || require_success_only === true) &&
     (maximum_sample_gap_ms === undefined ||
       (typeof maximum_sample_gap_ms === "number" &&
         Number.isSafeInteger(maximum_sample_gap_ms) &&
