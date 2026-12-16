@@ -59,6 +59,7 @@ def test_trial_refuses_a_different_instance_or_price(sources):
         run | {"observed_instance_type": "unregistered"},
         run | {"local_access_key_absent": False},
         run | {"remote_exit_code": 1},
+        run | {"purpose": "workspace-journey", "aws_source_ready": True},
     ):
         with pytest.raises(ContractError):
             aws.estimate(candidate, prices, observed=now, now=now)
@@ -67,5 +68,6 @@ def test_trial_refuses_a_different_instance_or_price(sources):
     with pytest.raises(ContractError, match="exact AWS public usage rate"):
         aws.estimate(run, prices, observed=now, now=now)
     legacy = run | {"purpose": "workspace-journey", "aws_source_ready": True}
+    del legacy["requested_instance_type"], legacy["observed_instance_type"]
     estimate = aws.estimate(legacy, prices, observed=now, now=now)
     assert estimate["configured_footprint"]["t3_small_linux_shared"] == 1

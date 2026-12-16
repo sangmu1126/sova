@@ -95,6 +95,9 @@ def flat_rate(name, entries, *, began, observed, instance_type=DEFAULT_INSTANCE_
 def estimate(run, price_records, *, observed, now):
     if type(run) is not dict:
         raise ContractError("The cleaned personal AWS trial is required")
+    has_instance_claim = "requested_instance_type" in run or "observed_instance_type" in run
+    if has_instance_claim and run.get("purpose") != "isolated-native-order-arrivals":
+        raise ContractError("An explicit instance type requires the measured native trial receipt")
     instance_type = DEFAULT_INSTANCE_TYPE
     if run.get("scope") == "direct-private-order-canary":
         expected_instance = run.get("peer_instances", {}).get("aws", "")
