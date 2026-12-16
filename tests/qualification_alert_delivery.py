@@ -366,7 +366,8 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                 notices = delivery_attempts(evidence, alert_name)
                 relevant = [(row["status"], row["http_status"]) for row in notices]
                 if notices and receiver_restarted_at is None:
-                    assert relevant == [("firing", 503)] and notices[0]["new_receipt"] and notices[0]["stored"]
+                    assert all(attempt == ("firing", 503) for attempt in relevant)
+                    assert notices[0]["new_receipt"] and notices[0]["stored"]
                     started_at = "{{.State.StartedAt}}"
                     before = docker("inspect", "--format", started_at, receiver).stdout.strip()
                     docker("restart", "--time", "1", receiver)
@@ -408,24 +409,29 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                     saw_firing |= selected == "firing"
                     if attachments:
                         assert all(item["name"] != HEALTH_ALERTS[0] for item in projected["active"])
-                if relevant[:3] != [("firing", 503), ("firing", 204), ("resolved", 204)] or not saw_firing:
+                acknowledged = [row for row in notices if row["http_status"] == 204]
+                if [row["status"] for row in acknowledged] != ["firing", "resolved"] or not saw_firing:
                     time.sleep(2)
                     continue
+                retry, resolved = acknowledged
                 if paired:
                     after_resolution = ("paired_observations" in result and sampled_source is not None
-                        and sampled_at >= notices[2]["observed_at"]
+                        and sampled_at >= resolved["observed_at"]
                         and all(item["name"] != alert_name for item in sampled_source["active"]))
                 else:
                     after_resolution = (projected["evaluation"] == "observed" and selected is None
-                                        and at >= notices[2]["observed_at"])
+                                        and at >= resolved["observed_at"])
                 if after_resolution:
-                    first, retry, resolved = notices[:3]
+                    first = notices[0]
                     assert first["observed_at"] < receiver_restarted_at < retry["observed_at"]
                     assert first["incident_id"] == retry["incident_id"] == resolved["incident_id"]
                     assert first["delivery_id"] == retry["delivery_id"] != resolved["delivery_id"]
-                    assert [row["new_receipt"] for row in (first, retry, resolved)] == [1, 0, 1]
-                    assert all(row["stored"] for row in (first, retry, resolved))
-                    result["delivery"] = relevant
+                    assert first["http_status"] == 503 and first["new_receipt"] == resolved["new_receipt"] == 1
+                    assert all(row["stored"] for row in notices)
+                    assert all(not row["new_receipt"] and row["delivery_id"] == first["delivery_id"] for row in notices[1:-1])
+                    assert notices[-1]["sequence"] == resolved["sequence"]
+                    result["delivery"] = relevant[:1] + relevant[-2:]
+                    result["delivery_attempts"] = relevant
                     result["receiver_restart"] = {"firing_receipt_survived": True, "retry_added_receipt": False,
                                                   "resolved_receipt_stored": True}
                     result["scoped_api_firing_seen"] = saw_firing

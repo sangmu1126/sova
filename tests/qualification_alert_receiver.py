@@ -13,7 +13,7 @@ from time import time
 
 
 DATABASE = Path("/proof/notifications.sqlite")
-FAIL_FIRST_REPLY = ("SovaSampledHealthErrors", "SovaSampledAttachmentErrors")
+RESTART_ALERTS = ("SovaSampledHealthErrors", "SovaSampledAttachmentErrors")
 
 
 def initialize_receipts():
@@ -29,12 +29,12 @@ def initialize_receipts():
     DATABASE.chmod(0o600)
 
 
-def commit_notification(row):
+def commit_notification(row, *, reopened):
     with closing(sqlite3.connect(DATABASE)) as database, database:
         database.execute("PRAGMA synchronous=FULL")
         addition = database.execute("INSERT INTO receipts VALUES (?) ON CONFLICT DO NOTHING", (row["delivery_id"],))
         new_receipt = addition.rowcount == 1
-        lost_reply = new_receipt and row["status"] == "firing" and row["alert"] in FAIL_FIRST_REPLY
+        lost_reply = not reopened and row["status"] == "firing" and row["alert"] in RESTART_ALERTS
         http_status = 503 if lost_reply else 204
         database.execute("""INSERT INTO attempts (delivery_id,incident_id,status,environment,alert,resource,observed_at,http_status,new_receipt)
             VALUES (:delivery_id,:incident_id,:status,:environment,:alert,:resource,:observed_at,:http_status,:new_receipt)""",
@@ -95,14 +95,16 @@ class Receiver(BaseHTTPRequestHandler):
         except (AssertionError, KeyError, TypeError, ValueError):
             self.send_error(400)
             return
-        self.send_response(commit_notification(row))
+        self.send_response(commit_notification(row, reopened=self.server.receipts_reopened))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
 
 if __name__ == "__main__":
+    reopened = DATABASE.exists()
     initialize_receipts()
     server = HTTPServer(("0.0.0.0", 9443), Receiver)
+    server.receipts_reopened = reopened
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain("/tls/receiver.pem", "/tls/receiver.key")
