@@ -11,6 +11,10 @@
 | AI 에이전트·샌드박스 | 재검사한 주문 이미지의 패치를 로컬 모델이 선택했고, 실제 Harbor의 분리 검증기가 내보낸 파일을 확인했다. 별도 로컬 TLS PostgreSQL 시험에서는 더 최신의 검사가 `UNKNOWN`이면 이전 `PASS` 읽기와 새 제출을 거부했다. 통제된 이미지 관측을 사용한 통합 시험 12개가 통과했다. [Harbor 후보와 실행 이미지 대조](../design/sandbox.md#이전-계획에-등록한-harbor-후보와-실행-이미지-대조) | 고객 업무 변경의 실제 리허설과 별도 승인, 목적지 실행 이미지의 일치를 같은 계획에서 확인한다. |
 | 비용·횡단 관측 | 실제 mTLS Prometheus를 이전 활성화 조건과 연결했다. 실제 사설 TLS API·PostgreSQL에서 같은 계획의 합성 견적을 제출하고 재제출 영수증을 대조했다. 개인 AWS 읽기에서 비용 할당 태그가 활성 상태가 아니었고 개인 GCP에서는 청구 내보내기 데이터셋을 확인하지 못했다. [관측과 청구 확인](../design/observability-cost.md) | 같은 고객·앱·기간의 제공자별 실제 청구와 전력 계측, 외부 경보 전달·보존을 대조한다. |
 
+## 공급자 비밀의 회전과 목적지 객체 교체 확인
+
+`77e86a4`의 전용 kind와 실제 개인 AWS Secrets Manager·GCP Secret Manager를 사용했다. 합성 비밀의 이전, 회전 뒤 재복사, 별도 비밀 접근 거부를 포함해 7개를 통과했다. AWS에서는 조회 도중 비밀의 값은 유지한 채 버전을 교체했다. 이전 대조는 `UNKNOWN`으로 바뀌었고 두 번째 정상 대조에서 일치했다. 같은 이름으로 만든 새 Kubernetes Secret에 기존 UID를 사용한 쓰기는 거부됐다. 합성 비밀의 값은 판정 근거에 포함되지 않았다. 전용 kind와 로컬 kubeconfig를 삭제했고 실행 라벨을 사용해 AWS·GCP의 활성 시험 비밀이 0개임을 확인했다. `owned-provider-secret-handoff/results.xml`의 SHA-256은 `29f23973376aa9f768c6f8d34844e708ac42357e9bf0ef1886d3886003b5eae7`다.
+
 ## 실제 복구와 승인 API 제출
 
 고정본 `4616e0d`의 시험에서 업무 행 2건을 복구하고 목표 시점 이후의 1건을 제외했다. 제어 서버는 감사 조회자의 제출을 거부했고 검증자 제출을 `201`로 받았다. 동일 보고서 재제출의 응답을 대조했다. 보존본 복구를 시작한 시점부터 검증을 마치기까지의 상한은 6,233ms이며, 요구 원본 시점과 복구 시점의 차이 상한은 3ms다. 로컬 저장소 컨테이너와 볼륨, 시험 DB 정리를 확인했다.
@@ -302,6 +306,12 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 동일 인스턴스 CloudWatch에서 5분 CPU 크레딧 잔고는 0.000에서 0.031 사이였다. 09:45 KST 구간의 CPU 사용률 평균은 20.00%로 이 인스턴스의 기준값과 일치했다. 크레딧 한도와 시험 부하 사이의 연관 정황이며 단일 병목 판정은 보류한다. `ffcdf71`의 한정된 비버스트 `c7i.large` 시험 선택지는 동일한 입출력·간격·합격 기준을 비교하기 위한 것이다. 서울 공개 컴퓨팅 단가는 시간당 `USD 0.1008`이며 용량·청구액은 실제 시험 후 확인한다. 기존 전용 EC2와 부속 자원, 시험 서버 DB 파일과 로컬 임시 키는 회수했다. [AWS CPU 크레딧과 기준 사용률](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) · [CloudWatch CPU 크레딧](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-monitoring-cpu-credits.html)
 
 `aws-native-intake-retry`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `8a33bee27017f809dcb190c86e87c5520cf6c7ce3d64ea7c3a0a0f87d9753e94`, `c339303b2efda718970a18cc2acc98c48248f90089f10c0afed4a5c8c7f0b2b9`, `70d192adb1b39631c47b9d6ecd93bc541f12637353db6f2ed92e0768c516e10b`다. `aws-native-cloudwatch-readback`의 `CPUCreditBalance.json`, `CPUUtilization.json` SHA-256은 각각 `2ff5cc499530b9d405d00c84a45bebe6dfdbe8db1dea27d5758eb6dda3e0cca6`, `ba16fff1b946fd6b5f23599d0d0bb82ac09d2513accc68f612d05ec1ea30b713`이다.
+
+## 최근 로컬 지속 부하와 접수 상한 변경
+
+`eac641f5`의 독립 Mac TLS PostgreSQL에서 250ms 간격으로 예약한 3,600건은 모두 전송 기한 내에 발행됐고 접수·완료·영수증이 일치했다. 업무 쓰기 접수 정지의 관측 상한은 550ms였다. 125ms 간격의 별도 실행도 3,600건의 접수와 완료, 독립 DB의 주문 금액·영수증이 모두 맞았다. 최초 전송 7건이 기한을 넘겨 해당 실행은 부하 기준을 통과하지 못했다. 관측 상한은 478ms였다. 두 시험의 전용 DB를 제거했다. `repeat-native-after-replication-catalog`의 `sustained/run.json`과 `sustained-high/run.json` SHA-256은 각각 `79e57132b7f29786732478372c8de50d7f7469f1fb2291a5c80d0d738f8db2f9`, `040050e16edb8502f09d81c1ad669ad988d72bfd8bcccaf469efd9120dd11cd8`다.
+
+`f5b2e43`과 후속 `850782e`는 접수 때마다 주문을 훑어 세던 일을 주문과 같은 트랜잭션의 집계로 바꿨다. 첫 검증에서 권한을 회수한 호출의 거부 사유와 시험 SQL 인자 형식에 문제가 있어 수정했다. 전용 TLS PostgreSQL 재시험 12개를 통과했다. 이전 스키마의 실제 행을 보존한 전환, 동일 주문 재제출, 등록 용량과 4,096건 상한, 한도를 넘는 배치의 전체 롤백, 다른 실행 조회 거부, 트리거 중단 시 접수 거부를 확인했다. `intake-counter-postgres-retry/status/run.json`의 SHA-256은 `b2f00e6f82697141de711043f7e5fa19495fac33e979bb7a700c4e3611ecfada`다. 이 변경이 지속 부하에 미치는 영향은 별도 측정한다.
 
 ## 독립 온프레미스 VM의 사전 인수
 
