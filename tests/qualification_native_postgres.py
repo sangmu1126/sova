@@ -388,10 +388,12 @@ def main(argv=None):
             or not args.journey_private_managed_peers.is_absolute()
             or not args.journey_private_managed_peers.is_file()):
         parser.error("Owned managed peers require the complete failback journey and its dedicated HAProxy")
+    cloud_cdc_pair = set(clouds) == {"source", "target"} and clouds["source"][0] == "aws" and clouds["target"][0] == "gcp"
+    cloud_cdc_source = set(clouds) == {"source"} and providers == {"aws"}
     if args.journey_online_cdc and (args.suite != "journey" or args.journey_case not in ("complete", "failback")
-            or not args.journey_haproxy or (clouds and (set(clouds) != {"source"} or providers != {"aws"}))
+            or not args.journey_haproxy or (clouds and not (cloud_cdc_source or cloud_cdc_pair))
             or linux_db or args.journey_private_managed_peers):
-        parser.error("Online CDC requires a native local target and local or dedicated AWS source with HAProxy")
+        parser.error("Online CDC requires HAProxy and a native local target or a dedicated AWS to GCP pair")
     linux_app = None
     if args.journey_linux_app_build:
         if not linux_db:
@@ -972,10 +974,11 @@ def main(argv=None):
 
                 run, token = "workspace-" + uuid4().hex, token_urlsafe(40)
                 for side, (provider, destination) in clouds.items():
+                    publisher = cloud_configs["source"] if args.journey_online_cdc and cloud_cdc_pair and side == "target" else None
                     servers[side], cloud_configs[side], cloud_receipts[side] = start_workspace_cloud_peer(
                         root, stack, provider=provider, side=side, artifacts=destination, run=run, token=token,
                         allow_temporary_role=args.journey_allow_temporary_aws_role and provider == "aws",
-                        replication_trial=args.journey_online_cdc,
+                        replication_trial=args.journey_online_cdc and side == "source", publisher_config=publisher,
                     )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
@@ -1122,6 +1125,9 @@ def main(argv=None):
                     if clouds:
                         report["aws_scoped_cdc_reader_verified"] = journey.get("aws_scoped_cdc_reader_verified") is True
                         browser_verified &= report["aws_scoped_cdc_reader_verified"]
+                    if cloud_cdc_pair:
+                        report["gcp_private_subscription_confirmed"] = journey.get("gcp_private_subscription_confirmed") is True
+                        browser_verified &= report["gcp_private_subscription_confirmed"]
                 report["durable_order_sha256"] = sha256(json.dumps(durable, sort_keys=True).encode()).hexdigest()
                 if args.journey_haproxy:
                     restarts = {"complete": ["target"], "unknown": ["source"], "failback": ["target", "source"]}

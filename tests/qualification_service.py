@@ -253,7 +253,8 @@ class ServiceJourney:
                         "tables": TABLES, "schema_sql": SCHEMA, "probe_insert": PROBE_INSERT,
                         "route": self.route, "placement": FixturePlacement(tenant, application, control_connect=self.connect)}
                 if self.forward_cdc and not reverse:
-                    resources["source_conninfo"] = b["replication_conninfo"](resources["source_db"])
+                    subscription = b.get("subscription_conninfo") or b["replication_conninfo"]
+                    resources["source_conninfo"] = subscription(resources["source_db"])
                 return resources
             return for_service
         forward_id = self.world["manifest"].adapter_id

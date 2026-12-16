@@ -171,8 +171,9 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
     placement = os.environ.get("SOVA_TEST_WORKSPACE_INDEPENDENT_PLACEMENT") == "1"
     cdc = os.environ.get("SOVA_TEST_WORKSPACE_ONLINE_CDC") == "1"
     if cdc:
-        assert separate_databases and outcome in ("complete", "failback") and not any((cloud_target, managed_path, linux))
+        assert separate_databases and outcome in ("complete", "failback") and not any((managed_path, linux))
         assert cloud is None or (cloud["provider"] == "aws" and "replication_dsn" in cloud)
+        assert cloud_target is None or (cloud_target["provider"] == "gcp" and "subscription_dsn" in cloud_target)
     if placement:
         assert outcome == "complete" and cloud is None and cloud_target is None
     if cloud:
@@ -303,6 +304,13 @@ def test_browser_registers_compiles_independently_approves_and_observes_real_eff
                     stop_before_stabilization=outcome == "failback")
                 if cdc:
                     report["online_sync"] = observe_online_catchup(business, worker, h.route, client)
+                    if cloud_target:
+                        source, target = (business["names"][side] for side in ("src", "tgt"))
+                        with business["connect"](target) as connection:
+                            registered, = connection.execute("SELECT subconninfo=%s FROM pg_subscription WHERE subname=%s",
+                                (cloud_target["subscription_dsn"], replication_name(source, target))).fetchone()
+                        assert registered is True
+                        report["gcp_private_subscription_confirmed"] = True
                 if placement:
                     worker.wait(lambda: any(e.get("event") == "drive_returned" and e.get("state") == "SOURCE_ACTIVE"
                                             for e in worker.events()))

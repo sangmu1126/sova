@@ -2,7 +2,7 @@ import json
 
 import pytest
 from psycopg.conninfo import make_conninfo
-from qualification_workspace_cloud import read_workspace_cloud_peer
+from qualification_workspace_cloud import read_workspace_cloud_peer, require_workspace_cloud_pair
 
 
 def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path):
@@ -39,3 +39,31 @@ def test_cloud_replication_receipt_accepts_only_a_private_scoped_source(tmp_path
     passfile.write_text(expected_passfile + "other.example:15432:postgres:postgres:extra\n")
     with pytest.raises(ValueError, match="only the registered"):
         read()
+
+
+def test_gcp_subscription_uses_only_the_aws_peers_registered_loopback_relay(tmp_path):
+    ca = tmp_path / "target-ca.pem"
+    ca.write_text("fixture CA")
+    config = {"provider": "gcp", "tenant": "personal", "run": "workspace-" + "1" * 32,
+        "database": "target_orders", "role": "orders_user", "password": "a" * 40, "app_token": "b" * 40,
+        "app_port": 18080, "app_name": "target.example", "app_ca": str(ca), "app_digest": "sha256:" + "1" * 64}
+    source = config | {"provider": "aws", "database": "source_orders", "password": "s" * 40,
+        "app_port": 18081, "app_name": "source.example", "app_ca": str(tmp_path / "source-ca.pem"),
+        "replication_dsn": make_conninfo(host="db.source.example", hostaddr="127.0.0.1", dbname="source_orders")}
+    settings = {"host": "db.source.example", "hostaddr": "127.0.0.1", "port": 15443, "dbname": "source_orders",
+        "user": "sova_trial_replica", "passfile": "/etc/sova-pg/replication.pgpass", "sslmode": "verify-full",
+        "sslrootcert": "/etc/sova-pg/replication-ca.pem", "connect_timeout": 5}
+    receipt = tmp_path / "cloud-target.json"
+    receipt.touch(mode=0o600)
+
+    def read(**params):
+        receipt.write_text(json.dumps(config | {"subscription_dsn": make_conninfo(**(settings | params))}))
+        return read_workspace_cloud_peer(receipt, "target")
+
+    require_workspace_cloud_pair(source, read())
+    with pytest.raises(ValueError, match="reach the enrolled publisher"):
+        require_workspace_cloud_pair(source, read(host="other.example"))
+    for changed in ({"hostaddr": "192.0.2.33"}, {"port": 5432}, {"password": "inline"}, {"sslmode": "require"},
+                    {"dbname": "postgres"}, {"user": "postgres"}, {"passfile": "/tmp/other"}):
+        with pytest.raises(ValueError, match="private TLS relay"):
+            read(**changed)

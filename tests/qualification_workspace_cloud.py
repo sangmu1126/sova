@@ -21,7 +21,7 @@ _REPLICATION_ROLE = "sova_trial_replica"
 def read_workspace_cloud_peer(path, side):
     config = json.loads(private_text(path, limit=8192))
     if (side not in {"source", "target"} or type(config) is not dict
-            or set(config) - {"replication_dsn"} != _PEER_FIELDS
+            or set(config) - {"replication_dsn", "subscription_dsn"} != _PEER_FIELDS
             or config["provider"] not in {"aws", "gcp"}
             or config["tenant"] != "personal" or config["database"] != side + "_orders"
             or config["role"] != "orders_user"
@@ -51,6 +51,15 @@ def read_workspace_cloud_peer(path, side):
         prefix = f"{hostname}:{port}:{config['database']}:{_REPLICATION_ROLE}:"
         if not row.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", row.removeprefix(prefix)):
             raise ValueError("The passfile must contain only the registered logical reader")
+    if "subscription_dsn" in config:
+        parameters = conninfo_to_dict(config["subscription_dsn"])
+        hostname = parameters.pop("host", "")
+        expected = {"hostaddr": "127.0.0.1", "port": "15443", "dbname": "source_orders", "user": _REPLICATION_ROLE,
+                    "sslmode": "verify-full", "connect_timeout": "5", "sslrootcert": "/etc/sova-pg/replication-ca.pem",
+                    "passfile": "/etc/sova-pg/replication.pgpass"}
+        if ((config["provider"], side) != ("gcp", "target") or parameters != expected
+                or not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname)):
+            raise ValueError("The subscriber must use the enrolled publisher's private TLS relay")
     return config
 
 
@@ -60,6 +69,10 @@ def require_workspace_cloud_pair(source, target):
     if (source is None or target is None or any(source[key] != target[key] for key in shared)
             or any(source[key] == target[key] for key in distinct)):
         raise ValueError("Two independent cloud peers of one workspace run are required")
+    reader, subscriber = source.get("replication_dsn"), target.get("subscription_dsn")
+    if ((reader is None) != (subscriber is None) or (reader is not None
+            and conninfo_to_dict(reader)["host"] != conninfo_to_dict(subscriber)["host"])):
+        raise ValueError("The independently registered subscriber must reach the enrolled publisher")
 
 
 def _private_file(path, value):
@@ -70,15 +83,16 @@ def _private_file(path, value):
 
 
 def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, token, allow_temporary_role=False,
-                               replication_trial=False):
+                               replication_trial=False, publisher_config=None):
     if (provider not in {"aws", "gcp"} or side not in {"source", "target"}
             or (allow_temporary_role and provider != "aws")
-            or (replication_trial and (provider, side) != ("aws", "source"))):
+            or (replication_trial and (provider, side) != ("aws", "source"))
+            or (publisher_config is not None and (provider, side) != ("gcp", "target"))):
         raise ValueError("A registered personal cloud peer and scoped access method are required")
     infrastructure = Path(__file__).resolve().parents[1] / "infra/personal-journey"
     sys.path.insert(0, str(infrastructure))
     try:
-        from gcp_rke2_canary import TENANT
+        from gcp_rke2_canary import TENANT, ReplicationPublisher
         if provider == "aws":
             from aws_native_trial import aws_order_source as start
         else:
@@ -87,6 +101,18 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
         sys.path.remove(str(infrastructure))
 
     options = {"allow_temporary_role": allow_temporary_role, "replication_trial": replication_trial} if provider == "aws" else {}
+    publisher = None
+    if publisher_config is not None:
+        registered = read_workspace_cloud_peer(publisher_config, "source")
+        if ((registered["run"], registered["app_token"], registered["tenant"]) != (run, token, TENANT)
+                or "replication_dsn" not in registered):
+            raise ValueError("The GCP subscriber requires the exact enrolled AWS peer in the same run")
+        binding = conninfo_to_dict(registered["replication_dsn"])
+        passfile = private_text(binding["passfile"], limit=512).rstrip("\n")
+        host, port, db = (binding[field] for field in ("host", "port", "dbname"))
+        secret = passfile.removeprefix(f"{host}:{port}:{db}:{_REPLICATION_ROLE}:")
+        publisher = ReplicationPublisher(host, db, int(port), private_text(binding["sslrootcert"], limit=16384).encode(), secret)
+        options["publisher"] = publisher
     cloud, receipt = stack.enter_context(start(artifacts, run=run, tenant=TENANT, token=token, side=side, **options))
     if not receipt.get(f"{provider}_{side}_ready"):
         raise RuntimeError("The run-owned cloud database did not prove readiness")
@@ -110,6 +136,8 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
             sslmode="verify-full", sslrootcert=str(ca.resolve()), passfile=str(passfile.resolve()), connect_timeout=5,
             options="-c row_security=off",
         )
+    if publisher is not None:
+        document["subscription_dsn"] = publisher.conninfo()
     config = _private_file(root / f"cloud-{side}.json", json.dumps(document))
     read_workspace_cloud_peer(config, side)
     return dsn, config, receipt

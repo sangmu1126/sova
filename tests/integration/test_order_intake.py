@@ -1257,11 +1257,15 @@ def independent_business(control_dsn, *, cloud_source=None, cloud_target=None):
             return cloud_source["replication_dsn"]
         return make_conninfo(os.environ["SOVA_TEST_POSTGRES_REPLICATION_CONNINFO"], dbname=database, user=reader)
 
+    def subscription(database):
+        assert database == names["src"]
+        return cloud_target["subscription_dsn"] if cloud_target else replication(database)
+
     replication_role = ("sova_trial_replica" if "replication_dsn" in cloud_source else None) if cloud_source else reader
     return {"names": names, "app": app, "batch": batch, "connect": connect, "connect_as": connect_as,
             "admin_dsns": hosts, "role_passwords": passwords, "database_role_passwords": database_passwords,
             "workspace_cloud_source": cloud_source, "workspace_cloud_target": cloud_target,
-            "replication_conninfo": replication, "replication_role": replication_role}
+            "replication_conninfo": replication, "subscription_conninfo": subscription, "replication_role": replication_role}
 
 
 def test_independent_intake_survives_a_tls_logical_handoff_and_source_shutdown(

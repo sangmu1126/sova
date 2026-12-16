@@ -211,10 +211,14 @@ class WorkerProcess:
         if database_dsns is None or business_dsn is not None:
             shared_dsn = business_dsn or h.business["dsn"]
             database_dsns = dict.fromkeys(names.values(), shared_dsn)
+        replication = None
+        if forward_cdc:
+            subscription = h.business.get("subscription_conninfo") or h.business["replication_conninfo"]
+            replication = subscription(names["src"])
         connections = private_file(h.directory / (label + ".dsns"), json.dumps({
             "databases": database_dsns, "passwords": h.business.get("role_passwords", {}),
             "database_passwords": h.business.get("database_role_passwords", {}),
-            "source_replication_conninfo": h.business["replication_conninfo"](names["src"]) if forward_cdc else None,
+            "source_replication_conninfo": replication,
         }))
         if reverse:
             names["src"], names["tgt"] = names["tgt"], names["src"]
