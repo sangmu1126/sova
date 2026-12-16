@@ -1,8 +1,66 @@
 import json
+from pathlib import Path
 
 import pytest
 from psycopg.conninfo import make_conninfo
-from qualification_workspace_cloud import read_workspace_cloud_peer, require_workspace_cloud_pair
+from qualification_workspace_cloud import (
+    preflight_workspace_cloud_pair, read_workspace_cloud_peer, require_workspace_cloud_pair,
+)
+
+
+@pytest.mark.parametrize(("source", "target", "allow_temporary", "gcp_error", "aws_mode"), [
+    ("aws", "gcp", False, False, "missing"),
+    ("gcp", "aws", True, False, "temporary_requested"),
+    ("gcp", "aws", True, True, "temporary_requested"),
+])
+def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, source, target, allow_temporary, gcp_error, aws_mode):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "infra/personal-journey"))
+    import aws_native_trial
+    import gcp_native_trial
+
+    observed = []
+
+    class AWS:
+        def __init__(self, directory, run_id, profile):
+            assert directory == tmp_path and len(run_id) == 12 and profile == "default"
+
+        def preflight(self):
+            observed.append("aws-image")
+            return {"ImageId": "test-image"}
+
+        def get_eice_role(self):
+            return None
+
+        def inventory(self):
+            return {"instance": [], "volume": []}
+
+    class GCP:
+        def __init__(self, directory, run_id, *, direct, personal_read_quota):
+            assert directory == tmp_path and len(run_id) == 12 and direct and personal_read_quota
+
+        def preflight(self):
+            observed.append("gcp-project")
+            if gcp_error:
+                raise RuntimeError("Private provider response")
+
+    def image(*args, project):
+        assert args == ("compute", "images", "describe", gcp_native_trial.GCE_IMAGE) and project == "debian-cloud"
+        return {"name": gcp_native_trial.GCE_IMAGE, "status": "READY", "architecture": "X86_64"}
+
+    monkeypatch.setattr(aws_native_trial, "AWSPeer", AWS)
+    monkeypatch.setattr(gcp_native_trial, "Source", GCP)
+    monkeypatch.setattr(gcp_native_trial, "cloud", image)
+    providers = {"source": source, "target": target}
+    findings = preflight_workspace_cloud_pair(tmp_path, providers, allow_temporary_aws_role=allow_temporary)
+    results = {entry["provider"]: entry for entry in findings.values()}
+    assert results["aws"] == {"provider": "aws", "access_role": aws_mode, "readback_passed": True,
+                              "ready_to_attempt": allow_temporary}
+    expected_gcp = {"provider": "gcp", "readback_passed": not gcp_error, "ready_to_attempt": not gcp_error}
+    if gcp_error:
+        expected_gcp["error_type"] = "RuntimeError"
+    assert results["gcp"] == expected_gcp
+    assert sorted(observed) == ["aws-image", "gcp-project"]
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("provider", ["aws", "gcp"])

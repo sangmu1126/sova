@@ -1,10 +1,12 @@
-"""Bind the browser qualification only to a server this run creates."""
+"""Bind native qualifications to cloud peers created by the same run."""
 
 import json
 import os
 from pathlib import Path
 import re
+from subprocess import SubprocessError
 import sys
+from uuid import uuid4
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -16,6 +18,7 @@ _PEER_FIELDS = {
     "provider", "tenant", "run", "database", "role", "password", "app_token", "app_port", "app_name", "app_ca", "app_digest",
 }
 _REPLICATION_ROLE = "sova_trial_replica"
+_INFRASTRUCTURE = Path(__file__).resolve().parents[1] / "infra/personal-journey"
 
 
 def read_workspace_cloud_peer(path, side):
@@ -82,14 +85,42 @@ def _private_file(path, value):
     return path
 
 
+def preflight_workspace_cloud_pair(directory, providers, *, allow_temporary_aws_role):
+    if set(providers) != {"source", "target"} or set(providers.values()) != {"aws", "gcp"}:
+        raise ValueError("Cloud preflight requires both registered providers")
+    sys.path.insert(0, str(_INFRASTRUCTURE))
+    try:
+        from aws_native_trial import AWSPeer, inspect_aws_order_source
+        from botocore.exceptions import BotoCoreError, ClientError
+        from gcp_native_trial import Source, inspect_gcp_order_source
+    finally:
+        sys.path.remove(str(_INFRASTRUCTURE))
+
+    findings = {}
+    for side, provider in providers.items():
+        result = {"provider": provider}
+        findings[side] = result
+        run_id = uuid4().hex[:12]
+        try:
+            if provider == "aws":
+                _, role = inspect_aws_order_source(AWSPeer(directory, run_id, "default"))
+                mode = "existing" if role else "temporary_requested" if allow_temporary_aws_role else "missing"
+                result.update(access_role=mode, readback_passed=True, ready_to_attempt=mode != "missing")
+            else:
+                inspect_gcp_order_source(Source(directory, run_id, direct=True, personal_read_quota=True))
+                result.update(readback_passed=True, ready_to_attempt=True)
+        except (BotoCoreError, ClientError, OSError, RuntimeError, SubprocessError, ValueError, KeyError) as error:
+            result.update(readback_passed=False, ready_to_attempt=False, error_type=type(error).__name__)
+    return findings
+
+
 def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, token, allow_temporary_role=False,
                                replication_trial=False, publisher_config=None):
     if (provider not in {"aws", "gcp"} or side not in {"source", "target"}
             or (allow_temporary_role and provider != "aws")
             or (replication_trial and side != "source") or (publisher_config is not None and side != "target")):
         raise ValueError("A registered personal cloud peer and scoped access method are required")
-    infrastructure = Path(__file__).resolve().parents[1] / "infra/personal-journey"
-    sys.path.insert(0, str(infrastructure))
+    sys.path.insert(0, str(_INFRASTRUCTURE))
     try:
         from gcp_rke2_canary import TENANT, ReplicationPublisher
         if provider == "aws":
@@ -97,7 +128,7 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
         else:
             from gcp_native_trial import gcp_order_source as start
     finally:
-        sys.path.remove(str(infrastructure))
+        sys.path.remove(str(_INFRASTRUCTURE))
 
     options = {"replication_trial": replication_trial}
     if provider == "aws":
@@ -119,7 +150,8 @@ def start_workspace_cloud_peer(root, stack, *, provider, side, artifacts, run, t
         raise RuntimeError("The run-owned cloud database did not prove readiness")
     dsn = cloud.cli_dsn(side, "postgres")
     with psycopg.connect(dsn) as conn:
-        assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == (True,)
+        if conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() != (True,):
+            raise RuntimeError("The run-owned cloud database must prove TLS on the registered connection")
     ca = _private_file(root / f"cloud-{side}-ca.pem", cloud.ca_pem.decode())
     document = {
         "provider": provider, "tenant": TENANT, "run": run, "database": side + "_orders", "role": cloud.app,

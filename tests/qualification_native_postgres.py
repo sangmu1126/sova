@@ -284,6 +284,8 @@ def main(argv=None):
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
                         help="Use run-owned AWS and GCP databases for the signed intake suite")
+    parser.add_argument("--intake-cloud-preflight-only", action="store_true",
+                        help="Check both signed intake peers before starting any local server or cloud provisioning")
     parser.add_argument("--intake-linux-client-image",
                         help="Use an immutable local Linux image for the isolated order generators")
     clients = parser.add_mutually_exclusive_group()
@@ -366,6 +368,8 @@ def main(argv=None):
         parser.error("The intake program gate requires per-order client evidence")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
         parser.error("Cloud intake requires the intake suite and signed program evidence")
+    if args.intake_cloud_preflight_only and not args.intake_cloud_pair:
+        parser.error("Cloud intake preflight requires the exact signed intake pair")
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -975,6 +979,26 @@ def main(argv=None):
         generated.extend(sorted(path for path in (repo / "console/dist").rglob("*") if path.is_file()))
     report.update(record_sources(repo, sources, generated))
 
+    if args.intake_cloud_pair:
+        from qualification_workspace_cloud import preflight_workspace_cloud_pair
+
+        report["cloud_preflight_only"] = args.intake_cloud_preflight_only
+        pair = {side: provider for side, (provider, _) in clouds.items()}
+        report["intake_cloud_databases"] = pair
+        if not report["source_checkout_mismatches"]:
+            report["cloud_preflight"] = preflight_workspace_cloud_pair(
+                output, pair, allow_temporary_aws_role=args.journey_allow_temporary_aws_role,
+            )
+        report["source_changes_detected"] = changed_sources(repo, report["sources_sha256"], report["source_links_sha256"])
+        findings = report.get("cloud_preflight", {})
+        readback_passed = (set(findings) == set(pair) and all(row["readback_passed"] for row in findings.values()))
+        report["cloud_preflight_ready"] = (readback_passed and not report["source_changes_detected"]
+                                           and all(row["ready_to_attempt"] for row in findings.values()))
+        if args.intake_cloud_preflight_only or not report["cloud_preflight_ready"]:
+            report["passed"] = False
+            (output / "run.json").write_text(json.dumps(report, indent=2) + "\n")
+            return 0 if report["cloud_preflight_ready"] else 1
+
     def interrupt(signum, _frame):
         raise SystemExit(128 + signum)
 
@@ -1578,9 +1602,7 @@ def main(argv=None):
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
             if args.intake_cloud_pair:
-                pair = {side: provider for side, (provider, _) in clouds.items()}
-                report["intake_cloud_databases"] = pair
-                report["passed"] = report["passed"] and proof.get("cloud_databases") == pair
+                report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
             if args.capture_intake_client_evidence:
                 from sova.qualification.requests import reconcile
 

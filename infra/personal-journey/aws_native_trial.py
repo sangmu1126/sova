@@ -47,6 +47,14 @@ def _interrupted(signum, _frame):
     raise KeyboardInterrupt(f"Trial interrupted by signal {signum}")
 
 
+def inspect_aws_order_source(peer):
+    image = peer.preflight()
+    role = peer.get_eice_role()
+    if any(peer.inventory().values()):
+        raise RuntimeError("Fresh AWS trial inventory must be empty")
+    return image, role
+
+
 @contextmanager
 def aws_order_source(directory, *, run, tenant, token, allow_temporary_role=False,
                      replication_trial=False, side="source", publisher=None):
@@ -69,12 +77,9 @@ def _aws_order_source(directory, *, run, tenant, token, allow_temporary_role, re
               "provisioning_started": False, "temporary_role": False, "aws_cleanup_verified": False,
               "started_at": datetime.now(UTC).isoformat()}
     save(record_file, record)
-    image = peer.preflight()
-    existing_role = peer.get_eice_role()
+    image, existing_role = inspect_aws_order_source(peer)
     if not existing_role and not allow_temporary_role:
         raise RuntimeError("Temporary AWS access role was not enabled for this run")
-    if any(peer.inventory().values()):
-        raise RuntimeError("Fresh AWS trial inventory must be empty")
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.replication_trial = replication_trial
     config.workspace_publisher = publisher

@@ -39,6 +39,14 @@ def _interrupted(signum, _frame):
     raise KeyboardInterrupt(f"Trial interrupted by signal {signum}")
 
 
+def inspect_gcp_order_source(peer):
+    peer.preflight()
+    image = cloud("compute", "images", "describe", GCE_IMAGE, project="debian-cloud")
+    if (image.get("name"), image.get("status"), image.get("architecture")) != (GCE_IMAGE, "READY", "X86_64"):
+        raise RuntimeError("Pinned Compute Engine Debian image differs")
+    return GCE_IMAGE
+
+
 @contextmanager
 def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=None, replication_trial=False):
     if (tenant != TENANT or side not in DATABASES or (replication_trial and side != "source") or (publisher is not None
@@ -52,10 +60,7 @@ def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=
               "provisioning_started": False, "gcp_cleanup_verified": False,
               "started_at": datetime.now(UTC).isoformat()}
     save(path, record)
-    peer.preflight()
-    image = cloud("compute", "images", "describe", GCE_IMAGE, project="debian-cloud")
-    if (image.get("name"), image.get("status"), image.get("architecture")) != (GCE_IMAGE, "READY", "X86_64"):
-        raise RuntimeError("Pinned Compute Engine Debian image differs")
+    image = inspect_gcp_order_source(peer)
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.name, config.application, config.token = run, "orders", token
     config.replication_trial = replication_trial
@@ -66,7 +71,7 @@ def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=
     try:
         record["provisioning_started"] = True
         save(path, record)
-        peer.provision(GCE_IMAGE)
+        peer.provision(image)
         instance = json.loads((directory / "status.json").read_text())
         if (instance["phase"], instance["project"], instance["zone"], instance["run_id"]) != (
             "INSTANCE_READY", PROJECT, ZONE, peer.run_id,
