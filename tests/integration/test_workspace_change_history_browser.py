@@ -115,7 +115,8 @@ def register_harbor_browser_fixture(h, registrar, scope, issued_at, valid_until)
             "architecture": artifact.image_architecture, "index": artifact.image_index_digest}
 
 
-def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, http_business, tmp_path):
+@pytest.mark.parametrize("first_upload_overage", [False, True], ids=["completion", "first-upload-overage"])
+def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, http_business, tmp_path, first_upload_overage):
     from dataclasses import replace
     import hashlib
     import json
@@ -140,7 +141,8 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.domain.contracts import ResourceScope
     from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
     from sova.domain.migration_program import (
-        CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation, six_area_program,
+        CLIENT_COMPLETION_METHOD, CLIENT_COMPLETION_VERIFIER, MigrationArea, ProgramRequirement, bind_program_observation,
+        require_program_publication_summary, six_area_program,
     )
     from sova.domain.signed_evidence import VerifierTrust
     from sova.domain.service_contracts import ServiceContract
@@ -149,15 +151,18 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.service.direct_cloud_reads import RATE_PROFILES
 
     h = RuntimeJourney(postgres_database, http_business, tmp_path)
-    h.case_name = "workspace-change-history"
+    h.case_name = "workspace-first-upload-overage" if first_upload_overage else "workspace-change-history"
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
-    visible = artifacts / "change-history-browser"
+    visible = artifacts / ("first-upload-overage-browser" if first_upload_overage else "change-history-browser")
     visible.mkdir(mode=0o700)
     policy = {"probe_sha256": "1" * 64, "window_seconds": 30, "minimum_requests": 40, "latency_ms": 250,
               "maximum_error_ppm": 20_000, "minimum_within_latency_ppm": 950_000, "maximum_traffic_drop_ppm": 200_000}
     document = h.world["contract"].document
     document["spec"]["availability"]["post_change_slo"] = policy
     document["spec"]["security"]["program_gate_required"] = True
+    workload = {"sha256": "b" * 64, "scheduled_requests": 120, "max_first_upload_delay_ms": 125}
+    if first_upload_overage:
+        document["spec"]["availability"]["client_workload_profile"] = workload
     record = ServiceContract.from_document(document)
     registrar = Principal("fixture-bootstrap", h.tenant, frozenset({Role.REGISTRAR}))
     contract = h.plane.register(registrar, "service_contract", h.app, codecs.encode(record), expected_revision=0)
@@ -202,16 +207,23 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                              verifier_version=different_plan.verifier_version, artifact_digest=wrong_digest)
     evidence_store.save_envelope(signer.sign(wrong_evidence, issued_at=at))
     budgets = record.document["spec"]["availability"]
-    complete = bind_program_observation(program, contract.digest, receipt_check.obligation_id, {
+    client_report = {
         "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": budgets["latency_budget_ref"],
         "report_sha256": hashlib.sha256(b"synthetic browser target readback").hexdigest(),
         "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120, "database_reconciled": 120,
         "maximum_completion_ms": 1250, "write_admission_pause_ms": 250,
-    }, run=run)
+    }
+    if first_upload_overage:
+        client_report = {"report_sha256": client_report["report_sha256"], "first_upload_overage": {
+            "workload_profile_sha256": workload["sha256"], "completed_requests": 120, "maximum_delay_ms": 287,
+        }}
+    complete = bind_program_observation(program, contract.digest, receipt_check.obligation_id, client_report, run=run)
     completion_digest = observations.record(h.app, receipt_check.obligation_id, complete)
     measurement = replace(evidence, evidence_id="browser-client-completion",
                           obligation_id=receipt_check.obligation_id, verifier_version=receipt_check.verifier_version,
+                          result=VerificationResult.FAIL if first_upload_overage else VerificationResult.PASS,
                           artifact_digest=completion_digest)
+    require_program_publication_summary(measurement, record.document["spec"], client_report)
     evidence_store.save_envelope(signer.sign(measurement, issued_at=at))
     before = {"environment_id": "aws", "started_at": (at - timedelta(seconds=70)).isoformat(),
               "ended_at": (at - timedelta(seconds=40)).isoformat(), "requests": 100, "errors": 2,
@@ -277,6 +289,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "artifactDigest": artifact_digest,
                       "harbor": harbor,
                       "run": run["run_id"],
+                      "firstUploadOverage": first_upload_overage,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
                       "directory": str(visible)}
@@ -292,7 +305,8 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["history_http_status"] == 200 and report["private_app_absent"]
             assert report["readiness_http_status"] == 200 and report["signed_readiness_visible"]
             assert report["artifact_digest_visible"]
-            assert report["bounded_client_completion_visible"]
+            assert report["bounded_client_completion_visible"] is not first_upload_overage
+            assert report["signed_first_upload_failure_visible"] is first_upload_overage
             assert report["post_change_service_level_visible"]
             assert report["incomplete_run_visible"]
             assert report["unbound_evidence_reason_visible"]

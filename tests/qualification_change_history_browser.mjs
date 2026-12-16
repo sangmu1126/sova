@@ -121,15 +121,26 @@ try {
   const run = region.getByLabel("동일 실행 검증");
   await run.getByText(c.run, { exact: true }).waitFor();
   await run.getByText(/같은 실행의 필수 검증 근거 누락/).waitFor();
-  await region.getByText(/^2 \/ \d+ 검증 통과$/).waitFor();
   await mark("proof-details");
-  await region.locator("article").filter({ has: page.getByRole("heading", { name: "앱·데이터 이전과 복구" }) })
-    .locator("summary").click();
+  const migration = region.locator("article").filter({ has: page.getByRole("heading", { name: "앱·데이터 이전과 복구" }) });
+  await migration.getByText(new RegExp(`^${c.firstUploadOverage ? 1 : 2} / \\d+ 검증 통과$`)).waitFor();
+  await migration.locator("summary").click();
   await region.getByText(/browser-target-http-proof/).waitFor();
-  const measured = region.getByText(/요청 120건 완료/);
-  await measured.waitFor();
-  if (!(await measured.textContent()).includes("1250"))
-    throw new Error("Signed request completion duration was not displayed");
+  const clientReceipt = observation.report.areas.flatMap(area => area.requirements).find(row => row.id === "migration:client-receipts");
+  if (c.firstUploadOverage) {
+    const overage = clientReceipt?.proof?.first_upload_overage;
+    if (clientReceipt?.result !== "fail" || overage?.completed_requests !== 120 || overage.maximum_delay_ms !== 287 ||
+        overage.budget_ms !== 125 || "client_completion" in clientReceipt.proof)
+      throw new Error("Expected the bound failure summary without a completion pass");
+    await migration.getByText(/주문 120건 DB 대조 완료/).waitFor();
+    await migration.getByText(/첫 전송 최장 287ms · 허용 125ms/).waitFor();
+    if (await migration.getByText(/요청 120건 완료/).count()) throw new Error("Failure is shown as a completion pass");
+  } else {
+    const measured = migration.getByText(/요청 120건 완료/);
+    await measured.waitFor();
+    if (clientReceipt?.result !== "pass" || !(await measured.textContent()).includes("1250"))
+      throw new Error("Signed request completion duration was not displayed");
+  }
   await region.getByText(c.artifactDigest, { exact: true }).waitFor();
   const unbound = observation.report.areas.flatMap(area => area.requirements).find(row => row.id === "destination:identity");
   if (unbound?.result !== "unknown" || unbound.reason !== "unverified_evidence_binding" || unbound.proof)
@@ -169,7 +180,8 @@ try {
   await page.getByRole("button", { name: "로그인", exact: true }).waitFor();
   if (await page.getByText(c.event, { exact: true }).count()) throw new Error("History remained after logout");
   console.log(JSON.stringify({ pkce, token_exchanges: tokenExchanges, history_http_status: response.status(),
-    readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true, bounded_client_completion_visible: true,
+    readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true,
+    bounded_client_completion_visible: !c.firstUploadOverage, signed_first_upload_failure_visible: c.firstUploadOverage,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,

@@ -1192,8 +1192,18 @@ def main(argv=None):
             else:
                 case = "workspace-change-history"
                 history = json.loads((output / "change-history-browser/result.json").read_text())
+                failed_upload = output / "first-upload-overage-browser/result.json"
+                failed_history = json.loads(failed_upload.read_text())
+                failed_identity = json.loads((output / "workspace-first-upload-overage-identity.json").read_text())
+                report["first_upload_failure_browser_sha256"] = sha256(failed_upload.read_bytes()).hexdigest()
                 browser_verified = (history["scoped_billing_visible"] is True and history["fixture_billing_exports"] is True
-                                    and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True)
+                                    and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True
+                                    and history["bounded_client_completion_visible"] is True
+                                    and failed_history["signed_first_upload_failure_visible"] is True
+                                    and failed_history["bounded_client_completion_visible"] is False
+                                    and failed_identity["run_id"].startswith("sova-journey-oidc-")
+                                    and failed_identity["authorization_form_ready"] is True
+                                    and failed_identity["container_removed"] and failed_identity["network_removed"])
             identity = json.loads((output / f"{case}-identity.json").read_text())
             report["passed"] = (browser_verified and identity["run_id"].startswith("sova-journey-oidc-")
                                 and identity.get("authorization_form_ready") is True
