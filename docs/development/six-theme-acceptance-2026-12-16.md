@@ -295,6 +295,14 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 
 `0b70904`는 목적지 구독의 원본 접속, 발행·슬롯, 구독 테이블을 하나의 카탈로그 문장에서 읽는다. 출발지 복제 역할의 접속·쓰기 권한도 하나의 문장에서 확인한다. 실제 독립 TLS PostgreSQL 세 곳에서 출발지 발행을 원래 상태로 복원한 뒤에도 목적지 구독에 범위 밖 테이블이 남는 경우를 만들었다. 이때 구독 조회와 자동 해제를 거부했고, 구독 목록을 다시 맞춘 뒤 정상 복제를 완료했다. 원본 DB의 스냅샷 이후 주문이 남았고 복제 객체를 제거했다. `replication-single-snapshot-native/results/run.json`의 SHA-256은 `84773d3e459639389b4587d3da8dc00828d2aa4aa90b5b513b6b7da3c0c25abd`다. 실제 쓰기 정지 시간에 미치는 영향은 별도 반복으로 측정한다.
 
+## 네이티브 EC2 지속 부하의 기준 미달
+
+`0738c4c`를 개인 EC2 `t3.small` Standard와 네이티브 x86_64 Linux, Python 3.13.5, PostgreSQL 17.12로 실행했다. 주문 기능 시험 14개를 통과했다. 125ms 간격의 3,600건 지속 부하에서는 3,448건을 접수했고, 시나리오가 정한 관측 시간 안에 클라이언트가 완료를 확인한 요청은 238건이었다. 독립 DB에 587건이 기록돼 있었다. 계획은 `HANDOFF_COMPLETE`에 도달했지만 부하·영수증 대조·연속성 기준을 충족하지 않아 자격을 발급하지 않았다. 제출 시 대기 시간 초과 538회와 용량 제한 537회가 `503`으로 기록됐다. 위 건수는 재시도를 포함하며, 영구 유실 건수는 이 결과만으로 산정할 수 없다.
+
+동일 인스턴스 CloudWatch에서 5분 CPU 크레딧 잔고는 0.000에서 0.031 사이였다. 09:45 KST 구간의 CPU 사용률 평균은 20.00%로 이 인스턴스의 기준값과 일치했다. 크레딧 한도와 시험 부하 사이의 연관 정황이며 단일 병목 판정은 보류한다. `ffcdf71`의 한정된 비버스트 `c7i.large` 시험 선택지는 동일한 입출력·간격·합격 기준을 비교하기 위한 것이다. 서울 공개 컴퓨팅 단가는 시간당 `USD 0.1008`이며 용량·청구액은 실제 시험 후 확인한다. 기존 전용 EC2와 부속 자원, 시험 서버 DB 파일과 로컬 임시 키는 회수했다. [AWS CPU 크레딧과 기준 사용률](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) · [CloudWatch CPU 크레딧](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-monitoring-cpu-credits.html)
+
+`aws-native-intake-retry`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `8a33bee27017f809dcb190c86e87c5520cf6c7ce3d64ea7c3a0a0f87d9753e94`, `c339303b2efda718970a18cc2acc98c48248f90089f10c0afed4a5c8c7f0b2b9`, `70d192adb1b39631c47b9d6ecd93bc541f12637353db6f2ed92e0768c516e10b`다. `aws-native-cloudwatch-readback`의 `CPUCreditBalance.json`, `CPUUtilization.json` SHA-256은 각각 `2ff5cc499530b9d405d00c84a45bebe6dfdbe8db1dea27d5758eb6dda3e0cca6`, `ba16fff1b946fd6b5f23599d0d0bb82ac09d2513accc68f612d05ec1ea30b713`이다.
+
 ## 독립 온프레미스 VM의 사전 인수
 
 `dfa843a`로 이 Mac에 별도 Debian 13 ARM64 VM을 준비했다. 공식 이미지의 SHA-512를 대조했고 호스트 파일이나 SSH 에이전트를 공유하지 않았다. VM에 주문 앱과 TLS PostgreSQL을 기동했다. 인증서 이름을 검증하는 업무·DB 연결과 양쪽 복제에 사용할 루프백 중계를 확인했다. 시험 VM과 전용 접근 키를 제거했고 AWS 자원을 생성하지 않았다. `independent-lima-preflight/results/result.json`의 SHA-256은 `bc570fcea5828b0b08e87b47690043eb7f12ab18170ec7e67508a2adb446d309`다. [Lima의 전용 VM 설정](https://lima-vm.io/docs/config/plain/) · [Lima 포트 전달 제한](https://lima-vm.io/docs/config/port/)
