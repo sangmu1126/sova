@@ -1279,6 +1279,8 @@ def main(argv=None):
                 report["passed"] = False
         if args.suite == "program" and report["passed"]:
             client_report = output / "independent-program-client-report.json"
+            command_result = (output / "registered-client-command.json").read_bytes()
+            report["registered_client_command_sha256"] = sha256(command_result).hexdigest()
             observation = json.loads((output / "independent-program-client-observation.json").read_text())
             report["program_client_report_sha256"] = sha256(client_report.read_bytes()).hexdigest()
             profile = json.loads(client_report.read_text())["required_workload_profile"]
@@ -1305,6 +1307,10 @@ def main(argv=None):
                     quality_results[label] = sha256(raw).hexdigest()
             report["program_model_quality_results"] = quality_results
             report["passed"] = (counts["tests"] == 13 and counts["skipped"] == 0 and len(quality_results) == 3
+                                and json.loads(command_result) == {"registered_database_and_run": True, "http_status": 201,
+                                    "receipts": 2, "fenced_receipts": 1, "wrong_database_denied": True,
+                                    "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,
+                                    "destination_write_grant_denied": True, "authorizes_execution": False}
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["workload_profile_sha256"] == profile["sha256"]
                                 and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]

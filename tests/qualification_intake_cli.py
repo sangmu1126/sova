@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -78,13 +80,33 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
                "--fenced-witness-sha256", fingerprint, "--key-file", str(key), "--issuer", signer.issuer_id,
                "--key-id", signer.key_id, "--report-output", str(raw), "--output", str(output)]
     destination = business["names"]["tgt"]
+
+    def refused(**replacements):
+        candidate = command.copy()
+        for option, value in replacements.items():
+            candidate[candidate.index("--" + option.replace("_", "-")) + 1] = value
+        assert main(candidate) == 2
+        assert not output.exists() and not raw.exists()
+        assert "unavailable" in capsys.readouterr().err
+
     try:
+        refused(journal_sha256="0" * 64)
+        enrollment = json.loads(Path(arguments[arguments.index("--read-registration") + 1]).read_text())
+        enrollment["destination"]["database_oid"] += 1
+        wrong_database = json.dumps(enrollment)
+        wrong_registration = private_file(folder / "wrong-registration.json", wrong_database)
+        refused(read_registration=str(wrong_registration),
+                read_registration_sha256=sha256(wrong_database.encode()).hexdigest())
+
+        changed = json.loads(witness.read_text())
+        changed["admissions"][0]["amount"] = "99.00"
+        changed_witness = json.dumps(changed)
+        wrong_witness = private_file(folder / "wrong-witness.json", changed_witness)
+        refused(fenced_witness=str(wrong_witness), fenced_witness_sha256=sha256(changed_witness.encode()).hexdigest())
         with business["connect"](destination) as admin:
             admin.execute(sql.SQL("GRANT UPDATE(amount) ON orders TO {}").format(login))
         try:
-            assert main(command) == 2
-            assert not output.exists() and not raw.exists()
-            assert "unavailable" in capsys.readouterr().err
+            refused()
         finally:
             with business["connect"](destination) as admin:
                 admin.execute(sql.SQL("REVOKE UPDATE(amount) ON orders FROM {}").format(login))
@@ -103,3 +125,11 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
         response = api.post(path, headers=issuer.token(handoff["tenant"], "attestor"), json=candidate)
     assert response.status_code == 201, response.text
     assert response.json()["evidence_id"] == result["evidence_id"]
+    if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        observed = candidate["artifact"]["observation"]
+        private_file(Path(directory) / "registered-client-command.json", json.dumps({
+            "registered_database_and_run": True, "http_status": response.status_code,
+            "receipts": observed["database_reconciled"], "fenced_receipts": observed["fenced_intake"]["confirmed"],
+            "wrong_database_denied": True, "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,
+            "destination_write_grant_denied": True, "authorizes_execution": response.json()["authorizes_execution"],
+        }, sort_keys=True))
