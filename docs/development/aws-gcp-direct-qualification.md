@@ -130,6 +130,25 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 양쪽 전용 자원과 키, 전용 DB를 회수했다. 비공개 원문은 `browser-online-aws-gcp-failback-key-retry/results`의 `run.json`과 `workspace-user-journey-failback.json`에 있다. SHA-256은 각각 `2f706b6ad871fd1aa94ab47fdc6dc6e32db2e0e72e062503c1a266ae3eef2e7c`, `c5ef30b80dbce9bd3692283f3ada02d6bea8f87520f26ad7af30eac0ad902b24`다.
 
+## AWS·GCP DB 페어의 서명된 주문 부하 검증
+
+네이티브 검증기의 `--intake-cloud-pair`는 AWS와 GCP에 각각 한 실행 전용 PostgreSQL을 준비한다. 예시에서 AWS가 출발지다. GCP 출발 시험은 출발지와 목적지의 공급자 옵션을 바꿔 새 경로에서 실행한다. 등록한 두 DB가 사설 TLS로 복제하며, 제어 DB와 주문 HTTPS 실행기는 검증 호스트에서 실행된다. 클라우드 애플리케이션 진입점과 복귀는 위 브라우저 검증에서 확인한다.
+
+```bash
+python tests/qualification_native_postgres.py \
+  --postgres-bin "$SOVA_POSTGRES_BIN" --postgres-sha256 "$SOVA_POSTGRES_SHA256" \
+  --initdb-sha256 "$SOVA_INITDB_SHA256" --security-source "$SOVA_PINNED_SECURITY_SOURCE" \
+  --suite intake --profile moderate --independent-intake-gateway \
+  --intake-clients 4 --split-status-pool --batch-intake-status --prewarm-intake-writers \
+  --intake-status-start-delay-ms 62 --capture-intake-client-evidence --intake-program-gate \
+  --intake-cloud-pair --journey-aws-artifacts "$SOVA_TRIAL_DIR/aws" \
+  --journey-target-gcp-artifacts "$SOVA_TRIAL_DIR/gcp" --artifacts "$SOVA_TRIAL_DIR/results"
+```
+
+이 명령은 개인 AWS와 GCP에 과금 자원을 만든다. 두 공급자 자격과 고정 PostgreSQL 도구를 준비한 뒤 기존에 만든 비공개 절대 경로를 `SOVA_TRIAL_DIR`에 지정한다. 공급자 영수증 경로는 실행마다 새로 사용한다. 각 공급자 자원의 부재와 임시 접속 키 회수가 확인돼야 실행기가 성공을 반환한다.
+
+검증기는 쓰기 차단 중 제어 원장의 접수 기록을 읽고, 발행기별 주문 일지와 목적지 DB의 금액·영수증을 독립 조회 계정으로 대조한다. 검증자 서명은 같은 계획의 HTTPS API에 제출된다. 데이터 대조, 등록 실행 결속, 전송·완료·쓰기 정지 예산을 모두 충족해야 통과한다. 이 새 경로의 실제 AWS·GCP 실행은 미확인이다. 위의 기존 브라우저 실행과 증거를 공유하지 않는다.
+
 ## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.
