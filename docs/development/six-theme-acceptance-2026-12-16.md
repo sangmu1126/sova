@@ -499,3 +499,9 @@ AWS→GCE→AWS 복귀 실행의 첫 감사 조회는 AWS 한 건·GCP 네 건�
 `0c1d72f`는 PostgreSQL 발행과 복제 슬롯 조회에 같은 TLS 연결을 사용한다. 두 조회 결과는 매번 대조한다. 전용 TLS DB 시험은 326개 통과·실행 조건에 따른 제외 7개였다. 기본 회귀는 3,275개 통과·제외 1,249개였고 Starlette 테스트 전송 경고 한 건이 남았다. 콘솔 빌드와 시험 183개를 통과했다. 같은 커밋에서 실제 Chromium·Keycloak·HAProxy와 독립 PostgreSQL을 연결한 온라인 복제 및 안정화 시험도 통과했고 전용 DB를 회수했다. `final-code-validation`의 `core/run.json`, `pytest.log`, `console-test.log`, `journey/run.json` SHA-256은 각각 `b1555c4ac2bf21c1e0336942ffe16f926036c996167f632d878f9c956edb7d66`, `ce083c04176679b76b847d83717f2bbe3359b1ee0ec60f03e7a4f3f66c0e9c7e`, `808e52fa3cb248a25978038f2d4970bcfe459ee440ac32421137fb45d02d4b11`, `2d9cf284fc27c1d87f05d534495b44cf7a8e221a552a96052bee1462aa538030`이다.
 
 `4fda69c`에서 Azure 인벤토리·Blob·Key Vault·가격 계약과 AWS·GCP 청구 귀속을 함께 재검증했다. 첫 실행은 169개를 통과했으며 로컬 HTTPS 시험 한 건이 샌드박스의 포트 바인딩 제한에 걸렸다. 루프백 수신이 허용된 재실행에서는 실제 로컬 TLS의 고정 Blob 버전과 잘못된 TLS 상대 거부를 포함해 170개가 통과했다. Azure 실서비스를 호출하거나 자원을 만들지 않았다. `final-provider-evidence-regression`과 `final-provider-evidence-tls-retry`의 각 `pytest.log` SHA-256은 `4c99392a0b62657d8c1db85e0b32f3824044ed689a03a3b6374f7da327da9e87`와 `17e5c5ef22dc1c0954aff337d262d4145e768620c10a7142ddf54e65c8118c57`이다.
+
+## 쓰기 정지 중 접수 증거의 계정 권한 확인
+
+`66bdf5a7`에서 조회 계정이 접수·전환 근거를 바꿀 수 있는지 스냅샷 조회 전에 확인했다. 전용 TLS PostgreSQL에서 접수 권한을 가진 계정과 조회 계정에 일시적으로 부여한 권한 다섯 가지를 각각 거부했다. 임시 권한은 각 검사 뒤 즉시 회수했다. 첫 실행에서는 제어 스키마에 접근할 수 없는 계정의 권한 검사 순서가 잘못됐고, 수정한 실행에서는 13개가 모두 통과했다.
+
+같은 계획의 주문 2건을 최초 접수·클라이언트 확정·목적지 DB에서 모두 확인했다. 그중 1건은 원본 쓰기 차단 중 접수됐다. 다른 실행·다른 업무 프로필은 거부됐고 필수 관측이 누락되면 판정은 `UNKNOWN`이었다. 별도로 기록한 3,600건 지속 부하의 표본과 합산하지 않는다. 전용 DB를 회수했으며 신규 클라우드 자원과 운영 자격 발급은 없었다. `sova-observer-authority-verified.6AKciuRs/results`의 `run.json`과 `independent-program-client-report.json` SHA-256은 각각 `2b6147acac10816d6f4b3cc9f247bbc9c788d601efdbe6b75fd043d4f2c241bc`, `c42f6fb8cc0180735a671d7bcf6f3c7a384ba3a5f47cfa840e91384bc3b8211d`다.
