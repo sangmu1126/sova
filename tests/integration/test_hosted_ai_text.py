@@ -1012,6 +1012,8 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
 def test_local_model_quality_for_synthetic_ticket_classification(postgres_database, tmp_path, now, profile):
     from math import ceil
     import time
+    from qualification_ai_quality import LocalModelQualityRun
+    from sova.service.ai_text import _binding
 
     config_path = os.environ.get("SOVA_TEST_LOCAL_MODEL_CONFIG")
     if not config_path or os.environ.get("SOVA_TEST_LOCAL_MODEL_QUALITY") != "1":
@@ -1034,6 +1036,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     )
     prefix = "Classify the ticket as login, billing, or other. Reply with exactly one lowercase label. Ticket: "
     required_correct = 5
+    thresholds = None
     if multilingual:
         from ai_quality_samples import MULTILINGUAL_TICKETS
 
@@ -1042,6 +1045,8 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         prefix = ("Classify the support ticket. login = cannot access account. billing = charges, invoices, payments, refunds. "
                   "other = everything else. Reply with exactly one lowercase label. Ticket: ")
         required_correct = 45
+        thresholds = {locale: 15 for locale in MULTILINGUAL_TICKETS}
+        thresholds.update({f"{locale}-{label}": 4 for locale, labels in MULTILINGUAL_TICKETS.items() for label in labels})
     dataset = hashlib.sha256(json.dumps({"instructions": prefix, "cases": cases},
                                         separators=(",", ":")).encode()).hexdigest()
     tenant = "tenant-ai-quality-" + profile
@@ -1064,7 +1069,6 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     url = f"/v1/tenants/{tenant}/applications/{APP}/environments/{ENV}/ai/{ROUTE}"
     results = []
     outcomes = []
-    enrolled_quality = None
     rejection_reasons = {
         "Model did not return complete assistant text": "model_response_incomplete",
         "Bounded assistant text required": "model_response_empty",
@@ -1079,15 +1083,11 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         assert registered.status_code == 200, registered.text
         route = registered.json()
         binding = {field: route[field] for field in ("deployment_revision", "policy_digest")}
-        request_ids = tuple(f"ticket-{index + 1:02d}" for index in range(len(cases)))
-        if not multilingual:
-            from qualification_ai_quality import LocalModelQualityRun
-            from sova.service.ai_text import _binding
-
-            scope = _binding(document["routes"][0]).endpoint.scope
-            enrolled_quality = LocalModelQualityRun(connect, scope, route,
-                [(prefix + text, label) for _, text, label in cases], minimum_correct=required_correct)
-            request_ids = enrolled_quality.request_ids
+        scope = _binding(document["routes"][0]).endpoint.scope
+        enrolled_quality = LocalModelQualityRun(connect, scope, route,
+            [(locale, prefix + text, label) for locale, text, label in cases],
+            minimum_correct=required_correct, group_thresholds=thresholds)
+        request_ids = enrolled_quality.request_ids
         for index, (locale, text, label) in enumerate(cases):
             case = f"ticket-{index + 1:02d}"
             start = time.monotonic()
@@ -1122,7 +1122,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         accepted &= all(sum(counts.values()) >= 15 and min(counts.values()) >= 4 for counts in by_locale.values())
     quality_proof = None
     quality_error = None
-    if enrolled_quality is not None and accepted:
+    if accepted:
         receipts = [ledger.read_receipt(scope, request_id) for request_id in request_ids]
         try:
             quality_proof = enrolled_quality.publish(receipts, outcomes)
@@ -1146,7 +1146,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     assert validations == [(request_ids[index], True, {}) for index, item in enumerate(results) if item["http_status"] == 200]
     assert denied.status_code == 422
     assert all_returned, [item["rejection"] for item in results if item["rejection"]]
-    assert enrolled_quality is None or quality_proof is not None, quality_error
+    assert quality_proof is not None, quality_error
     assert "daily output reservation" in denied.text
     assert [row[0] for row in stored] == list(request_ids)
     assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget

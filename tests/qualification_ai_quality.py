@@ -25,7 +25,7 @@ from sova.service.operational_reads import OperationalReadModels
 
 
 class LocalModelQualityRun:
-    def __init__(self, connect, scope, route, cases, *, minimum_correct):
+    def __init__(self, connect, scope, route, cases, *, minimum_correct, group_thresholds=None):
         tenant, application, environment = scope.tenant_id, scope.application_id, scope.environment_id
         self.control = ControlPlane(connect, settings=None, clock=lambda: datetime.now(UTC))
         self.target = ResourceScope(tenant, application, environment, "orders")
@@ -33,10 +33,14 @@ class LocalModelQualityRun:
                     "postcheck_operation_id": "local-model-watch"}
         self.dispatch = {"endpoint_id": scope.resource_id, "policy_digest": route["policy_digest"],
                          "deployment_revision": route["deployment_revision"], "samples": len(cases), "max_age_seconds": 180}
-        self.suite = {"version": 1, "cases": [{"input_sha256": sha256(text.encode()).hexdigest(),
-                       "expected_output_sha256": sha256(label.encode()).hexdigest()} for text, label in cases]}
-        self.policy = {"suite_sha256": sha256(canonical_json(self.suite).encode()).hexdigest(),
+        self.suite = {"version": 1, "cases": [
+            {"input_sha256": sha256(text.encode()).hexdigest(), "expected_output_sha256": sha256(label.encode()).hexdigest()}
+            | ({"groups": [locale, f"{locale}-{label}"]} if group_thresholds else {})
+            for locale, text, label in cases]}
+        self.policy = {"suite_sha256": sha256(canonical_json(self.suite, limit=65536).encode()).hexdigest(),
                        "minimum_correct": minimum_correct, "maximum_case_ms": 10000}
+        if group_thresholds:
+            self.policy["minimum_correct_by_group"] = group_thresholds
         contract = example_service_contract().document
         contract["metadata"].update(tenant_id=tenant, id=application)
         contract["spec"]["security"]["program_gate_required"] = True
@@ -94,4 +98,4 @@ class LocalModelQualityRun:
         row = next(row for area in readback["areas"] for row in area["requirements"] if row["id"] == ai_quality_evidence.OBLIGATION)
         assert row["result"] == "pass" and readback["execution_authorized"] is False
         return row["proof"]["ai_quality_evidence"] | {"program_sha256": self.program.fingerprint,
-               "provider_receipt_sha256": dispatch["receipt_set_sha256"]}
+               "provider_receipt_sha256": dispatch["receipt_set_sha256"], "verified_group_count": len(assessment.get("groups", {}))}

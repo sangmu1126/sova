@@ -11,6 +11,7 @@ POLICY_FIELD = "ai_dispatch_evidence"
 OBLIGATION = "ai_residency:approved-dispatch"
 VERIFIER = "ai-approved-dispatch-v1"
 METHOD = "run_bound_ai_provider_attempts_v1"
+MAX_SAMPLES = 64
 _POLICY = {"endpoint_id", "policy_digest", "deployment_revision", "samples", "max_age_seconds"}
 _RECEIPT = {"request_id", "environment_id", "endpoint_id", "reserved_at", "validated_at", "policy_digest",
             "deployment_revision", "reserved_output_tokens", "reserved_input_bytes", "provider_attempt_authorized_at",
@@ -25,7 +26,7 @@ def check_policy(policy):
     identifier(policy["endpoint_id"], "AI endpoint", limit=128)
     digest(policy["policy_digest"])
     digest(policy["deployment_revision"])
-    if (type(policy["samples"]) is not int or not 1 <= policy["samples"] <= 16
+    if (type(policy["samples"]) is not int or not 1 <= policy["samples"] <= MAX_SAMPLES
             or type(policy["max_age_seconds"]) is not int or not 30 <= policy["max_age_seconds"] <= 1800):
         raise ContractError("AI dispatch sample size or evidence lifetime is outside its bound")
 

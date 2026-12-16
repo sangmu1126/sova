@@ -1268,6 +1268,13 @@ def main(argv=None):
                 report["passed"] = report["passed"] and assessment.is_file()
                 if assessment.is_file():
                     report["local_model_classification_sha256"] = sha256(assessment.read_bytes()).hexdigest()
+                    classified = json.loads(assessment.read_bytes())
+                    proof = classified.get("same_run_quality_evidence") or {}
+                    expected_samples, expected_groups = (54, 12) if args.local_model_quality == "multilingual-54" else (6, 0)
+                    report["passed"] = (report["passed"] and proof.get("cases") == expected_samples
+                                        and proof.get("verified_group_count") == expected_groups
+                                        and proof.get("correct") == classified.get("correct")
+                                        and classified.get("customer_quality_qualified") is False)
         if args.suite == "ai-upgrade":
             evidence = output / "ai-dispatch-schema-upgrade.json"
             report["passed"] = report["passed"] and evidence.is_file()
