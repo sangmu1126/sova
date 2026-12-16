@@ -258,6 +258,11 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal):
                                     profile_digest="a" * 64, clock=lambda: clock[0], capture_uploads=True,
                                     exclusive_wal=exclusive_wal)
     try:
+        for query in ("SELECT 1 FROM attempts WHERE request_id=? AND kind='submit' LIMIT 1",
+                      """SELECT request_id FROM requests WHERE request_id=?
+                         AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)"""):
+            details = [row[3] for row in journal.db.execute("EXPLAIN QUERY PLAN " + query, (INTENT.request_id,))]
+            assert any("SEARCH attempts USING COVERING INDEX attempts_by_request_kind" in detail for detail in details)
         with pytest.raises(ValueError, match="must follow its registered offer"):
             journal.begin_offered(INTENT, offered_ns=2_000_000)
         snapshot = journal.snapshot()

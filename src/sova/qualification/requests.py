@@ -94,6 +94,7 @@ CREATE TABLE attempts (
  attempt_id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(request_id),
  kind TEXT NOT NULL CHECK(kind IN ('submit','lookup')), clock_id TEXT NOT NULL,
  started_ns INTEGER NOT NULL);
+CREATE INDEX attempts_by_request_kind ON attempts(request_id, kind);
 CREATE TABLE outcomes (
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), ended_ns INTEGER NOT NULL,
  status INTEGER, error TEXT, receipt TEXT);
