@@ -4,7 +4,10 @@ from base64 import b64encode
 from contextlib import contextmanager
 from importlib import import_module
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -68,10 +71,11 @@ def test_aws_refuses_the_team_profile_before_using_aws_sdk(runner, tmp_path, mon
         runner.AWSPeer(tmp_path, "123456789abc", "bravo-personal")
 
 
-def test_direct_online_replication_has_a_pinned_peer_and_no_inline_credentials(runner, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope", ["aws-gcp", "aws-linux"])
+def test_direct_online_replication_has_a_pinned_peer_and_no_inline_credentials(runner, tmp_path, monkeypatch, scope):
     canary = import_module("gcp_rke2_canary")
     monkeypatch.setattr(canary, "reserve", lambda count: list(range(6100, 6100 + count)))
-    owned = canary.TrialConfig(tmp_path, "123456789abc", scope="aws-gcp")
+    owned = canary.TrialConfig(tmp_path, "123456789abc", scope=scope)
     with pytest.raises(ValueError, match="No private direct replication"):
         owned.subscription_conninfo("source")
     owned.enable_direct_replication()
@@ -85,8 +89,21 @@ def test_direct_online_replication_has_a_pinned_peer_and_no_inline_credentials(r
         }
     assert owned.direct_replication_passwords["source"] != owned.direct_replication_passwords["target"]
     foreign = canary.TrialConfig(tmp_path, "123456789abc", scope="gcp-rke2")
-    with pytest.raises(ValueError, match="fresh AWS and GCP trial pair"):
+    with pytest.raises(ValueError, match="isolated VM peer relays"):
         foreign.enable_direct_replication()
+
+
+def test_cloud_intake_entrypoint_imports_without_pytest_fixture_modules():
+    root = Path(__file__).resolve().parents[2]
+    paths = (root / "tests", root / "infra/personal-journey")
+    inherited = os.environ.get("PYTHONPATH", "")
+    environment = os.environ | {
+        "PYTHONPATH": os.pathsep.join([*map(str, paths), inherited]),
+        "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_EC2_METADATA_DISABLED": "true",
+    }
+    result = subprocess.run([sys.executable, "-c", "from direct_cloud_intake import pinned_postgres"],
+                            env=environment, cwd=root, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("observed_address", ["127.0.0.1", "0.0.0.0"])
