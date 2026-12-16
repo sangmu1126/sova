@@ -120,7 +120,7 @@ def read_retained_restore(args, *, now):
     return program, artifact, expiry
 
 
-def sign_program_artifact(args, program, artifact, *, channel, observed_at, expires, now, result=None):
+def sign_program_artifact(args, program, artifact, *, channel, observed_at, expires, now, result=None, retained_report=None):
     from uuid import uuid4
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -150,8 +150,17 @@ def sign_program_artifact(args, program, artifact, *, channel, observed_at, expi
                             obligation.verifier_version, observed, valid_until, result,
                             channel.METHOD, fingerprint)
     signed = {"envelope": signer.sign(record, issued_at=now).document, "artifact": artifact}
+    payload = (canonical_json(signed, limit=131072) + "\n").encode()
     with new_owned_output(args.output, label="Signed program observation") as output:
-        output.write((canonical_json(signed, limit=131072) + "\n").encode())
+        if retained_report is not None:
+            path, raw = retained_report
+            try:
+                with new_owned_output(path, label="Custodied client evidence") as report:
+                    report.write(raw)
+            except FileExistsError:
+                if private_text(path, limit=len(raw)).encode() != raw:
+                    raise ContractError("Retained client report differs from the freshly measured observation") from None
+        output.write(payload)
     return {"evidence_id": record.evidence_id, "artifact_sha256": fingerprint, "valid_until": valid_until.isoformat(),
             "signed": True, "authorizes_execution": False}
 
@@ -291,16 +300,22 @@ def intake_evidence_command(args):
 
     if (args.fenced_witness is None) != (args.fenced_witness_sha256 is None):
         raise ContractError("The fenced witness needs both a file and its retained pin")
+    try:
+        same_output = args.output.resolve() == args.report_output.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ContractError("Client evidence output paths could not be resolved") from exc
+    if same_output:
+        raise ContractError("Signed observation and retained client report require distinct outputs")
     observed, result, raw = measure(args, program, contract, reference, readers)
     obligation, = (item.obligation for item in program.requirements
                    if item.obligation.verifier_version == CLIENT_COMPLETION_VERIFIER)
     channel = SimpleNamespace(OBLIGATION=obligation.obligation_id, VERIFIER=CLIENT_COMPLETION_VERIFIER,
                               METHOD=observed.get("method", CLIENT_COMPLETION_METHOD))
     artifact = bind_program_observation(program, contract.fingerprint, channel.OBLIGATION, observed, run=reference.run)
-    write(args.report_output, raw)
     now = datetime.now(UTC)
     signed = sign_program_artifact(args, program, artifact, channel=channel,
-        observed_at=now.isoformat(), expires=program.valid_until, now=now, result=result)
+        observed_at=now.isoformat(), expires=program.valid_until, now=now, result=result,
+        retained_report=(args.report_output, raw))
     return signed | {"report_sha256": observed["report_sha256"], "verification_result": result.value}
 
 

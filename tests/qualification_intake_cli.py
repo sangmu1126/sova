@@ -91,15 +91,23 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
                "--key-id", signer.key_id, "--report-output", str(raw), "--output", str(output)]
     destination = business["names"]["tgt"]
 
-    def refused(**replacements):
+    def with_options(**replacements):
         candidate = command.copy()
         for option, value in replacements.items():
             candidate[candidate.index("--" + option.replace("_", "-")) + 1] = value
-        assert main(candidate) == 2
+        return candidate
+
+    def refused(**replacements):
+        assert main(with_options(**replacements)) == 2
         assert not output.exists() and not raw.exists()
         assert "unavailable" in capsys.readouterr().err
 
     try:
+        refused(issuer="unregistered-receipt-issuer")
+        refused(report_output=str(output))
+        conflicting_report = private_file(folder / "conflicting-report.json", "{}")
+        refused(report_output=str(conflicting_report))
+        assert conflicting_report.read_bytes() == b"{}"
         refused(journal_sha256="0" * 64)
         enrollment = json.loads(Path(arguments[arguments.index("--read-registration") + 1]).read_text())
         enrollment["destination"]["database_oid"] += 1
@@ -122,9 +130,15 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
                 admin.execute(sql.SQL("REVOKE UPDATE(amount) ON orders FROM {}").format(login))
 
         assert main(command) == 0
+        result = json.loads(capsys.readouterr().out)
+        retained = raw.read_bytes()
+        retry = folder / "retried-signature.json"
+        assert main(with_options(output=str(retry))) == 0
+        retried = json.loads(capsys.readouterr().out)
+        assert retried["report_sha256"] == result["report_sha256"] and raw.read_bytes() == retained
+        assert json.loads(retry.read_bytes())["artifact"] == json.loads(output.read_bytes())["artifact"]
     finally:
         key.unlink()
-    result = json.loads(capsys.readouterr().out)
     assert result["verification_result"] == "pass" and result["authorizes_execution"] is False
     assert sha256(raw.read_bytes()).hexdigest() == result["report_sha256"]
     candidate = json.loads(output.read_bytes())
