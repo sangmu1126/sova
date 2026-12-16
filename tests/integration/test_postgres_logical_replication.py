@@ -90,6 +90,30 @@ def table_rows(business, side, query):
         return conn.execute(query).fetchall()
 
 
+def test_replication_readback_uses_one_connection_per_database(cdc_world, monkeypatch):
+    adapter = cdc_world.adapter()
+    for action in ("stage_target", "start_sync"):
+        apply(adapter, action)
+    assert readback(adapter, "start_sync") == EffectStatus.APPLIED
+    connect = adapter.connect
+    opened = []
+
+    def count_connection(database):
+        opened.append(database)
+        return connect(database)
+
+    monkeypatch.setattr(adapter, "connect", count_connection)
+    status = adapter.replication_released()
+    assert status == (False, {"publication": True, "slot": True, "subscription": True})
+    assert opened == [adapter.source_db, adapter.target_db]
+
+    adapter.release_replication()
+    opened.clear()
+    status = adapter.replication_released()
+    assert status == (True, {"publication": False, "slot": False, "subscription": False})
+    assert opened == [adapter.source_db, adapter.target_db]
+
+
 def test_logical_initial_sync_accepts_registered_foreign_keys(cdc_world, logical):
     for database in (logical["names"]["src"], logical["names"]["tgt"]):
         with logical["connect"](database) as conn:
