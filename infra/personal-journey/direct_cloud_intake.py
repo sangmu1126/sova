@@ -19,7 +19,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from gcp_rke2_canary import TENANT
 from qualification_native_postgres import start
 from qualification_orders import serve
-from qualification_runtime import private_file
+from qualification_private_files import private_file
 from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake import bind_order_intake_role, install_order_intake, open_intake
 from sova.qualification.order_intake_worker import OrderIntakeDispatcher
