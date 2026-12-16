@@ -154,7 +154,7 @@ def _first_upload_timing(journal, first, outcomes, scheduled, budget_ms):
 
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
                             journal, database_readback, authority_effects, admission_window, availability,
-                            fenced_intake=None):
+                            fenced_intake=None, write_timeline=None):
     """Join a closed offered workload and independent DB snapshot to real cutover.
 
     The caller reads the three effects and both timing bounds from the scoped
@@ -248,6 +248,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         report["required_workload_profile"] = profile
         if upload_budget is not None:
             report["maximum_first_upload_delay_ms"] = upload_delay
+    if write_timeline is not None:
+        report["write_timeline"] = write_timeline
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
     evidence = {
         "method": CLIENT_COMPLETION_METHOD,

@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from datetime import datetime
+from math import ceil
 
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
@@ -99,19 +100,61 @@ def _confirmed_handoff_rows(conn, plan, step_ids):
                 or observation["status"] != EffectStatus.APPLIED or observation["command_digest"] != fingerprint
                 or observation["scope"] != document["scope"]):
             raise ContractError("Durable handoff confirmation does not match the approved plan")
-        confirmed[command.step_id] = effect, observation, max(effect.observation.observed_at, utc(recorded_at))
+        confirmed[command.step_id] = effect, observation, utc(recorded_at)
     return confirmed
 
 
 def read_confirmed_handoff_steps(conn, plan, step_ids):
     """Read exact plan steps supported by their latest durable confirmation."""
-    return {step: (effect.command.fingerprint, observation, at)
+    return {step: (effect.command.fingerprint, observation, max(effect.observation.observed_at, at))
             for step, (effect, observation, at) in _confirmed_handoff_rows(conn, plan, step_ids).items()}
 
 
 def read_confirmed_handoff_effects(conn, plan, step_ids):
     """Return the complete confirmed effect records for independent verification."""
     return {step: effect for step, (effect, _, _) in _confirmed_handoff_rows(conn, plan, step_ids).items()}
+
+
+def read_handoff_write_timeline(conn, plan, admission_window):
+    """Observed dispatch and confirmation on the control DB clock for a completed cutover."""
+    actions = {"pause_admission", "fence_source_writes", "apply_final_changes", "copy_content",
+               "verify_final_state", "activate_target", "commit_route"}
+    steps = [step for step in plan.steps if step.action in actions]
+    step_ids = {step.step_id for step in steps}
+    if not steps or (steps[0].action, steps[-1].action) != ("pause_admission", "commit_route"):
+        raise ContractError("The write timeline requires a complete cutover plan")
+    confirmations = _confirmed_handoff_rows(conn, plan, step_ids)
+    if set(confirmations) != step_ids:
+        raise ContractError("The write timeline has unconfirmed steps")
+    fingerprints = [confirmations[step.step_id][0].command.fingerprint for step in steps]
+    rows = conn.execute(
+        """SELECT e.fingerprint,a.recorded_at
+        FROM sova_control.effects e JOIN sova_control.effect_events a
+          USING (tenant_id,application_id,idempotency_key)
+        WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
+          AND e.fingerprint=ANY(%s::text[]) AND e.status='confirmed_applied'
+          AND a.status='in_flight' AND a.revision=2
+        LIMIT %s""", (plan.tenant_id, plan.application_id, plan.plan_id, fingerprints, len(steps) + 1),
+    ).fetchall()
+    dispatched = {fingerprint: utc(at) for fingerprint, at in rows}
+    if len(rows) != len(steps) or set(dispatched) != set(fingerprints):
+        raise ContractError("The write timeline has missing or ambiguous dispatches")
+
+    start, end = map(utc, admission_window)
+    if dispatched[fingerprints[0]] != start or confirmations[steps[-1].step_id][2] != end:
+        raise ContractError("The write timeline differs from the durable pause and route bounds")
+    timeline = []
+    previous = start
+    for step, fingerprint in zip(steps, fingerprints, strict=True):
+        dispatch = dispatched[fingerprint]
+        _, _, confirmed = confirmations[step.step_id]
+        if not previous <= dispatch <= confirmed <= end:
+            raise ContractError("The write timeline has invalid event order")
+        timeline.append({"action": step.action, "command_sha256": fingerprint,
+                         "dispatched_at": dispatch.isoformat(), "confirmed_at": confirmed.isoformat(),
+                         "dispatch_to_confirmation_ms": ceil((confirmed - dispatch).total_seconds() * 1000)})
+        previous = confirmed
+    return {"state": "observed", "clock": "control_database", "steps": timeline}
 
 
 class PostgresEffectJournal:

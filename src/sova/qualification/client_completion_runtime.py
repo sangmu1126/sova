@@ -16,6 +16,7 @@ from sova.adapters.kubernetes.https import private_file, private_text
 from sova.adapters.plan_codec import decode_plan
 from sova.adapters.postgres_effects import (
     read_confirmed_handoff_effects, read_handoff_activation_start, read_handoff_admission_window, read_handoff_source_fence,
+    read_handoff_write_timeline,
 )
 from sova.adapters.postgres_readonly import begin_registered_read, require_select_only
 from sova.domain.contracts import ContractError, digest, identifier, utc
@@ -202,9 +203,13 @@ def measure(args, program, contract, reference, readers):
         if len(steps) != 3 or set(steps) != set(effects):
             raise ContractError("The handoff ledger is missing one or more confirmed write boundaries")
         window = read_handoff_admission_window(conn, plan)
+        try:
+            timeline = read_handoff_write_timeline(conn, plan, window)
+        except ContractError:
+            timeline = {"state": "unavailable", "clock": "control_database"}
         _check_fenced_witness(conn, witness, plan, reference)
         with _snapshot(args.destination_dsn_file, readers["destination"], schema="public", tables=_DESTINATION_TABLES) as destination:
             database = read_order_snapshot(journal, destination)
     return build_completion_report(reference=reference, plan=plan, workload_profile_digest=workload["sha256"],
         scheduled=scheduled, journal=journal, database_readback=database, authority_effects=tuple(effects[step] for step in steps),
-        admission_window=window, availability=availability, fenced_intake=witness)
+        admission_window=window, availability=availability, fenced_intake=witness, write_timeline=timeline)

@@ -1637,6 +1637,12 @@ def main(argv=None):
                 report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
                 report["intake_program_published_decision"] = signed["published_decision"]
                 report["intake_program_registered_readers"] = signed["registered_reader_commands"] is True
+                timeline = raw_program["write_timeline"]
+                report["intake_program_write_timeline_state"] = timeline["state"]
+                if timeline["state"] == "observed":
+                    report["intake_program_write_steps_ms"] = {
+                        step["action"]: step["dispatch_to_confirmation_ms"] for step in timeline["steps"]
+                    }
                 report["intake_program_evidence_bound"] = (
                     signed["status"] == proof["program_run_verification"]
                     and signed["plan_sha256"] == raw_program["plan_sha256"] == client_evidence["plan_sha256"]

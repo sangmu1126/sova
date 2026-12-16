@@ -1,5 +1,6 @@
 """Exercise the receipt commands with independent database logins."""
 
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 import os
@@ -11,7 +12,10 @@ from oidc_fixture import AUDIENCE, ISSUER, Issuer
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import pytest
 from qualification_runtime import private_file
+from sova.adapters.postgres_effects import read_handoff_write_timeline
+from sova.domain.contracts import ContractError
 from sova.qualification.__main__ import main
 from sova.service.api import create_app
 from sova.service.auth import BearerAuthenticator
@@ -141,6 +145,22 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
         key.unlink()
     assert result["verification_result"] == "pass" and result["authorizes_execution"] is False
     assert sha256(raw.read_bytes()).hexdigest() == result["report_sha256"]
+    measured = json.loads(raw.read_bytes())
+    timeline = measured["write_timeline"]
+    assert timeline["state"] == "observed" and timeline["clock"] == "control_database", timeline
+    phases = [step["action"] for step in timeline["steps"]]
+    assert phases == ["pause_admission", "fence_source_writes", "copy_content",
+                      "verify_final_state", "activate_target", "commit_route"]
+    assert timeline["steps"][0]["dispatched_at"] == measured["admission_window"]["pause_dispatched_at"]
+    assert timeline["steps"][-1]["confirmed_at"] == measured["admission_window"]["route_confirmed_at"]
+    pause, route = (datetime.fromisoformat(measured["admission_window"][name])
+                    for name in ("pause_dispatched_at", "route_confirmed_at"))
+    control_file = Path(arguments[arguments.index("--control-dsn-file") + 1])
+    with psycopg.connect(control_file.read_text()) as reader:
+        reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        reader.execute("SELECT set_config('sova.tenant_id',%s,true)", (handoff["tenant"],))
+        with pytest.raises(ContractError, match="differs from the durable pause and route bounds"):
+            read_handoff_write_timeline(reader, handoff["plan"], (pause - timedelta(milliseconds=1), route))
     candidate = json.loads(output.read_bytes())
     issuer = Issuer()
     authenticate = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
