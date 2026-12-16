@@ -10,6 +10,9 @@ OUTCOMES = ("ok", "http_error", "unreachable", "identity_mismatch")
 FAILURES_TO_OPEN = 3
 SUCCESSES_TO_RECOVER = 2
 MAX_EVENTS = 32
+MAX_PROFILE_DURATION = timedelta(days=7)
+STATUS_FIELDS = ("version", "tenant_id", "application_id", "run_id", "profile_sha256",
+                 "interval_seconds", "observed_at", "providers", "events")
 
 
 def _time(value):
@@ -31,17 +34,24 @@ def _expiry(observed_at, interval):
 
 
 def validate_status(document, scope, run_id):
-    _fields(document, "version", "tenant_id", "application_id", "run_id", "profile_sha256",
-            "interval_seconds", "observed_at", "providers", "events")
-    if type(document["version"]) is not int or document["version"] != 1 or (
-        document["tenant_id"], document["application_id"], document["run_id"]
-    ) != (*scope, run_id):
+    version = document.get("version") if type(document) is dict else None
+    if type(version) is not int or version not in (1, 2):
+        raise ContractError("Unsupported periodic monitoring version")
+    expected = (*STATUS_FIELDS, "profile_expires_at") if version == 2 else STATUS_FIELDS
+    _fields(document, *expected)
+    if (document["tenant_id"], document["application_id"], document["run_id"]) != (*scope, run_id):
         raise ContractError("Periodic monitoring scope differs")
     digest(document["profile_sha256"])
     interval = document["interval_seconds"]
     if type(interval) is not int or not 5 <= interval <= 300:
         raise ContractError("Periodic monitoring interval exceeds the bound")
     observed = _time(document["observed_at"])
+    until = _expiry(observed, interval)
+    if version == 2:
+        profile_end = _time(document["profile_expires_at"])
+        if not timedelta(0) < profile_end - observed <= MAX_PROFILE_DURATION:
+            raise ContractError("Observation is outside the periodic profile lifetime")
+        until = min(until, profile_end)
     _fields(document["providers"], *PROVIDERS)
     for row in document["providers"].values():
         _fields(row, "outcome", "latency_ms", "failed", "healthy", "incident_since")
@@ -82,17 +92,19 @@ def validate_status(document, scope, run_id):
             event = last[provider]
             if row["incident_since"] != (event["at"] if event["kind"] == "opened" else None):
                 raise ContractError("Incident history differs from current status")
-    return observed, _expiry(observed, interval)
+    return observed, until
 
 
-def next_status(previous, *, scope, run_id, profile_sha256, interval, now, checks):
+def next_status(previous, *, scope, run_id, profile_sha256, interval, now, checks, profile_expires_at=None):
     now = utc(now)
+    profile_end = utc(profile_expires_at).isoformat() if profile_expires_at is not None else None
     before = {}
     events = []
     gap = False
     if previous is not None:
         observed, until = validate_status(previous, scope, run_id)
         if (previous["profile_sha256"] != profile_sha256 or previous["interval_seconds"] != interval
+                or previous.get("profile_expires_at") not in (None, profile_end)
                 or observed >= now):
             raise ContractError("Periodic observer configuration or clock changed")
         before = previous["providers"]
@@ -121,6 +133,8 @@ def next_status(previous, *, scope, run_id, profile_sha256, interval, now, check
     result = {"version": 1, "tenant_id": scope[0], "application_id": scope[1], "run_id": run_id,
               "profile_sha256": profile_sha256, "interval_seconds": interval, "observed_at": now.isoformat(),
               "providers": rows, "events": events[-MAX_EVENTS:]}
+    if profile_end is not None:
+        result.update(version=2, profile_expires_at=profile_end)
     validate_status(result, scope, run_id)
     return result
 

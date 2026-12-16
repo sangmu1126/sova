@@ -126,7 +126,32 @@ def main(output):
         stale = evidence("collector-stopped", "unknown", 2)
         assert stale["providers"]["gcp"]["status"] == "unknown"
         assert stale["events"] == recovered["events"]
-        print("TLS probe: normal -> watch -> incident -> restart -> recovery -> collector stale")
+
+        expiry_state = output / "scoped-expiry"
+        expiry_state.mkdir()
+        expiry = datetime.now(UTC) + timedelta(seconds=8)
+        spec["expires_at"] = expiry.isoformat()
+        path = expiry_state / "probe-status.json"
+        config = expiry_state / "probe-config.json"
+        atomic_json(config, spec)
+        observations = OperationalReadModels([{
+            "tenant_id": "local", "application_id": app_id, "health": None, "cost": None,
+            "cross_cloud": {"run_id": run, "monitoring_file": None, "pricing_file": None,
+                            "periodic": {"file": str(path), "profile_sha256": sha256(config.read_bytes()).hexdigest()}},
+        }])
+        process = subprocess.Popen([sys.executable, str(RUNNER), "--config", str(config), "--state-dir", str(expiry_state)])
+        try:
+            current = evidence("scoped-current", "normal", 0, process)
+            assert current["valid_until"] == expiry.isoformat()
+            assert process.wait(timeout=10) == 0
+            expired = evidence("scoped-expired", "unknown", 0)
+            assert expired["providers"]["gcp"]["status"] == "unknown"
+            assert datetime.fromisoformat(expired["observed_at"]) < expiry
+            assert expiry - datetime.fromisoformat(expired["observed_at"]) < timedelta(seconds=15)
+        finally:
+            if process.poll() is None:
+                stop(process)
+        print("TLS probe: normal -> watch -> incident -> restart -> recovery -> collector stale -> profile expired")
 
 
 if __name__ == "__main__":

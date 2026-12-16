@@ -14,9 +14,10 @@ PROFILE = "a" * 64
 NOW = datetime(2026, 12, 4, tzinfo=UTC)
 
 
-def sample(at, aws="ok", *, previous=None, profile=PROFILE):
+def sample(at, aws="ok", *, previous=None, profile=PROFILE, end=None):
     return next_status(previous, scope=SCOPE, run_id=RUN, profile_sha256=profile, interval=5,
-                       now=NOW + timedelta(seconds=at), checks={"aws": (aws, 12.0), "gcp": ("ok", 14.0)})
+                       now=NOW + timedelta(seconds=at), checks={"aws": (aws, 12.0), "gcp": ("ok", 14.0)},
+                       profile_expires_at=end)
 
 
 def test_transient_failure_stale_and_restart_do_not_generate_false_recovery():
@@ -44,6 +45,25 @@ def test_refuses_a_restart_with_changed_identity_or_time():
         sample(15, previous=frame, profile="b" * 64)
     with pytest.raises(ContractError, match="configuration or clock"):
         sample(5, previous=frame)
+
+
+def test_periodic_profile_deadline_overrides_sample_ttl_and_cannot_be_extended():
+    end = NOW + timedelta(seconds=12)
+    legacy = sample(0)
+    scoped = sample(5, previous=legacy, end=end)
+    assert scoped["version"] == 2
+    current = project_status(scoped, SCOPE, RUN, PROFILE, end - timedelta(milliseconds=1))
+    assert current["state"] == "fresh"
+    assert current["valid_until"] == end.isoformat()
+    expired = project_status(scoped, SCOPE, RUN, PROFILE, end)
+    assert expired["state"] == "historical"
+    assert all(row["status"] == "unknown" for row in expired["providers"].values())
+    with pytest.raises(ContractError, match="configuration or clock"):
+        sample(10, previous=scoped, end=end + timedelta(seconds=5))
+    with pytest.raises(ContractError, match="configuration or clock"):
+        sample(10, previous=scoped)
+    with pytest.raises(ContractError, match="outside the periodic profile lifetime"):
+        sample(12, previous=scoped, end=end)
 
 
 def write(path, value):

@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 import os
@@ -18,7 +18,7 @@ from environment_lifecycle import atomic_json, exclusive, read_private
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.json_documents import json_document
-from sova.service.direct_cloud_status import PROVIDERS, next_status
+from sova.service.direct_cloud_status import MAX_PROFILE_DURATION, PROVIDERS, next_status
 
 
 def local_port(value):
@@ -137,14 +137,16 @@ def observe(config_file, state_dir):
             if now >= end or stop.is_set():
                 break
             previous = next_status(previous, scope=scope, run_id=run_id, profile_sha256=identity,
-                                   interval=interval, now=now, checks=checks)
+                                   interval=interval, now=now, checks=checks, profile_expires_at=end)
             atomic_json(path, previous)
-            stop.wait(max(0, interval - (time.monotonic() - begin)))
+            until_next = interval - (time.monotonic() - begin)
+            until_expiry = (end - datetime.now(UTC)).total_seconds()
+            stop.wait(max(0, min(until_next, until_expiry)))
 
 
 def timedelta_limit(end):
-    remaining = (end - datetime.now(UTC)).total_seconds()
-    return 0 < remaining <= 7 * 86400
+    remaining = end - datetime.now(UTC)
+    return timedelta(0) < remaining <= MAX_PROFILE_DURATION
 
 
 def main():
