@@ -466,6 +466,10 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
 
+같은 시험의 기존 AWS·GCP 청구 조회 기록도 `2cd442a`에서 원문 지문과 UTC 기간을 함께 등록해 인증 브라우저에서 읽었다. AWS는 비용 태그 비활성, GCP는 조회 가능한 청구 데이터세트가 없어 두 금액이 모두 미확인으로 표시됐다. 별도의 합성 청구 자료에서는 등록한 AWS 보고 금액과 GCP 잠정 금액을 정확한 소수 문자열로 확인했다. 합성 파일에서 실행·앱·기간을 유지하고 AWS 금액만 바꾼 뒤 새로고침하자 API가 자료를 미확인으로 반환했고, 화면에서 기존 금액과 교체 금액이 모두 사라졌다. 두 브라우저 시험과 관련 단위 시험 142개를 통과했다. 로컬 TLS DB와 인증 컨테이너·네트워크를 회수했다. 실제 청구 조회를 다시 실행하거나 클라우드 자원을 만들지 않았다.
+
+원문은 `sova-pinned-billing-invalidation.MMCWdBwD/results`에 있다. `run.json`, `change-history-browser/result.json`, `first-upload-overage-browser/result.json` SHA-256은 각각 `76f02574c50d4acb51e697354b49403d443e87b654261b818e62b5e37b32bc2b`, `d41ab35bac208b1b602aa52c49f3b0c11210dcee792cde09c542a37514c8596f`, `ddd2ba0b871f9348386d4212d0a0a8faa799878df06a9e84d6e8860cf5301952`다. [청구 등록과 기간](aws-gcp-recurring-operations.md#실행과-설정)
+
 ## 온라인 복제 이후 브라우저에서 출발지 복귀
 
 `c469948`의 별도 로컬 브라우저 시험에서는 쓰기를 받는 중 주문 세 개를 목적지에서 먼저 읽었다. 이후 전환과 별도 승인 복귀를 진행해 쓰기 정지 중 접수한 주문을 각 활성 DB에서 확인했다. 전환과 복귀 뒤 HAProxy를 각각 재시작해 같은 HTTPS 주소에서 활성 앱의 응답을 확인했고 복제 객체와 전용 DB를 회수했다. 이 시험의 전환은 안정화 완료 전에 복귀하는 분기를 실행했다. `browser-online-cdc-failback-local/results/run.json` SHA-256은 `d97afedf0c52cd3c77878f25249b22810e9ef37e842afb3f7342e7e85e1bafd8`이다.

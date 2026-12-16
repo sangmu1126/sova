@@ -412,3 +412,5 @@ python -m sova.qualification publish-observation \
 `infra/personal-journey/publish_trial_cost_evidence.py`는 전용 자원의 회수를 확인한 AWS·GCP 시험의 원문 영수증, HTTP 관측, AWS 추정, GCP 추정과 각 SHA-256을 받는다. 두 추정의 실행 지문과 기간, HTTP 관측의 실행 ID·업무 지문을 대조한 뒤 비공개 결과를 생성한다. 승인·시행에 사용하는 이전비 견적과 같은 정책 승인까지 요구하는 프로세스는 위의 서명 제출 절차에 정의돼 있다.
 
 운영 관측의 `cross_cloud` 등록에 `trial_cost`를 추가해 그 결과의 절대 `file` 경로와 `record_sha256`을 고정한다. `monitoring_file`은 같은 실행에서 만든 원문 관측을 사용한다. 서버는 같은 테넌트·앱·실행·관측 파일을 대조하며, 파일이 교체되거나 연결한 실행이 달라지면 해당 추정치를 미확인으로 표시한다. 화면에는 기간과 AWS의 등록 구성 추정, GCP에서 직접 확인한 구성 추정을 표시한다. 실제 청구액은 별도 청구 자료로 확인한다.
+
+같은 등록의 `billing`은 운영자가 대조한 청구 파일 한 개를 원문 SHA-256과 UTC 사용 기간으로 고정한다. 서버는 앱·테넌트·실행 ID와 함께 파일 지문·기간을 확인한 뒤 공급자 보고 금액과 잠정 금액, 자료 미확인 상태를 각각 표시한다. 같은 실행으로 표시된 파일을 교체해도 기존 등록에 새 금액이 들어오지 않는다. [등록 예시](../development/aws-gcp-recurring-operations.md#실행과-설정)

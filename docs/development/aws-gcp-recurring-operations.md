@@ -41,9 +41,16 @@
     "file": "/private/path/to/probe-status.json",
     "profile_sha256": "<수집기 구성 JSON의 SHA-256>"
   },
-  "billing_file": "/private/path/to/billing-attribution.json"
+  "billing": {
+    "file": "/private/path/to/billing-attribution.json",
+    "record_sha256": "<청구 자료 원문의 SHA-256>",
+    "start": "2026-12-04",
+    "end_exclusive": "2026-12-05"
+  }
 }
 ```
+
+`billing`의 날짜는 원문 청구 조회의 UTC 시작일과 종료일을 등록한다. 지정한 종료일은 포함하지 않는다. 파일 내용이나 기간이 달라지면 해당 실행의 청구 금액은 미확인으로 표시한다. 같은 경로를 갱신할 때는 운영자가 자료와 기간을 대조하고 원문 지문을 다시 등록한다. 이전 구성의 `billing_file`도 읽을 수 있으며 한 등록에는 두 형식 중 하나를 쓴다.
 
 ## 검증
 
