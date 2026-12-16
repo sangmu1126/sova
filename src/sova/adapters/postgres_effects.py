@@ -41,7 +41,7 @@ def _handoff_admission_times(conn, plan, bounds, *, operation_id=None):
           USING (tenant_id,application_id,idempotency_key)
         WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
           AND e.status='confirmed_applied' AND e.command_document->>'step_id'=ANY(%s::text[])
-          AND ((e.command_document->>'action'='pause_admission' AND a.status='in_flight' AND a.revision=2)
+          AND ((e.command_document->>'action' IN ('pause_admission','activate_target') AND a.status='in_flight' AND a.revision=2)
             OR (e.command_document->>'action' IN ('fence_source_writes','commit_route') AND a.status='confirmed_applied'
               AND a.revision=e.revision AND a.observation_document=e.observation_document))
         LIMIT 3""",
@@ -68,16 +68,19 @@ def read_handoff_source_fence(conn, plan, *, operation_id=None):
     return _handoff_admission_times(conn, plan, {"fence_source_writes"}, operation_id=operation_id)["fence_source_writes"]
 
 
+def read_handoff_activation_start(conn, plan):
+    return _handoff_admission_times(conn, plan, {"activate_target"})["activate_target"]
+
+
 def read_handoff_admission_window(conn, plan, *, operation_id=None):
     """Read both write-window bounds from the control database's durable events."""
     times = _handoff_admission_times(conn, plan, {"pause_admission", "commit_route"}, operation_id=operation_id)
     return times["pause_admission"], times["commit_route"]
 
 
-def read_confirmed_handoff_steps(conn, plan, step_ids):
-    """Read only exact plan steps supported by their latest durable confirmation."""
+def _confirmed_handoff_rows(conn, plan, step_ids):
     rows = conn.execute(
-        """SELECT e.command_document,e.fingerprint,e.observation_document,a.recorded_at
+        """SELECT e.fingerprint,e.command_document,e.status,e.revision,e.observation_document,a.recorded_at
         FROM sova_control.effects e JOIN sova_control.effect_events a
           USING (tenant_id,application_id,idempotency_key,revision)
         WHERE e.tenant_id=%s AND e.application_id=%s AND e.operation_id=%s
@@ -87,16 +90,28 @@ def read_confirmed_handoff_steps(conn, plan, step_ids):
         (plan.tenant_id, plan.application_id, plan.plan_id, sorted(step_ids), len(step_ids) + 1),
     ).fetchall()
     confirmed = {}
-    for document, fingerprint, observation, recorded_at in rows:
-        command = EffectCommand.from_document(document)
+    for row in rows:
+        fingerprint, document, _, _, observation, recorded_at = row
+        effect = PostgresEffectJournal._decode(row)
+        command = effect.command
         expected = plan.command(command.step_id, operation_id=plan.plan_id, epoch=command.fencing_epoch)
         if (command.step_id in confirmed or command.fingerprint != fingerprint or expected.fingerprint != fingerprint
                 or observation["status"] != EffectStatus.APPLIED or observation["command_digest"] != fingerprint
                 or observation["scope"] != document["scope"]):
             raise ContractError("Durable handoff confirmation does not match the approved plan")
-        observed_at = utc(datetime.fromisoformat(observation["observed_at"]))
-        confirmed[command.step_id] = fingerprint, observation, max(observed_at, utc(recorded_at))
+        confirmed[command.step_id] = effect, observation, max(effect.observation.observed_at, utc(recorded_at))
     return confirmed
+
+
+def read_confirmed_handoff_steps(conn, plan, step_ids):
+    """Read exact plan steps supported by their latest durable confirmation."""
+    return {step: (effect.command.fingerprint, observation, at)
+            for step, (effect, observation, at) in _confirmed_handoff_rows(conn, plan, step_ids).items()}
+
+
+def read_confirmed_handoff_effects(conn, plan, step_ids):
+    """Return the complete confirmed effect records for independent verification."""
+    return {step: effect for step, (effect, _, _) in _confirmed_handoff_rows(conn, plan, step_ids).items()}
 
 
 class PostgresEffectJournal:

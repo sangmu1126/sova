@@ -28,60 +28,69 @@ def read_fenced_intake_witness(connect, *, reference, plan):
     """Read committed intake while the same database still shows writes fenced."""
     if not isinstance(reference, MigrationProgramReference) or not isinstance(plan, LifecyclePlan):
         raise ContractError("A registered handoff plan is required for fenced intake evidence")
-    scope = plan.tenant_id, reference.run_id
     with connect() as conn:
         if not conn.pgconn.ssl_in_use:
             raise ContractError("Fenced intake observation requires the registered TLS control database")
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         conn.execute("SELECT set_config('sova.tenant_id',%s,true)", (plan.tenant_id,))
-        # Scope admission already rejects privileged logins, memberships and intake schema ownership.
-        admitted = conn.execute("""SELECT tenant_id,run_id FROM sova_order_intake.admitted_scope(false)
-            WHERE current_user=session_user AND has_schema_privilege(current_user,'sova_control','USAGE')""").fetchall()
-        if admitted != [scope]:
-            raise ContractError("An independent read-only intake role for this run is required")
-        grants = conn.execute("""SELECT NOT has_schema_privilege(current_user,'sova_order_intake','CREATE')
-                AND NOT has_schema_privilege(current_user,'sova_control','CREATE')
-                AND NOT EXISTS (
-                    SELECT 1 FROM (VALUES
-                        ('sova_order_intake.orders'::regclass),
-                        ('sova_order_intake.run_roles'::regclass),
-                        ('sova_control.handoff_authority'::regclass),
-                        ('sova_control.effects'::regclass),
-                        ('sova_control.effect_events'::regclass)
-                    ) AS protected(relation)
-                    JOIN pg_class AS relation ON relation.oid=protected.relation
-                    WHERE relation.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
-                        OR has_any_column_privilege(current_user,relation.oid,'INSERT,UPDATE')
-                        OR has_table_privilege(current_user,relation.oid,'DELETE,TRUNCATE,TRIGGER')
-                )""").fetchone()
-        if grants != (True,):
-            raise ContractError("An independent read-only intake role for this run is required")
-        authority = conn.execute("""SELECT document,statement_timestamp() FROM sova_control.handoff_authority
-            WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s LIMIT 2""",
-            (plan.tenant_id, plan.application_id, plan.fingerprint)).fetchall()
-        if len(authority) != 1:
-            raise ContractError("The intake witness needs one current handoff")
-        document, observed_at = authority[0]
-        record = record_from_document(document)
-        if ((record.tenant_id, record.application_id, record.plan_digest) != (plan.tenant_id, plan.application_id, plan.fingerprint)
-                or record.state not in {HandoffState.SOURCE_FENCED, HandoffState.FINAL_STATE_VERIFIED}
-                or not record.fence_verified or record.activation_possible):
-            raise ContractError("Intake must be observed after source fencing and before destination activation")
-        fenced_at = read_handoff_source_fence(conn, plan)
-        if not fenced_at < observed_at:
-            raise ContractError("The source fence must precede the intake snapshot")
-        rows = conn.execute("""SELECT acceptance_id,customer,idempotency_key,amount,accepted_at
-            FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND accepted_at >= %s AND accepted_at < %s
-            ORDER BY accepted_at,acceptance_id LIMIT %s""",
-            (*scope, fenced_at, observed_at, _MAX_FENCED_ROWS + 1)).fetchall()
-    if len(rows) > _MAX_FENCED_ROWS:
-        raise ContractError("The fenced intake evidence exceeds the registered sample limit")
+        return read_fenced_intake_snapshot(conn, reference=reference, plan=plan)
+
+
+def read_fenced_intake_snapshot(conn, *, reference, plan):
+    """Read witnesses inside an already verified, tenant-scoped snapshot."""
+    scope = plan.tenant_id, reference.run_id
+    # Scope admission already rejects privileged logins, memberships and intake schema ownership.
+    admitted = conn.execute("""SELECT tenant_id,run_id FROM sova_order_intake.admitted_scope(false)
+        WHERE current_user=session_user AND has_schema_privilege(current_user,'sova_control','USAGE')""").fetchall()
+    if admitted != [scope]:
+        raise ContractError("An independent read-only intake role for this run is required")
+    grants = conn.execute("""SELECT NOT has_schema_privilege(current_user,'sova_order_intake','CREATE')
+            AND NOT has_schema_privilege(current_user,'sova_control','CREATE')
+            AND NOT EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('sova_order_intake.orders'::regclass),
+                    ('sova_order_intake.run_roles'::regclass),
+                    ('sova_control.handoff_authority'::regclass),
+                    ('sova_control.effects'::regclass),
+                    ('sova_control.effect_events'::regclass)
+                ) AS protected(relation)
+                JOIN pg_class AS relation ON relation.oid=protected.relation
+                WHERE relation.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+                    OR has_any_column_privilege(current_user,relation.oid,'INSERT,UPDATE')
+                    OR has_table_privilege(current_user,relation.oid,'DELETE,TRUNCATE,TRIGGER')
+            )""").fetchone()
+    if grants != (True,):
+        raise ContractError("An independent read-only intake role for this run is required")
+    authority = conn.execute("""SELECT document,statement_timestamp() FROM sova_control.handoff_authority
+        WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s LIMIT 2""",
+        (plan.tenant_id, plan.application_id, plan.fingerprint)).fetchall()
+    if len(authority) != 1:
+        raise ContractError("The intake witness needs one current handoff")
+    document, observed_at = authority[0]
+    record = record_from_document(document)
+    if ((record.tenant_id, record.application_id, record.plan_digest) != (plan.tenant_id, plan.application_id, plan.fingerprint)
+            or record.state not in {HandoffState.SOURCE_FENCED, HandoffState.FINAL_STATE_VERIFIED}
+            or not record.fence_verified or record.activation_possible):
+        raise ContractError("Intake must be observed after source fencing and before destination activation")
+    fenced_at = read_handoff_source_fence(conn, plan)
+    if not fenced_at < observed_at:
+        raise ContractError("The source fence must precede the intake snapshot")
     return {"reference": reference.document, "tenant_id": plan.tenant_id, "plan_sha256": plan.fingerprint,
             "fenced_at": fenced_at.isoformat(), "observed_at": observed_at.isoformat(),
-            "admissions": [{"acceptance_id": key.hex, "customer": customer, "idempotency_key": identity,
-                            "amount": format(amount, "f"), "accepted_at": at.isoformat()}
-                           for key, customer, identity, amount, at in rows]}
+            "admissions": read_fenced_admissions(conn, scope, fenced_at, observed_at)}
+
+
+def read_fenced_admissions(conn, scope, fenced_at, observed_at):
+    rows = conn.execute("""SELECT acceptance_id,customer,idempotency_key,amount,accepted_at
+        FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND accepted_at >= %s AND accepted_at < %s
+        ORDER BY accepted_at,acceptance_id LIMIT %s""",
+        (*scope, fenced_at, observed_at, _MAX_FENCED_ROWS + 1)).fetchall()
+    if len(rows) > _MAX_FENCED_ROWS:
+        raise ContractError("The fenced intake evidence exceeds the registered sample limit")
+    return [{"acceptance_id": key.hex, "customer": customer, "idempotency_key": identity,
+             "amount": format(amount, "f"), "accepted_at": at.isoformat()}
+            for key, customer, identity, amount, at in rows]
 
 
 def _confirmed_fenced_intake(witness, reference, plan, admission_window, admitted):

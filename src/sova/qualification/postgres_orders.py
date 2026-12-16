@@ -16,25 +16,30 @@ def observe_order_snapshot(snapshot, connect):
     The observer has a registered connection and reads only the journal's keys.
     An unavailable database is an error, never an empty successful observation.
     """
+    with connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        return read_order_snapshot(snapshot, conn)
+
+
+def read_order_snapshot(snapshot, conn):
+    """Read business results within an existing registered snapshot."""
     keys = sorted({(row["customer"], row["idempotency_key"]) for row in snapshot["requests"]})
     customers = [customer for customer, _ in keys]
     idempotency_keys = [key for _, key in keys]
-    with connect() as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        results = conn.execute(
-            """SELECT o.id, k.customer, k.idempotency_key, o.amount, r.result,
-                      effect.total, effect.done
-               FROM unnest(%s::text[], %s::text[]) AS k(customer, idempotency_key)
-               LEFT JOIN orders o USING (customer, idempotency_key)
-               LEFT JOIN idempotency_results r USING (customer, idempotency_key)
-               CROSS JOIN LATERAL (
-                   SELECT count(*) AS total, count(*) FILTER (WHERE state = 'done') AS done
-                   FROM work_items WHERE order_id = o.id
-               ) AS effect
-               WHERE o.id IS NOT NULL OR r.customer IS NOT NULL
-               ORDER BY k.customer, k.idempotency_key, o.id""",
-            (customers, idempotency_keys),
-        ).fetchall()
+    results = conn.execute(
+        """SELECT o.id, k.customer, k.idempotency_key, o.amount, r.result,
+                  effect.total, effect.done
+           FROM unnest(%s::text[], %s::text[]) AS k(customer, idempotency_key)
+           LEFT JOIN public.orders o USING (customer, idempotency_key)
+           LEFT JOIN public.idempotency_results r USING (customer, idempotency_key)
+           CROSS JOIN LATERAL (
+               SELECT count(*) AS total, count(*) FILTER (WHERE state = 'done') AS done
+               FROM public.work_items WHERE order_id = o.id
+           ) AS effect
+           WHERE o.id IS NOT NULL OR r.customer IS NOT NULL
+           ORDER BY k.customer, k.idempotency_key, o.id""",
+        (customers, idempotency_keys),
+    ).fetchall()
 
     rows = [
         {"order_id": oid, "customer": customer, "idempotency_key": key,

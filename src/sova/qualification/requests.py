@@ -115,16 +115,17 @@ class RequestJournal:
     edit the file; use the existing evidence signer for operational publication.
     """
 
-    def __init__(self, path, *, clock=time.monotonic_ns):
+    def __init__(self, path, *, clock=time.monotonic_ns, read_only=False):
         self.path = Path(path)
         if self.path.is_symlink() or not self.path.is_file():
             raise ValueError("An existing regular journal file is required")
         self.clock, self.clock_id = clock, uuid4().hex
         self._last_tick = None
-        self.db = sqlite3.connect(self.path, timeout=5)
+        self.db = (sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
+                   if read_only else sqlite3.connect(self.path, timeout=5))
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA query_only=ON" if read_only else "PRAGMA synchronous=FULL")
         try:
             rows = self.db.execute("SELECT document FROM metadata").fetchall()
             if len(rows) != 1:

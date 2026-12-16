@@ -47,7 +47,13 @@ def require_select_only(connection, oid, *, sequence=False):
         else "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
     )
     # Include NOINHERIT memberships: SET ROLE can otherwise elevate a reader.
-    query = f"SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE (r.rolname=current_user OR pg_catalog.pg_has_role(current_user,r.oid,'MEMBER')) AND pg_catalog.{function}(r.oid,%s,%s))"
+    column_rights = "" if sequence else (
+        "OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES')"
+    )
+    query = f"""SELECT EXISTS(
+        SELECT 1 FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_class c
+        WHERE c.oid=%s AND (r.rolname=current_user OR pg_catalog.pg_has_role(current_user,r.oid,'MEMBER'))
+          AND (r.oid=c.relowner OR pg_catalog.{function}(r.oid,c.oid,%s) {column_rights}))"""
     if connection.execute(query, (oid, rights)).fetchone()[0]:
         raise ContractError(
             "Dataset reader must have SELECT-only rights, including role memberships"
