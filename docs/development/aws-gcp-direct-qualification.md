@@ -106,6 +106,12 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 같은 `667cef2`로 실제 AWS EC2→GCP Compute Engine→AWS EC2도 재실행했다. 세션 만료 후 같은 Chromium 창에서 비밀번호 재인증을 거쳐 기존 복귀 계획과 최종 상태를 복구했다. 중복 접수 없이 확정 주문 네 건을 대조했다. 실제 HAProxy 재기동과 중간 확인 시간을 포함한 쓰기 정지 상한은 28.886초와 29.796초였다. 양쪽의 전용 자원, 로컬 접속 키, 시험 DB를 회수했다. 이 실행은 전용 시험 경로의 데이터·브라우저 증거를 제공하며, 고객 Edge의 무중단 목표는 별도의 측정으로 판정한다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/workspace-expired-session-retry/aws-to-gcp/browser`에서 실행·업무 보고서 SHA-256은 각각 `a52c2cc113706df2ecf6e461565cc548a5b53b72db78cbdbe89ed3ee05a50aae`, `e9811ec9f178f9725c12ff666ec04245e0d012b2f12f36e66d6135e54590bbe5`다.
 
+## AWS에서 GCP로 옮기는 동안 주문과 승인 확인
+
+브라우저 검증기의 `--journey-online-cdc`는 개인 AWS EC2와 GCE를 같은 실행에 등록한 경우에도 사용할 수 있다. GCE의 PostgreSQL 구독자는 자기 VM의 루프백 중계로 AWS의 등록 DB에 연결한다. 구독자에 등록한 AWS CA와 인증서 이름을 검증하고, AWS 복제 역할의 자격은 전용 VM의 PostgreSQL만 읽을 수 있는 파일에 둔다. 인증과 계획 승인에는 기존 브라우저 경로를 사용한다. [PostgreSQL 구독 계약](https://www.postgresql.org/docs/17/sql-createsubscription.html) · [OpenSSH 루프백 포워딩](https://man.openbsd.org/ssh)
+
+이 시험은 승인 뒤 복제를 시작하고, AWS가 쓰기를 받을 때 발생한 주문 세 건이 GCE에 먼저 들어오는지 확인한다. 이어서 쓰기 권한 전환 중 새 주문을 접수하고, GCE가 쓰기를 받은 뒤 DB 영수증을 대조한다. 구독의 원본·TLS 연결과 시험 전용 출발지 복제 역할을 확인하고 구독·슬롯·발행의 부재를 재조회한다. 이 경로의 온라인 복제 방향은 AWS→GCP다. 양쪽 공급자의 실제 이전 결과와 고객 운영 인수는 검증 실행별 기록을 따른다.
+
 ## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.
