@@ -846,6 +846,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         copyfile(ca, events_dir / "intake-ca.pem")
     linux_clock_evidence = None
     linux_cpu_evidence = []
+    native_cpu = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPU")
+    native_affinity = None
+    if native_cpu is not None:
+        assert separate_client and sys.platform == "linux" and not linux_image
+        native_cpu = int(native_cpu)
 
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
@@ -899,10 +904,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                         pass
 
     def observe_independent_client(entry):
-        nonlocal linux_clock_evidence
+        nonlocal linux_clock_evidence, native_affinity
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
+        if native_cpu is not None:
+            body["reserved_native_cpu"] = native_cpu
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -942,6 +949,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 for shard, (low, high) in enumerate(before_offsets):
                     release(f"start-{shard}.monotonic", (host_start + (low + high) // 2) / 1e9)
             else:
+                if native_cpu is not None:
+                    native_affinity = {"server": sorted(os.sched_getaffinity(0)), "clients": [
+                        json.loads(ready.read_text()) for ready in ready_files
+                    ]}
                 release("start.monotonic", time.monotonic() + .25)
             deadline = time.monotonic() + interval * count + 122
             while any(proc.poll() is None for proc, _ in children):
@@ -1090,6 +1101,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "linux_client_image": linux_image,
                "linux_client_clock_boundaries": linux_clock_evidence,
                "linux_client_cpu_counters": linux_cpu_evidence,
+               "native_linux_cpu_affinity": native_affinity,
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),

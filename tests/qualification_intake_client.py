@@ -320,8 +320,16 @@ def main():
     tls = ssl.create_default_context(cafile=config.pop("ca_file"))
     shard, client_count = config["shard"], config["client_count"]
     clock = config.pop("schedule_clock", "native")
+    cpu = config.pop("reserved_native_cpu", None)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
+    if cpu is not None:
+        if (clock != "native" or sys.platform != "linux" or type(cpu) is not int
+                or cpu < 0 or cpu in os.sched_getaffinity(0)):
+            raise ValueError("Client CPU must be reserved outside the native server CPU set")
+        os.sched_setaffinity(0, {cpu})
+        if os.sched_getaffinity(0) != {cpu}:
+            raise RuntimeError("The native client CPU reservation was not applied")
     scheduled = directory / (f"start-{shard}.monotonic" if clock == "linux-container" else "start.monotonic")
 
     async def synchronize_start():
@@ -336,7 +344,13 @@ def main():
             staging.replace(ready)
             await answer_clock_probes(directory, shard, "before", scheduled)
         elif clock == "native":
-            ready.touch(exist_ok=False)
+            if cpu is None:
+                ready.touch(exist_ok=False)
+            else:
+                staging = ready.with_suffix(".ready.tmp")
+                with staging.open("x") as stream:
+                    json.dump(sorted(os.sched_getaffinity(0)), stream)
+                staging.replace(ready)
         else:
             raise ValueError("The load generator must use its declared clock domain")
         deadline = time.monotonic() + 10
@@ -369,6 +383,8 @@ def main():
         before = linux_cpu_counters() if measure_cpu else {}
         outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                        synchronize_start=synchronize_start)
+        if cpu is not None and os.sched_getaffinity(0) != {cpu}:
+            raise RuntimeError("The native client CPU reservation changed during the trial")
         if measure_cpu:
             after = linux_cpu_counters()
             delta = {key: after[key] - value for key, value in before.items() if after.get(key, -1) >= value}

@@ -284,6 +284,8 @@ def main(argv=None):
                          help="Split the same arrival schedule between two process-local event loops")
     clients.add_argument("--intake-clients", type=int, choices=(1, 2, 4),
                          help="Split the same arrival schedule without increasing total HTTP connections")
+    parser.add_argument("--reserve-intake-client-cpu", action="store_true",
+                        help="Separate the native Linux delivery processes from the load clients on an owned host")
     parser.add_argument("--journey-case", choices=("complete", "unknown", "failback"))
     parser.add_argument("--journey-independent-placement", action="store_true",
                         help="Read and publish independent placement observations in the owned browser journey")
@@ -350,6 +352,14 @@ def main(argv=None):
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
+    available_cpus = []
+    if args.reserve_intake_client_cpu:
+        if args.suite != "intake" or sys.platform != "linux" or args.intake_linux_client_image:
+            parser.error("Client CPU reservation requires the native Linux intake suite")
+        available_cpus = sorted(os.sched_getaffinity(0))
+        if len(available_cpus) < 4:
+            parser.error("Client CPU reservation requires four or more available virtual CPUs")
+    server_cpus, client_cpu = (available_cpus[:-1], available_cpus[-1]) if available_cpus else ([], None)
     pg, security_source, pool_source = checked_inputs(args)
     source_paths = (repo / "src", security_source, *((pool_source,) if pool_source else ()))
     sys.path[:0] = [str(path) for path in source_paths]
@@ -943,6 +953,9 @@ def main(argv=None):
             ExitStack() as stack,
         ):
             root = Path(temp)
+            if client_cpu is not None:
+                os.sched_setaffinity(0, server_cpus)
+                stack.callback(os.sched_setaffinity, 0, available_cpus)
             sides = {
                 "intake": ("control", "source", "target"),
                 "program": ("control", "source", "target"),
@@ -1021,6 +1034,8 @@ def main(argv=None):
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
+                if client_cpu is not None:
+                    local["SOVA_TEST_INTAKE_RESERVED_CLIENT_CPU"] = str(client_cpu)
             if args.suite == "authority":
                 local.update(SOVA_TEST_AUTHORITY_SOURCE_DSN=servers["authority-source"],
                              SOVA_TEST_AUTHORITY_TARGET_DSN=servers["authority-target"])
@@ -1525,6 +1540,12 @@ def main(argv=None):
                     and 0 <= bounds["minimum_possible_offset_drift_ms"] <= 10)
                 report["linux_client_clock_boundaries"] = bounds
                 report["passed"] = report["passed"] and report["linux_client_runtime_verified"]
+            if client_cpu is not None:
+                affinity = proof["native_linux_cpu_affinity"]
+                report["native_linux_cpu_affinity"] = affinity
+                report["passed"] = report["passed"] and affinity == {
+                    "server": server_cpus, "clients": [[client_cpu]] * intake_clients,
+                }
             report["met_example_budgets"] = bool(
                 report["passed"]
                 and len(stopped) == 3
