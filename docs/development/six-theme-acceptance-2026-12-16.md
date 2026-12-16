@@ -286,3 +286,15 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 `6117a85`의 두 통합 시험에서 실제 TLS PostgreSQL·mTLS Prometheus·Keycloak·Chromium으로 전환 영수증과 운영자용 HTTP 지표를 읽었다. 브라우저 벽시계를 고정한 상태에서 서버 관측 시각과 단조 시계로 수치를 만료시켰고, 적용에 사용한 이전 영수증은 조회할 수 있었다. 첫 브라우저 시험은 테스트 도구의 시계 재설정에서 중단됐고, 수정 후 두 시험을 통과했다. 전용 DB와 인증 환경을 회수했다. `operational-clock-browser-retry/results/run.json`, `gate-history-browser/browser.json`의 SHA-256은 각각 `956787caeacdc5f48ca26c7ff532075de66e88265f79c786e7e69effbe971c2e`, `0488eef3e69a1572edbb7a55afcda505f608dc8c4a51769c7d40c67351860cc2`다.
 
 `9c357c70` 전체 로컬 회귀는 3,232개 통과, 별도 인프라·자격 조건 시험 1,240개 제외였다. Starlette 테스트 전송 의존성 경고 1건이 있었다. `full-regression-after-model-quality/pytest.log`의 SHA-256은 `fbd69893716614fd4f7218376dda067764707e71fd9a084723f450a82f6f65d7`다.
+
+## 실제 다국어 모델 응답의 집단별 기준 확인
+
+`dfb79be`의 로컬 Qwen·TLS PostgreSQL에서 영어·한국어·일본어 합성 문장 54건을 등록한 같은 이전 실행에 요청했다. 실제 정답은 영어 17/18, 한국어 15/18, 일본어 15/18이었다. 각 언어의 로그인·결제·기타 분류에서 사전에 정한 최소 정답 4건을 충족했다. 전체 47/54와 최장 1,853ms, 언어와 업무 분류의 12개 기준을 서명해 이전 판정에서 읽었다. 요청 예산을 초과하는 추가 호출은 `422`였다. 외부 모델 호출은 없었고 전용 모델 프로세스와 DB를 정리했다. 실제 고객 품질·가용성·데이터 위치는 별도 인수다. `ai-multilingual-quality-same-run/model/qualification/run.json`, `local-model-classification.json`의 SHA-256은 각각 `e2a6771735b6ff344f26d377e2bb13df07f39729dbe8ab058ba3a3524c9ace1c`, `c2e0251b898e84c063c478f52f76a1d3ca0151b2f9ee2de9fb60f03acccab6f5`다.
+
+## 논리 복제의 구독 및 역할 확인
+
+`0b70904`는 목적지 구독의 원본 접속, 발행·슬롯, 구독 테이블을 하나의 카탈로그 문장에서 읽는다. 출발지 복제 역할의 접속·쓰기 권한도 하나의 문장에서 확인한다. 실제 독립 TLS PostgreSQL 세 곳에서 출발지 발행을 원래 상태로 복원한 뒤에도 목적지 구독에 범위 밖 테이블이 남는 경우를 만들었다. 이때 구독 조회와 자동 해제를 거부했고, 구독 목록을 다시 맞춘 뒤 정상 복제를 완료했다. 원본 DB의 스냅샷 이후 주문이 남았고 복제 객체를 제거했다. `replication-single-snapshot-native/results/run.json`의 SHA-256은 `84773d3e459639389b4587d3da8dc00828d2aa4aa90b5b513b6b7da3c0c25abd`다. 실제 쓰기 정지 시간에 미치는 영향은 별도 반복으로 측정한다.
+
+## 독립 온프레미스 VM의 사전 인수
+
+`dfa843a`로 이 Mac에 별도 Debian 13 ARM64 VM을 준비했다. 공식 이미지의 SHA-512를 대조했고 호스트 파일이나 SSH 에이전트를 공유하지 않았다. VM에 주문 앱과 TLS PostgreSQL을 기동했다. 인증서 이름을 검증하는 업무·DB 연결과 양쪽 복제에 사용할 루프백 중계를 확인했다. 시험 VM과 전용 접근 키를 제거했고 AWS 자원을 생성하지 않았다. `independent-lima-preflight/results/result.json`의 SHA-256은 `bc570fcea5828b0b08e87b47690043eb7f12ab18170ec7e67508a2adb446d309`다. [Lima의 전용 VM 설정](https://lima-vm.io/docs/config/plain/) · [Lima 포트 전달 제한](https://lima-vm.io/docs/config/port/)

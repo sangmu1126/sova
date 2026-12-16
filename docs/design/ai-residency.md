@@ -259,13 +259,15 @@ SmolLM2-135M의 실제 vLLM 호출 경계는 재시험에서도 통과했다. �
 
 ### 모델 호출의 단일 승인 기록
 
-`operations.ai_dispatch_evidence`를 활성화한 이전 계약은 `endpoint_id`, `policy_digest`, `deployment_revision`, `samples`, `max_age_seconds`를 고정한다. 프로그램은 목적지 범위의 `ai_residency:approved-dispatch` 시험을 `BEHAVIOR` 단계에 등록하고 별도 검증기 `ai-approved-dispatch-v1`을 지정한다.
+`operations.ai_dispatch_evidence`를 활성화한 이전 계약은 `endpoint_id`, `policy_digest`, `deployment_revision`, `samples`, `max_age_seconds`를 고정한다. `samples`는 1~64건이다. 프로그램은 목적지 범위의 `ai_residency:approved-dispatch` 시험을 `BEHAVIOR` 단계에 등록하고 별도 검증기 `ai-approved-dispatch-v1`을 지정한다.
 
 `python -m sova.qualification ai-dispatch-request-ids`는 등록 프로그램·계약·실행 참조로 해당 계획의 요청 ID만 표시한다. 인가된 시험 주체가 그 ID로 승인된 모델 경로를 호출하면 감사자는 기존 AI 영수증 API에서 응답 검증 기록을 조회한다. 비공개 JSON에 `version: 1`, `reference`, `receipts`를 저장하고 `sign-ai-dispatch-receipts`에 파일과 해시를 전달한다. 플랫폼은 서명 제출과 게이트 판정에서 현재 DB의 예약·공급자 시도·응답 검증 기록을 다시 대조한다. 콘솔에는 검증 건수만 표시한다.
 
 ### 목적지 모델의 업무 결과 검증
 
 계약의 `operations.ai_quality_evidence`에 `suite_sha256`, `minimum_correct`, `maximum_case_ms`를 등록한다. 같은 계약에서 `ai_dispatch_evidence`를 요구한다. 목적지 모델·정책·배포 지문을 사용한 해당 이전 실행에서, 등록한 사례 순서로 요청을 보낸다. 평가 파일에는 `version: 1`과 사례별 `input_sha256`, `expected_output_sha256` 배열만 둔다. 등록 해시는 정규화한 전체 파일 표현의 SHA-256이다. 출력 판정 규칙과 허용 답은 업무 시작 전에 확정한다. 예제 분류기는 응답 앞뒤 공백을 제거한 UTF-8 문자열을 비교한다.
+
+언어 또는 업무 유형별로 최소 정답 수가 필요하면 `minimum_correct_by_group`에 최대 16개의 그룹과 합격선을 등록한다. 이 계약의 평가 파일에는 각 사례가 속한 그룹을 `groups`에 최대 3개까지 이름 순으로 넣는다. 한 사례를 언어와 업무 유형 양쪽에 포함할 수 있다. 전체와 모든 그룹의 기준을 충족해야 증거가 통과한다. 운영 콘솔에는 합계와 최장 응답 시간만 표시한다.
 
 독립 평가자는 `version: 1`, `reference`, `outcomes`를 갖는 비공개 결과에 사례별 `request_id`, `input_sha256`, `output_sha256`, 단조 시계로 측정한 정수 `elapsed_ms`를 기록한다. `sign-ai-quality-evidence`에 프로그램·계약·실행 참조, `--quality-suite`, `--quality-report`와 `--quality-report-sha256`, 기존 `--ai-receipts`와 지문, 독립 서명 키를 지정한다. 정확도와 최장 응답 시간이 모두 등록 범위를 만족할 때 서명한다. `publish-observation`으로 제출하면 DB의 요청 ID와 공급자 검증 기록을 다시 확인한다. 다른 실행의 결과, 사례 누락, 만료 및 보안 보류 해제 이전 근거는 받지 않는다.
 
