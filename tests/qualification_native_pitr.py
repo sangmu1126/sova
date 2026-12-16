@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import file_digest, sha256
 import json
 import os
@@ -185,7 +186,7 @@ def require_refusal(dsn, **transport):
 
 
 _AUDIT_ROLE = "mq02-client"  # Same subject as the source's disposable TLS client certificate.
-_RESTORE_ROLE = "sova_standby_auditor"
+_RESTORE_ROLE = "sova_recovered_auditor"
 
 
 def prepare_audit(conn):
@@ -193,15 +194,6 @@ def prepare_audit(conn):
 
     apply(conn)
     conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_AUDIT_ROLE)))
-    conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_RESTORE_ROLE)))
-    # Only the disposable standby admits this role. Its fixed-scope view is
-    # available without row locks while replay is paused.
-    conn.execute("CREATE SCHEMA recovery_fixture")
-    conn.execute("""CREATE VIEW recovery_fixture.lifecycle AS
-        SELECT event_id,record_id,action,actor_id,revision,recorded_at FROM sova_control.lifecycle_audit
-        WHERE tenant_id='sova-drill' AND application_id='orders'""")
-    conn.execute("GRANT USAGE ON SCHEMA recovery_fixture TO sova_standby_auditor")
-    conn.execute("GRANT SELECT ON recovery_fixture.lifecycle TO sova_standby_auditor")
     now, = conn.execute("SELECT clock_timestamp()").fetchone()
     grant_lifecycle_audit_export(conn, _AUDIT_ROLE, tenant_id="sova-drill", application_id="orders",
                                  expires_at=now + timedelta(minutes=10))
@@ -236,8 +228,9 @@ def seal_audit(root, dsn, tools, out, start, end, env):
     return scope, sealed, key, result
 
 
-def compare_recovered_audit(root, peer, archive, tools, env, paired_program=None):
-    from sova.interfaces.lifecycle_audit import compare_archives
+def compare_recovered_audit(root, peer, source_tls, archive, tools, env, paired_program=None):
+    from sova.interfaces.lifecycle_audit import capture_snapshot, compare_archives
+    from sova.service.schema import grant_lifecycle_audit_export
 
     scope, sealed, key, result = archive
     baseline, candidate = (root / name for name in ("audit-before.json", "audit-restored.json"))
@@ -245,23 +238,34 @@ def compare_recovered_audit(root, peer, archive, tools, env, paired_program=None
     subprocess.run([str(age), "-d", "-i", str(key), "-o", str(baseline), str(sealed)], env=env,
                    check=True, timeout=20, capture_output=True)
     key.unlink()
-    with psycopg.connect(peer, user=_RESTORE_ROLE) as reader:
-        assert reader.execute("SELECT pg_is_in_recovery(),pg_get_wal_replay_pause_state(),current_setting('transaction_read_only')").fetchone() == (
-            True, "paused", "on")
-        rows = reader.execute("""SELECT event_id,record_id,action,actor_id,revision,recorded_at
-            FROM recovery_fixture.lifecycle ORDER BY recorded_at,event_id""").fetchall()
-        assert [row[1] for row in rows] == ["base-audit", "wal-audit"]
+    require_refusal(peer, user=_AUDIT_ROLE)
+    with psycopg.connect(peer) as admin:
+        rows = admin.execute("SELECT record_id FROM sova_control.lifecycle_audit ORDER BY event_id").fetchall()
+        assert rows == [("base-audit",), ("other-app-data",), ("wal-audit",)]
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_RESTORE_ROLE)))
+        expiry, = admin.execute("SELECT clock_timestamp() + interval '5 minutes'").fetchone()
+        grant_lifecycle_audit_export(admin, _RESTORE_ROLE, tenant_id=scope["tenant_id"],
+                                     application_id=scope["application_id"], expires_at=expiry)
+    connect = partial(psycopg.connect, peer, user=_RESTORE_ROLE)
+    snapshot = capture_snapshot(connect, scope, max_rows=32)
+    assert [row["record_id"] for row in snapshot["events"]] == ["base-audit", "wal-audit"]
+    require_refusal(peer, user=_RESTORE_ROLE, sslcert=str(source_tls / "client.pem"),
+                    sslkey=str(source_tls / "client-key.pem"))
+    for query in ("SELECT * FROM sova_control.lifecycle_audit",
+                  "DELETE FROM sova_control.lifecycle_audit"):
         try:
-            with reader.transaction():
-                reader.execute("SELECT * FROM sova_control.lifecycle_audit")
+            with connect() as reader:
+                reader.execute(query)
         except psycopg.errors.InsufficientPrivilege:
             pass
         else:
-            raise RuntimeError("Standby verifier can read the unscoped audit table")
-        seen, = reader.execute("SELECT clock_timestamp()").fetchone()
-    snapshot = {"version": 1, "scope": scope, "observed_at": seen.isoformat(), "events": [
-        {"event_id": eid, "record_id": rid, "action": action, "actor_id": actor, "revision": revision,
-         "recorded_at": recorded.isoformat()} for eid, rid, action, actor, revision, recorded in rows]}
+            raise RuntimeError("Recovery verifier can access the underlying audit table")
+    try:
+        capture_snapshot(connect, scope | {"tenant_id": "other-fixture-tenant"}, max_rows=32)
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+    else:
+        raise RuntimeError("Recovery verifier can export an unregistered tenant's audit rows")
     candidate.write_text(json.dumps(snapshot))
     try:
         checked = compare_archives(baseline, result["snapshot_sha256"], candidate, digest(candidate))
@@ -269,7 +273,8 @@ def compare_recovered_audit(root, peer, archive, tools, env, paired_program=None
         if paired_program is not None:
             paired_program.seal_audit(baseline, snapshot)
         return checked | {"sealed_sha256": digest(sealed), "outside_scope_and_later_rows_excluded": True,
-                          "scoped_read_only_standby": True}
+                          "production_capture_on_isolated_copy": True, "inherited_source_login_refused": True,
+                          "foreign_client_certificate_refused": True, "audit_table_access_denied": True}
     finally:
         for path in (baseline, candidate):
             path.unlink(missing_ok=True)
@@ -362,22 +367,26 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             retained["retrieved_base_verified"] = True
             if json.loads(catalog_path.read_bytes()) != catalog:
                 raise RuntimeError("The recovered WAL catalogue differs from the source registration")
-        restored = root / "restored"
-        shutil.copytree(base, restored)
-        if (restored / "standby.signal").exists():
-            raise ValueError("Standalone recovery must not contain a streaming standby registration")
-        (restored / "recovery.signal").touch(mode=0o600, exist_ok=False)
+        restore_options = {"primary_conninfo": "", "restore_command": join([*command, "restore", str(vault), str(catalog_path), "%f", "%p"]),
+                           "recovery_target_name": fingerprint, "recovery_target_timeline": "current"}
+
+        def restore_copy(name, action, audit_role=None):
+            restored = root / (name + "-data")
+            shutil.copytree(base, restored)
+            if (restored / "standby.signal").exists():
+                raise ValueError("Standalone recovery must not contain a streaming standby registration")
+            (restored / "recovery.signal").touch(mode=0o600, exist_ok=False)
+            return runtime(stack, pg=pg, root=root / name, data=restored, name="sova-pitr-" + name,
+                           log=out / (name + ".log"), env=env, audit_role=audit_role,
+                           options=restore_options | {"recovery_target_action": action})
+
         began = monotonic()
-        target, peer, stop_target = runtime(stack, pg=pg, root=root / "target", data=restored, name="sova-pitr-restore",
-            log=out / "target.log", env=env, audit_role=_RESTORE_ROLE if archive_tools else None, options={
-                "primary_conninfo": "", "restore_command": join([*command, "restore", str(vault), str(catalog_path), "%f", "%p"]),
-                "recovery_target_name": fingerprint, "recovery_target_action": "pause",
-            })
+        target, peer, stop_target = restore_copy("target", "pause")
         await_read(peer, target, "SELECT pg_is_in_recovery(),pg_get_wal_replay_pause_state()", (True, "paused"))
         ready_seconds = round(monotonic() - began, 3)
         with psycopg.connect(peer) as conn:
             assert conn.execute("SELECT current_setting('cluster_name'), (SELECT system_identifier FROM pg_control_system()), ssl "
-                                "FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == ("sova-pitr-restore", original_identity, True)
+                                "FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == ("sova-pitr-target", original_identity, True)
             data_rows = conn.execute("SELECT o.id,o.customer,o.idempotency_key,o.amount::text,w.id,w.state,r.result "
                 "FROM orders o JOIN work_items w ON o.id=w.order_id "
                 "JOIN idempotency_results r USING (customer,idempotency_key) ORDER BY o.id").fetchall()
@@ -402,7 +411,14 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         require_refusal(peer, sslmode="disable")
         verified_at = datetime.now(UTC)
         if archive_tools:
-            retained["audit_recovery"] = compare_recovered_audit(root, peer, audit, archive_tools, env, paired_program)
+            verifier, verifier_dsn, stop_verifier = restore_copy("audit-verifier", "promote", _RESTORE_ROLE)
+            await_read(verifier_dsn, verifier, "SELECT pg_is_in_recovery(), system_identifier FROM pg_control_system()",
+                       (False, original_identity))
+            retained["audit_recovery"] = compare_recovered_audit(root, verifier_dsn, root / "source", audit, archive_tools,
+                                                                env, paired_program)
+            if stop_verifier() != 0:
+                raise RuntimeError("Owned audit verifier PostgreSQL did not stop cleanly")
+            await_read(peer, target, "SELECT pg_is_in_recovery(),pg_get_wal_replay_pause_state()", (True, "paused"))
         if stop_target() != 0:
             raise RuntimeError("Owned restore PostgreSQL did not stop cleanly")
         return {
