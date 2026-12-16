@@ -1148,7 +1148,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     assert all_returned, [item["rejection"] for item in results if item["rejection"]]
     assert enrolled_quality is None or quality_proof is not None, quality_error
     assert "daily output reservation" in denied.text
-    assert [row[0] for row in stored] == [item["case"] for item in results]
+    assert [row[0] for row in stored] == list(request_ids)
     assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget
     assert accepted, "The registered local model did not meet this synthetic ticket task's threshold"
 
