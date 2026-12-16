@@ -87,11 +87,36 @@ try {
   } finally {
     continueRefresh();
   }
+
+  phase = "authenticated-current-operational-samples";
+  const operational = page.waitForResponse((candidate) => new URL(candidate.url()).pathname.endsWith("/operational-observations"));
+  await page.getByRole("button", { name: "실측·비용", exact: true }).click();
+  const metricsResponse = await operational;
+  const metrics = await metricsResponse.json();
+  const live = metrics.prometheus_samples;
+  if (metricsResponse.status() !== 200 || metrics.authorizes_execution !== false ||
+      !Number.isFinite(Date.parse(metrics.read_at)) || live?.source !== "prometheus_sampled_http" ||
+      live.workloads.length !== 2 ||
+      !live.workloads.every((workload) => workload.status === "observed" &&
+        workload.counts.some((count) => count.http_status === 200 && count.sampled_count > 0)))
+    throw new Error("Registered real Prometheus observations are missing");
+  const panel = page.getByRole("region", { name: "워크로드 HTTP 표본 지표" });
+  await panel.getByText(/200 · \d+건/).first().waitFor();
+  phase = "operational-sample-expiry";
+  await page.route("**/operational-observations", (route) => route.abort());
+  await page.evaluate(() => {
+    const monotonicTime = performance.now.bind(performance);
+    Object.defineProperty(performance, "now", { value: () => monotonicTime() + 25000 });
+  });
+  await panel.getByText("유효 기간 만료", { exact: true }).first().waitFor({ timeout: 2500 });
+  if (await panel.getByText(/200 · \d+건/).count())
+    throw new Error("Expired operational samples remain visible");
   if (browserErrors) throw new Error("Browser error while rendering gate history");
   console.log(JSON.stringify({ pkce, detail_status: response.status(), phase: receipt.phase,
     evidence_count: receipt.evidence_count, receipt_visible: true, bound_current_plan: true,
     mobile_receipt_wraps: true, current_evidence_expires_with_frozen_wall_clock: true,
-    recorded_receipt_retained_after_expiry: true, authorizes_execution: false }));
+    recorded_receipt_retained_after_expiry: true, prom_samples_read_over_authenticated_api: true,
+    operational_samples_expire_with_frozen_wall_clock: true, authorizes_execution: false }));
 } catch {
   await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
   process.exitCode = 1;

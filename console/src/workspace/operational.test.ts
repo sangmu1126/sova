@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DestinationCapabilities } from "./DestinationCapabilities";
-import { checkedObservations } from "./OperationalPanel";
+import { checkedObservations, observationTime } from "./OperationalPanel";
 import { FocusBilling, type FocusBillingFrame } from "./FocusBilling";
 import { OnPremCost } from "./OnPremCost";
 import { CostComparison, checkCostComparison } from "./CostComparison";
@@ -235,6 +235,7 @@ const make = () => ({
   version: 1,
   tenant_id: "t",
   application_id: "a",
+  read_at: "2026-11-20T00:00:01Z",
   observational_only: true,
   authorizes_execution: false,
   health: {
@@ -259,6 +260,7 @@ describe("operational measurements never authorize execution", () => {
   it.each([
     "tenant_id",
     "application_id",
+    "read_at",
     "authorizes_execution",
     "observational_only",
   ])("rejects mismatched %s", (key) => {
@@ -569,6 +571,53 @@ it("validates recurring health and keeps absent cloud billing distinct from zero
     reason: null,
   });
   expect(() => checkedObservations(unverified, "t", "a")).toThrow();
+});
+
+it("expires a recent health frame using server time and elapsed request time", () => {
+  const response = { ...make(), read_at: "2026-12-04T01:00:10Z" };
+  const read = {
+    data: checkedObservations(response, "t", "a"),
+    viewer: "auditor",
+    requestStarted: 500,
+  };
+  const periodic = {
+    state: "fresh" as const,
+    observed_at: "2026-12-04T01:00:00Z",
+    valid_until: "2026-12-04T01:00:15Z",
+    providers: {
+      aws: {
+        status: "normal" as const,
+        outcome: "ok" as const,
+        latency_ms: 12,
+      },
+      gcp: {
+        status: "normal" as const,
+        outcome: "ok" as const,
+        latency_ms: 15,
+      },
+    },
+    events: [
+      {
+        provider: "aws" as const,
+        kind: "opened" as const,
+        at: "2026-12-04T00:59:00Z",
+        outcome: "http_error" as const,
+      },
+    ],
+  };
+  const display = (now: number) =>
+    renderToStaticMarkup(
+      createElement(CloudOperations, {
+        periodic,
+        labels: { aws: "AWS", gcp: "GCP" },
+        tick: observationTime(read, now),
+      }),
+    );
+  expect(display(5499)).toContain("12.0 ms");
+  expect(display(5500)).toContain("수집 중단 · 상태 미확인");
+  expect(display(5500)).not.toContain("12.0 ms");
+  expect(display(5500)).toContain("장애·복구 이력");
+  expect(display(499)).not.toContain("12.0 ms");
 });
 
 it("shows Azure's own currency and does not display missing Azure charges as zero", () => {

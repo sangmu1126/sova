@@ -1183,6 +1183,8 @@ def main(argv=None):
                                     and shown["mobile_receipt_wraps"] is True and shown["bound_current_plan"] is True
                                     and shown["current_evidence_expires_with_frozen_wall_clock"] is True
                                     and shown["recorded_receipt_retained_after_expiry"] is True
+                                    and shown["prom_samples_read_over_authenticated_api"] is True
+                                    and shown["operational_samples_expire_with_frozen_wall_clock"] is True
                                     and screenshot.is_file())
                 report["gate_history_browser_sha256"] = sha256(browser.read_bytes()).hexdigest()
                 if browser_verified:

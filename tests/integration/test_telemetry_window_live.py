@@ -535,4 +535,12 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         if os.environ.get("SOVA_TEST_RECOVERY_BROWSER_TOOLS"):
             from qualification_gate_receipt_browser import check_gate_receipt_in_browser
 
-            check_gate_receipt_in_browser(h, summary, read_model)
+            bindings = [{"environment_id": scope.environment_id, "resource_id": scope.resource_id,
+                         "deployment_digest": revisions[side], "health_route": "/health",
+                         "valid_until": program.valid_until.isoformat()}
+                        for side, scope in scopes.items()]
+            browser_model = OperationalReadModels([{
+                **read_model.entries[h["tenant"], h["app"]],
+                "workload_health": bindings, "prometheus_backend": json.loads(policy_file.read_text()),
+            }])
+            check_gate_receipt_in_browser(h, summary, browser_model)

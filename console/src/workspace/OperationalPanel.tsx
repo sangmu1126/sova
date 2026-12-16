@@ -42,6 +42,7 @@ type Observations = {
   version: number;
   tenant_id: string;
   application_id: string;
+  read_at: string;
   observational_only: true;
   authorizes_execution: false;
   health: Frame;
@@ -66,6 +67,9 @@ export function checkedObservations(
     value.version !== 1 ||
     value.tenant_id !== tenant ||
     value.application_id !== app ||
+    typeof value.read_at !== "string" ||
+    !/(?:Z|[+-]\d{2}:\d{2})$/.test(value.read_at) ||
+    !Number.isFinite(Date.parse(value.read_at)) ||
     value.observational_only !== true ||
     value.authorizes_execution !== false
   )
@@ -124,6 +128,20 @@ export function checkedObservations(
   return value;
 }
 
+type ObservationRead = {
+  data: Observations;
+  viewer: string;
+  requestStarted: number;
+};
+
+export function observationTime(read: ObservationRead, now: number): number {
+  const elapsed = now - read.requestStarted;
+  // Start before sending the request to account for time in transit.
+  return Number.isFinite(elapsed) && elapsed >= 0
+    ? Date.parse(read.data.read_at) + elapsed
+    : Infinity;
+}
+
 export function OperationalPanel({
   application,
   identity,
@@ -131,10 +149,18 @@ export function OperationalPanel({
   application: string;
   identity: Identity;
 }) {
-  const [value, setValue] = useState<Observations | null>(null);
+  const [read, setRead] = useState<ObservationRead | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const [tick, setTick] = useState(Date.now());
+  const [monotonicTime, setMonotonicTime] = useState(() => performance.now());
+  const auditor = identity.roles.includes("auditor");
+  const viewer = JSON.stringify([
+    identity.tenant_id,
+    identity.subject,
+    application,
+  ]);
+  const value = auditor && read?.viewer === viewer ? read.data : null;
+  const tick = value && read ? observationTime(read, monotonicTime) : Infinity;
   const loadReadiness = useCallback(
     (signal: AbortSignal) =>
       api<unknown>(
@@ -146,17 +172,21 @@ export function OperationalPanel({
     [application],
   );
   useEffect(() => {
-    const timer = window.setInterval(() => setTick(Date.now()), 1000);
+    const timer = window.setInterval(
+      () => setMonotonicTime(performance.now()),
+      1000,
+    );
     return () => clearInterval(timer);
   }, []);
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
-    setValue(null);
+    setRead(null);
     setError("");
-    if (!application || !identity.roles.includes("auditor")) return;
+    if (!application || !auditor) return;
     async function load() {
       let delay = 15000;
+      const requestStarted = performance.now();
       try {
         const result = checkedObservations(
           await api(
@@ -166,8 +196,26 @@ export function OperationalPanel({
           application,
         );
         if (active) {
-          setValue(result);
+          const next = { data: result, viewer, requestStarted };
+          const receivedAt = performance.now();
+          const current = observationTime(next, receivedAt);
+          setRead((previous) =>
+            previous?.viewer === viewer &&
+            Date.parse(previous.data.read_at) >= Date.parse(result.read_at)
+              ? previous
+              : next,
+          );
+          setMonotonicTime(receivedAt);
           setError("");
+          const periodic = result.cross_cloud?.periodic;
+          if (periodic && periodic.state !== "unavailable") {
+            const sample = Date.parse(periodic.observed_at || "");
+            const expiry = Date.parse(periodic.valid_until || "");
+            delay = Math.max(
+              2000,
+              Math.min(delay, (expiry - sample) / 3, expiry - current),
+            );
+          }
           if (
             result.prometheus_samples?.workloads.some(
               (row) =>
@@ -176,18 +224,18 @@ export function OperationalPanel({
             )
           ) {
             const expiry = Date.parse(result.prometheus_samples.valid_until);
-            delay = Math.max(5000, Math.min(delay, expiry - Date.now()));
+            delay = Math.min(delay, Math.max(5000, expiry - current));
           }
           if (result.cost_comparison?.placement_review?.status === "candidate")
             delay = Math.min(delay, 7000);
           if (result.order_intake?.state === "observed") {
             const expiry = Date.parse(result.order_intake.valid_until);
-            delay = Math.max(2000, Math.min(delay, expiry - Date.now()));
+            delay = Math.min(delay, Math.max(2000, expiry - current));
           }
         }
       } catch {
         if (active) {
-          setValue(null);
+          setRead(null);
           setError("관측을 조회하지 못했습니다. 현재 상태는 미확인입니다.");
         }
       } finally {
@@ -199,7 +247,7 @@ export function OperationalPanel({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [application, identity, refresh]);
+  }, [application, auditor, identity.tenant_id, refresh, viewer]);
   const label = (frame: Frame) =>
     frame.state === "unavailable"
       ? "미확인"
@@ -218,15 +266,13 @@ export function OperationalPanel({
       </p>
       <button
         className="button secondary"
-        disabled={!application || !identity.roles.includes("auditor")}
+        disabled={!application || !auditor}
         onClick={() => setRefresh((v) => v + 1)}
       >
         관측 새로고침
       </button>
-      {!identity.roles.includes("auditor") && (
-        <p>이 앱 관측을 보려면 감사 조회 권한이 필요합니다.</p>
-      )}
-      {application && identity.roles.includes("auditor") && (
+      {!auditor && <p>이 앱 관측을 보려면 감사 조회 권한이 필요합니다.</p>}
+      {application && auditor && (
         <ProgramReadiness
           key={JSON.stringify([
             identity.tenant_id,
