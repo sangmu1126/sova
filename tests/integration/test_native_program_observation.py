@@ -27,8 +27,8 @@ from sova.adapters.postgres_signed_evidence import PostgresSignedEvidence
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration import registry_codec
 from sova.application.migration_phases import MigrationPhase, PhaseAction, compile_migration_phase
-from sova.domain import ai_dispatch_evidence, azure_blob_parity, azure_vault_parity, priced_comparison, retained_restore
-from sova.domain.contracts import ContractError, ResourceScope
+from sova.domain import ai_dispatch_evidence, ai_quality_evidence, azure_blob_parity, azure_vault_parity, priced_comparison, retained_restore
+from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
 from sova.domain.governance import HoldRelease, SecurityHold
 from sova.domain.migration_program import (
@@ -827,27 +827,46 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
     scope = binding.endpoint.scope
     policy = {"endpoint_id": scope.resource_id, "policy_digest": binding.policy.fingerprint,
               "deployment_revision": binding.endpoint.deployment_revision, "samples": 1, "max_age_seconds": 60}
+    case = {"input_sha256": sha256(b"synthetic assessment").hexdigest(),
+            "expected_output_sha256": sha256(b"billing").hexdigest()}
+    manifest = canonical_json({"version": 1, "cases": [case]})
     document = service["world"]["contract"].document
     document["spec"]["security"]["program_gate_required"] = True
     document["spec"]["operations"][ai_dispatch_evidence.POLICY_FIELD] = policy
+    document["spec"]["operations"][ai_quality_evidence.POLICY_FIELD] = {
+        "suite_sha256": sha256(manifest.encode()).hexdigest(), "minimum_correct": 1, "maximum_case_ms": 5000,
+    }
     contract = ServiceContract.from_document(document)
     plane.register(service["people"][Role.REGISTRAR], "service_contract", app, registry_codec.encode(contract), expected_revision=0)
     run = {"run_id": "local-ai-bound", "cutover_operation_id": "local-ai-cutover", "postcheck_operation_id": "local-ai-watch"}
     issued, expires = now - timedelta(seconds=1), now + timedelta(minutes=2)
     base = six_area_program(source, target, RevisionSet(*("c" * 64,) * 4), issued_at=issued, valid_until=expires, run=run)
     obligation = VerificationObligation(ai_dispatch_evidence.OBLIGATION, target, Gate.BEHAVIOR, ai_dispatch_evidence.VERIFIER)
+    quality = VerificationObligation(ai_quality_evidence.OBLIGATION, target, Gate.BEHAVIOR, ai_quality_evidence.VERIFIER)
     key = Ed25519PrivateKey.generate()
     signer = Ed25519EvidenceSigner(key, issuer_id="inference-auditor", key_id="inference-key")
+    quality_key = Ed25519PrivateKey.generate()
+    quality_signer = Ed25519EvidenceSigner(quality_key, issuer_id="independent-model-evaluator", key_id="evaluation-key")
     channels = {item.obligation.verifier_version: "another-verifier" for item in base.requirements}
     channels[ai_dispatch_evidence.VERIFIER] = signer.issuer_id
-    program = replace(base, requirements=base.requirements + (ProgramRequirement(MigrationArea.AI_RESIDENCY, obligation, "Recorded AI attempt"),),
+    channels[ai_quality_evidence.VERIFIER] = quality_signer.issuer_id
+    program = replace(base, requirements=base.requirements + (
+        ProgramRequirement(MigrationArea.AI_RESIDENCY, obligation, "Recorded AI attempt"),
+        ProgramRequirement(MigrationArea.AI_RESIDENCY, quality, "Exact behavior of the registered destination model"),
+    ),
         verifier_issuers=tuple(sorted(channels.items())), service_contract_digest=contract.fingerprint)
     lifecycle = PostgresLifecycleRepository(service["connect"], tenant_id=tenant)
     programs = PostgresMigrationProgramRepository(lifecycle)
     programs.save_program(program, actor_id="registrar")
-    PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app).publish(VerifierTrustChange(
-        tenant, app, 1, VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
-            (ai_dispatch_evidence.VERIFIER,), issued, expires), "requester", "approver", "Independent AI observer", issued, expires))
+    registry = PostgresVerifierRegistry(service["connect"], tenant_id=tenant, application_id=app)
+    quality_trust = None
+    for producer, item in ((signer, obligation), (quality_signer, quality)):
+        trust = VerifierTrust(producer.issuer_id, producer.key_id, producer.public_key_hex, (target,),
+                              (item.verifier_version,), issued, expires)
+        registry.publish(VerifierTrustChange(tenant, app, 1, trust, "requester", "approver",
+                                            "Independent AI observer", issued, expires))
+        if item == quality:
+            quality_trust = trust
     reference = {"program_sha256": program.fingerprint, "run": run}
     spec = reference | {"contract_sha256": contract.fingerprint, "issuers": channels}
     reader = OperationalReadModels([{"tenant_id": tenant, "application_id": app, "health": None, "cost": None, "migration_program": spec}])
@@ -899,6 +918,42 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
         assert row["result"] == "pass" and result["execution_authorized"] is False
         assert row["proof"]["ai_dispatch_evidence"] == {"verified_requests": 1, "delivery_confirmed": False}
         assert request_id not in json.dumps(row)
+        quality_row = next(row for area in result["areas"] for row in area["requirements"] if row["id"] == quality.obligation_id)
+        assert quality_row["result"] == "unknown"
+        quality_path = tmp_path / "signed-ai-quality.json"
+        sign_quality = ["sign-ai-quality-evidence", *enrolled, "--ai-receipts", str(tmp_path / "ai-receipts"),
+                        "--ai-receipts-sha256", sha256(raw.encode()).hexdigest(), "--quality-suite", file("ai-suite", manifest),
+                        "--key-file", file("quality-key", quality_key.private_bytes_raw().hex()),
+                        "--issuer", quality_signer.issuer_id, "--key-id", quality_signer.key_id, "--output", str(quality_path)]
+        outcome = {"request_id": request_id, "input_sha256": case["input_sha256"],
+                   "output_sha256": case["expected_output_sha256"], "elapsed_ms": 125}
+        for label, assessed, code in (("bad-output", outcome | {"output_sha256": "f" * 64}, 2),
+                                     ("bad-time", outcome | {"elapsed_ms": 5001}, 2),
+                                     ("valid-assessment", outcome, 0)):
+            content = json.dumps({"version": 1, "reference": reference, "outcomes": [assessed]})
+            assert cli(sign_quality + ["--quality-report", file(label, content),
+                                        "--quality-report-sha256", sha256(content.encode()).hexdigest()]) == code
+            assert quality_path.exists() is (code == 0)
+        assessed = json.loads(quality_path.read_text())
+        wrong_observation = assessed["artifact"]["observation"] | {"dispatch": wrong}
+        invalid = assessed["artifact"] | {"observation": wrong_observation}
+        evidence = replace(incorrect, obligation_id=quality.obligation_id, verifier_version=quality.verifier_version,
+                           artifact_digest=sha256(observation_text(invalid).encode()).hexdigest())
+        assert api.post(publish, headers=authorization, json={"envelope": quality_signer.sign(evidence, issued_at=stamp).document,
+                                                            "artifact": invalid}).status_code == 422
+        assert api.post(publish, headers=authorization, json=assessed).status_code == 201
+
+        def current_quality():
+            result = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor")).json()["report"]
+            return next(row for area in result["areas"] for row in area["requirements"] if row["id"] == quality.obligation_id)
+
+        awarded = current_quality()
+        assert awarded["result"] == "pass"
+        assert awarded["proof"]["ai_quality_evidence"] == {"cases": 1, "correct": 1, "longest_case_ms": 125}
+        assert request_id not in json.dumps(awarded) and case["expected_output_sha256"] not in json.dumps(awarded)
+        registry.publish(VerifierTrustChange(tenant, app, 2, replace(quality_trust, revoked=True), "requester", "approver",
+                                            "Withdraw model evaluation trust", datetime.now(UTC), expires))
+        assert current_quality()["result"] == "unknown"
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

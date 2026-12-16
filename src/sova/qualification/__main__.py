@@ -280,6 +280,7 @@ def main(argv=None):
     signed_vault = sub.add_parser("sign-azure-vault-parity", help="Sign a pinned Key Vault comparison offline")
     ai_ids = sub.add_parser("ai-dispatch-request-ids", help="Show the approved probe request IDs for the migration run")
     signed_ai = sub.add_parser("sign-ai-dispatch-receipts", help="Sign pinned auditor receipts for AI provider attempts")
+    signed_ai_quality = sub.add_parser("sign-ai-quality-evidence", help="Sign the registered model's redacted evaluation")
     signed_harbor = sub.add_parser("sign-harbor-runtime-observation", help="Sign a pinned running image report for this migration run")
     signed_harbor_kube = sub.add_parser("sign-harbor-kubernetes-runtime", help="Sign a pinned Kubernetes rollout collector result")
     signed_cost = sub.add_parser("sign-priced-comparison", help="Sign the exact enrolled cost estimate for this migration run")
@@ -291,13 +292,15 @@ def main(argv=None):
     observation_delivery = sub.add_parser("publish-observation", help="Submit a pinned sealed observation to its private program API")
     for field in ("program", "contract", "run-binding"):
         for input_parser in (slo, signed_slo, capture, restore, signed_restore, telemetry, signed_telemetry,
-                             fresh_delivery, sealed_delivery, blob, signed_blob, vault, signed_vault, ai_ids, signed_ai, signed_harbor, signed_harbor_kube,
+                             fresh_delivery, sealed_delivery, blob, signed_blob, vault, signed_vault, ai_ids, signed_ai, signed_ai_quality,
+                             signed_harbor, signed_harbor_kube,
                              signed_cost, signed_audit, observation_delivery):
             input_parser.add_argument("--" + field, type=Path, required=True)
     for restore_parser in (restore, signed_restore):
         restore_parser.add_argument("--restore-report", type=Path, required=True)
         restore_parser.add_argument("--restore-report-sha256", required=True)
-    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_vault, signed_ai, signed_harbor,
+    for signed_parser in (signed_restore, signed_slo, signed_telemetry, fresh_delivery, signed_blob, signed_vault, signed_ai,
+                          signed_ai_quality, signed_harbor,
                           signed_harbor_kube, signed_cost, signed_audit):
         signed_parser.add_argument("--key-file", type=Path, required=True)
         signed_parser.add_argument("--issuer", required=True)
@@ -313,8 +316,12 @@ def main(argv=None):
         vault.add_argument("--" + field, type=Path, required=True)
     signed_vault.add_argument("--vault-report", type=Path, required=True)
     signed_vault.add_argument("--vault-report-sha256", required=True)
-    signed_ai.add_argument("--ai-receipts", type=Path, required=True)
-    signed_ai.add_argument("--ai-receipts-sha256", required=True)
+    for signed_ai_parser in (signed_ai, signed_ai_quality):
+        signed_ai_parser.add_argument("--ai-receipts", type=Path, required=True)
+        signed_ai_parser.add_argument("--ai-receipts-sha256", required=True)
+    signed_ai_quality.add_argument("--quality-suite", type=Path, required=True)
+    signed_ai_quality.add_argument("--quality-report", type=Path, required=True)
+    signed_ai_quality.add_argument("--quality-report-sha256", required=True)
     signed_harbor.add_argument("--runtime-report", type=Path, required=True)
     signed_harbor.add_argument("--runtime-report-sha256", required=True)
     signed_harbor_kube.add_argument("--runtime-snapshot", type=Path, required=True)
@@ -394,6 +401,17 @@ def main(argv=None):
                 artifact, expiry = read_ai_receipts(args, reference, contract, program, now=now)
                 summary = sign_program_artifact(args, program, artifact, channel=ai_dispatch_evidence,
                     observed_at=artifact["observation"]["last_validated_at"], expires=expiry, now=now)
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if args.command == "sign-ai-quality-evidence":
+            from sova.domain import ai_quality_evidence
+            from sova.qualification.ai_dispatch_receipts import read_quality
+
+            now = datetime.now(UTC)
+            reference, contract, program = enrolled_program(args, now=now)
+            artifact, observed, expires = read_quality(args, reference, contract, program, now=now)
+            summary = sign_program_artifact(args, program, artifact, channel=ai_quality_evidence,
+                observed_at=observed.isoformat(), expires=expires, now=now)
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False))
             return 0
         if args.command in ("sign-harbor-runtime-observation", "sign-harbor-kubernetes-runtime"):
