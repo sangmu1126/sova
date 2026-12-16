@@ -114,6 +114,8 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 12월 16일 `bf751e9`의 실제 AWS EC2→GCP Compute Engine 실행은 위 조건을 검증하고 안정화까지 마쳤다. GCE가 사설 TLS 구독으로 AWS에 연결했고 출발지의 복제 읽기 역할을 확인했다. 확정 주문 6건, 전송 실패와 미확정 주문은 각각 0건, HTTP 오류 응답은 1건이었다. 쓰기 정지 관측 상한은 하네스의 확인 구간을 포함해 30.714초였다. HAProxy를 재시작한 뒤 목적지 응답을 읽었다. AWS·GCP의 전용 자원과 접속 키, 시험 DB를 회수했다. `browser-online-aws-gcp-current/results`의 `run.json`과 `workspace-user-journey-complete.json` SHA-256은 각각 `15cf4d902dbd4990b94ae1d5837c3c80cbaec414ac3c0eeebfc84378d58e62df`, `da75f7ad2c271217097f56d61e957e6c9d5d3d845fe193fc49deea335d8b7892`다. [여섯 테마 검증 기록](six-theme-acceptance-2026-12-16.md#온라인-복제-이후-브라우저에서-출발지-복귀)
 
+`9672798`에서는 GCE→AWS EC2 방향을 실제 브라우저에서 재검증했다. AWS 구독자가 GCE의 등록된 읽기 역할을 이용해 사설 TLS 중계로 연결했고, 쓰기 정지 전 세 주문이 AWS에 도착했다. 확정 주문 6건, 전송 실패와 미확정 주문 각각 0건, HTTP 오류 응답 1건을 확인했다. 쓰기 정지 상한은 하네스 확인을 포함해 45.597초였다. 활성 AWS 앱의 경로와 상대 DB 자격 거부를 확인했다. 양쪽 전용 자원과 접속 키, 시험 DB를 모두 회수했다. `browser-online-gcp-aws-current/results`의 `run.json`, `workspace-user-journey-complete.json` SHA-256은 각각 `ded32c87c879a5aa37b9fbeeb9d50451957e6c7e44817e7cce8db4adca1a86b8`, `35899cdbd9de73a85d17471eecb2c206d4254cd22a43e93f167f24eb223fedd6`이다.
+
 ## 사설 관리형 DB 브라우저 검증
 
 `3d716b0`에서 AWS RDS와 Cloud SQL의 사설 TLS 연결에 전용 HTTPS 주문 앱을 연결했다. 앱의 첫 주문에서 PostgreSQL 기본 키 충돌(`23505`)과 HTTP 503을 관측해 이전을 시작하지 않았다. 관리형 어댑터 시험 데이터는 주문 ID 1~50을 직접 넣지만 시퀀스 시험을 위해 다음 값을 별도로 두었다. 브라우저용 초기 데이터에 한해 다음 주문 ID를 기존 데이터의 최댓값 이후로 맞췄다. 실제 실패 증거는 `local-dev-records/sova-dec15-next.dGIJIc/private-managed-workspace.CvayHl/trial/browser`에 있다. 실행·업무 보고서 SHA-256은 `f3bbcc1f3e023899e695af64031ef2f871418e8f41f030637a31fe317dc579c3`, `ebed290a21a1d608c8f323f66ca5a22016a88429661ec217c2cf4ee9e0d4c8d0`이다.

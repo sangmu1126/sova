@@ -391,6 +391,8 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 단독 이전 프로그램 시험에서는 실제 TLS PostgreSQL에 정상, 오분류, 응답 지연 세 경우의 독립 검증 기록을 각각 등록했다. 정확한 실패 평가만 제한된 통계를 표시했고 다른 공급자 기록의 제출을 거부했다. 검증자 신뢰를 철회하면 현재 판정이 `UNKNOWN`으로 바뀌었다. 검사 13개가 통과했다. 핵심 TLS 회귀는 324개 통과, 별도 실행 조건이 필요한 6개 제외였다. `final-quality-program-4cf873e/program/run.json`, `local-ai-quality-signed-negative/core/run.json` SHA-256은 각각 `157d2aef2c759316609e38bfdb52bccd06b269c978d54a75435505f5c02e9d02`, `53cf709d31b03a77a30727678875f4d83bb0c9e05b2a40eb2884a48687027761`이다. 정상 모델과 실패 모델의 `qualification/run.json` SHA-256은 각각 `f61d5d6c77fc86047784ad3fb7a826a9d7e74e75fe5d46f0712908ddc55b99ed`, `6fdd443a488cbb33b8fbb0942cd3b695262f380d276d300fc200d2b6e1a86237`이다.
 
+`5032d8c`의 정확도 시험에서는 같은 합성 문의 54건 모두의 일치를 등록 기준으로 사용했다. 외부 접속을 제한한 로컬 Qwen이 47건을 맞혔고 최장 1,603ms는 응답 시간 한도 10,000ms 안이었다. 검증은 같은 실행의 실제 응답 영수증 54건과 대조한 뒤 정확도 미달을 서명된 `FAIL`로 표시했다. 시험 두 개가 통과했고 임시 키·모델 프로세스·TLS DB를 회수했다. `real-model-exact-match-check/model/qualification`의 `run.json`, `local-model-classification.json` SHA-256은 각각 `a3744bb2f7ba1919d3f23c702f09f2d3ac30448c4ddedb1d84299836fd0edde3`, `d2151b2222757b639c9e5acd98eb9d5c813f814649e125a19baba3ccd24c8170`이다.
+
 ## 같은 AWS·GCP 이전 실행의 자원 구성과 비용 추정
 
 `8df7d64`에서 AWS EC2→GCP GCE→AWS 온라인 복제 중 보호된 접수 경로를 사용했다. 전환과 복귀 중 받은 주문을 경로 변경 뒤 실제 쓰기 DB에서 확인했다. 쓰기 정지 관측은 9.94초와 13.43초였다. 이 실행에 한해 GCE가 기동 중일 때 VM·디스크·공용 IPv4 구성을 조회하고, 애플리케이션 관측과 전용 자원 회수 영수증을 같은 실행으로 연결했다. 각 클라우드 자원·접수 DB·전용 접속 키를 회수했다.
@@ -398,6 +400,8 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 준비부터 정리까지 732초를 기준으로 AWS 구성 비용은 `USD 0.00661241`, 실제 조회한 GCP 구성의 추정 비용은 `USD 0.00582113`이었다. 공개 단가로 VM·디스크·공용 IPv4만 계산했다. 실제 청구액과 전송료는 미확인이다. 콘솔 읽기 모델에서 실행 지문과 등록한 앱이 일치할 때 두 금액을 표시했고 다른 고객·미등록 앱 조회에서는 반환하지 않았다. 비용 응답은 실행 권한을 부여하지 않는다. 원문 `paired-measured-cloud-intake/results`의 `result.json`, `monitoring.json`, `gcp-footprint.json` SHA-256은 각각 `054e42f8492898b2fdaf9ef2253fce1b0fe8e7dd3acbdf50ce68b341f7d0c889`, `74518c8dacdc68043cedaa028741d36b7301277e80457f8d5dc66f0a4888eb6c`, `e85090329cf5f1315ed5ff2e8a57074cbc217f434849470337157fb245f3789b`이다. `paired-measured-cloud-estimates/console-read-verification.json` SHA-256은 `5e70541ff90600322b4f32caa4df230f38a2d418c4672fc2ec9d042fa51efea4`다. [비용과 횡단 관측](../design/observability-cost.md)
 
 같은 실행에서 수집한 관리 이벤트는 AWS 5건과 GCP 4건이었다. 실제 TLS 감사 원장에서 실행 시간과 등록 자원을 대조했고 두 수집기의 중복 삽입은 없었다. 감사 전체 범위는 `UNKNOWN`을 유지했다. `paired-measured-cloud-audit/report.json` SHA-256은 `7eb16b6a72b6113b9abefa2b598354f7ccfc79153990acd39910f4d35f06499f`다.
+
+같은 732초 시험의 청구 귀속을 개인 계정에서 다시 조회했다. AWS 비용 할당 태그는 비활성이었고 GCP에 현재 신원이 조회할 수 있는 청구 내보내기 데이터셋이 없었다. 두 공급자의 실제 청구액은 미확인으로 유지했다. `paired-measured-actual-billing-readback.json` SHA-256은 `3c0acb833582ed25d5914747e2a840044eb251a1d654e669f3f3b415021d2554`다.
 
 `6634f57`의 실제 Keycloak·Chromium·TLS PostgreSQL 시험에서는 합성 비용으로 화면 표시를 별도 확인했다. AWS와 GCP의 두 추정값이 같은 실행의 관측과 함께 표시됐고 실제 청구액 미확인 문구와 전용 앱별 청구 자료도 구분해 읽혔다. 시험 2개와 콘솔 회귀 183개가 통과했고 운영 권한은 부여하지 않았다. 전체 기본 회귀는 3,269개 통과, 1,247개 제외였다. 전용 브라우저 인증 환경과 DB를 회수했다. `trial-cost-authenticated-browser/results/run.json`, `release-6634f57d-regression/pytest.log` SHA-256은 각각 `78e16caa8b3d5e5e99eb70d1517afe48d3908519b9a77a4cd5583bef96fa41e5`, `75c47815b5a62a5d21f343238d48f389790bdfae58a48a2c9460e9857dec39ee`다.
 
@@ -431,6 +435,10 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 `c469948`의 별도 로컬 브라우저 시험에서는 쓰기를 받는 중 주문 세 개를 목적지에서 먼저 읽었다. 이후 전환과 별도 승인 복귀를 진행해 쓰기 정지 중 접수한 주문을 각 활성 DB에서 확인했다. 전환과 복귀 뒤 HAProxy를 각각 재시작해 같은 HTTPS 주소에서 활성 앱의 응답을 확인했고 복제 객체와 전용 DB를 회수했다. 이 시험의 전환은 안정화 완료 전에 복귀하는 분기를 실행했다. `browser-online-cdc-failback-local/results/run.json` SHA-256은 `d97afedf0c52cd3c77878f25249b22810e9ef37e842afb3f7342e7e85e1bafd8`이다.
 
 `bf751e9`의 실제 AWS EC2→GCE 브라우저 시험은 온라인 복제 중 주문 세 개의 목적지 반영, 사설 TLS 구독, 제한된 AWS 복제 역할, 전환·안정화와 주문 여섯 건의 최종 확정을 확인했다. 독립 경로 확인까지의 쓰기 정지 상한은 30.714초였으며 시험 중간의 확인 대기를 포함한다. HTTP 오류 응답은 한 건, 전송 실패와 미확정 주문은 각각 0건이었다. 시험 자원과 전용 접속 키를 회수했다. [실행별 원문과 지문](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인)
+
+`9672798`의 GCE→AWS EC2 브라우저 시험은 AWS의 사설 구독과 GCE 복제 읽기 역할을 검증했다. 전환 전에 복제한 주문 세 개를 목적지에서 읽었고 안정화 뒤 주문 여섯 개를 모두 확정했다. HTTP 오류 응답은 한 건, 전송 실패와 최종 미확정 주문은 각각 0건이었다. 쓰기 정지 상한은 확인 대기 포함 45.597초였고 양쪽 전용 자원·키를 회수했다. [두 방향의 실행별 지문](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인)
+
+브라우저 두 실행의 원본 실행 보고서와 각 공급자 영수증을 지문으로 고정했다. 두 실행에서 AWS 관리 이벤트 5건, GCP 관리 이벤트 4건을 각각 읽어 독립 TLS 감사 원장에 저장했다. 같은 실행의 시간 범위·등록 자원과 대조했고 재전송에 추가된 행은 없었다. 다른 고객·앱 조회와 수집자 계정의 직접 원장 읽기는 거부됐다. 승인·효과는 만들지 않았고 전체 감사 범위는 `UNKNOWN`을 유지했다. `browser-cloud-audit/{aws-gcp,gcp-aws}/report.json` SHA-256은 각각 `9c9fa67c2b3997e8abb275fd3955add039ac1bf7106ea0a9e2c2811c2aa7f305`, `fa1775144393c79f53f64dcd9b60ac63aff2cff0b056287032f612a978979458`이다.
 
 ## 릴리스 이미지 검사와 콘솔 회귀
 
