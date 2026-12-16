@@ -160,12 +160,20 @@ def await_read(dsn, process, sql, expected, seconds=30):
     raise RuntimeError("Owned database did not exhibit the registered recovery state")
 
 
-def append_order(conn, key, amount):
+def append_orders(conn, key, amount, count):
+    suffix = "" if count == 1 else "-"
     with conn.transaction():
-        reference, = conn.execute("SELECT nextval('order_number_seq')").fetchone()
-        conn.execute("INSERT INTO orders VALUES (%s,'restore-customer',%s,%s)", (reference, key, amount))
-        conn.execute("INSERT INTO work_items VALUES (%s,%s,'done')", (reference, reference))
-        conn.execute("INSERT INTO idempotency_results VALUES ('restore-customer',%s,'confirmed')", (key,))
+        conn.execute("""WITH created_orders AS (
+            INSERT INTO orders (id,customer,idempotency_key,amount)
+            SELECT nextval('order_number_seq'),'restore-customer',%s ||
+                   CASE WHEN %s='' THEN '' ELSE %s || lpad(n::text,6,'0') END,%s::numeric
+              FROM generate_series(1,%s::integer) AS batch(n) ORDER BY n
+            RETURNING id,customer,idempotency_key
+        ), created_jobs AS (
+            INSERT INTO work_items (id,order_id,state) SELECT id,id,'done' FROM created_orders
+        )
+        INSERT INTO idempotency_results (customer,idempotency_key,result)
+            SELECT customer,idempotency_key,'confirmed' FROM created_orders""", (key, suffix, suffix, amount, count))
 
 
 def require_refusal(dsn, **transport):
@@ -267,7 +275,8 @@ def compare_recovered_audit(root, peer, archive, tools, env, paired_program=None
             path.unlink(missing_ok=True)
 
 
-def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None, paired_program=None):
+def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None, paired_program=None,
+              *, orders_per_phase=1):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
@@ -293,7 +302,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
                 append_audit(conn, "base-audit")
                 append_audit(conn, "other-app-data", tenant="other-fixture-tenant")
             conn.execute(sql.SQL("CREATE ROLE snapshot_reader REPLICATION LOGIN PASSWORD {}").format(sql.Literal(password)))
-            append_order(conn, "snapshot", "12.34")
+            append_orders(conn, "snapshot", "12.34", orders_per_phase)
         replication = make_conninfo(dsn, user="snapshot_reader", dbname="replication")
         # The disposable password reaches only the private child process.
         run("pg_basebackup", "--pgdata", base, "--dbname", replication, "--no-password",
@@ -302,7 +311,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         run("pg_verifybackup", "--exit-on-error", base)
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("SELECT pg_switch_wal()")
-            append_order(conn, "after-snapshot", "23.45")
+            append_orders(conn, "after-snapshot", "23.45", orders_per_phase)
             if archive_tools:
                 append_audit(conn, "wal-audit")
                 audit_end, = conn.execute("SELECT clock_timestamp()").fetchone()
@@ -312,11 +321,12 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             recovered_through, = conn.execute("SELECT clock_timestamp()").fetchone()
             location, = conn.execute("SELECT pg_create_restore_point(%s)::text", (fingerprint,)).fetchone()
             segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
-            append_order(conn, "after-recovery-point", "34.56")
+            append_orders(conn, "after-recovery-point", "34.56", orders_per_phase)
             if archive_tools:
                 append_audit(conn, "outside-point-audit")
             source_required_through_at, = conn.execute("SELECT clock_timestamp()").fetchone()
-            assert conn.execute("SELECT count(*) FROM orders").fetchone() == (3,)
+            source_rows, = conn.execute("SELECT count(*) FROM orders").fetchone()
+            assert source_rows == 3 * orders_per_phase
             conn.execute("SELECT pg_switch_wal()")
             original_identity, = conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()
         deadline = monotonic() + 15
@@ -368,10 +378,19 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         with psycopg.connect(peer) as conn:
             assert conn.execute("SELECT current_setting('cluster_name'), (SELECT system_identifier FROM pg_control_system()), ssl "
                                 "FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == ("sova-pitr-restore", original_identity, True)
-            data_rows = conn.execute("SELECT o.idempotency_key,o.amount::text,w.state,r.result FROM orders o "
-                "JOIN work_items w ON o.id=w.order_id JOIN idempotency_results r USING (customer,idempotency_key) "
-                "ORDER BY o.idempotency_key").fetchall()
-            assert data_rows == [("after-snapshot", "23.45", "done", "confirmed"), ("snapshot", "12.34", "done", "confirmed")]
+            data_rows = conn.execute("SELECT o.id,o.customer,o.idempotency_key,o.amount::text,w.id,w.state,r.result "
+                "FROM orders o JOIN work_items w ON o.id=w.order_id "
+                "JOIN idempotency_results r USING (customer,idempotency_key) ORDER BY o.id").fetchall()
+            expected_rows = []
+            for phase, amount in (("snapshot", "12.34"), ("after-snapshot", "23.45")):
+                for order in range(1, orders_per_phase + 1):
+                    key = phase if orders_per_phase == 1 else f"{phase}-{order:06d}"
+                    reference = len(expected_rows) + 1
+                    expected_rows.append((reference, "restore-customer", key, amount, reference, "done", "confirmed"))
+            if data_rows != expected_rows or conn.execute("""SELECT (SELECT count(*) FROM orders),
+                    (SELECT count(*) FROM work_items), (SELECT count(*) FROM idempotency_results)""").fetchone() != (
+                    len(expected_rows), len(expected_rows), len(expected_rows)):
+                raise RuntimeError("The restored orders, jobs, or idempotency results differ from the recovery point")
             try:
                 with conn.transaction():
                     conn.execute("INSERT INTO orders VALUES (-1,'restore-customer','unexpected',1)")
@@ -390,7 +409,8 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             "point_proof_sha256": sha256(json.dumps({"record": fingerprint, "lsn": location, "wal": catalog[segment]},
                                                   sort_keys=True).encode()).hexdigest(),
             "archive_catalog_sha256": digest(catalog_path), "base_manifest_sha256": digest(base / "backup_manifest"),
-            "archived_files": len(catalog), "recovered_rows": len(data_rows), "source_rows": 3,
+            "archived_files": len(catalog), "recovered_rows": len(data_rows), "source_rows": source_rows,
+            "synthetic_orders_per_phase": orders_per_phase,
             "pg_verifybackup_passed": True, "source_offline": True, "paused_read_only": True,
             "bad_wal_refused": True, "plaintext_and_missing_certificate_refused": True,
             "recovered_through": recovered_through.isoformat(), "source_required_through_at": source_required_through_at.isoformat(),
@@ -449,10 +469,13 @@ def main():
     parser.add_argument("--age-keygen-sha256")
     parser.add_argument("--archive-restart-checkpoint", type=Path)
     parser.add_argument("--archive-bucket")
+    parser.add_argument("--orders-per-phase", type=int, default=1, help="Bounded synthetic orders before and after the restore point")
     parser.add_argument("--retained-report-context", type=Path)
     parser.add_argument("--paired-program-archive-profile-sha256",
                         help="Verify both recovery and audit in one local program against the pinned owned archive profile")
     args = parser.parse_args()
+    if not 1 <= args.orders_per_phase <= 20_000:
+        parser.error("The synthetic workload requires 1 to 20,000 orders per phase")
     os.umask(0o077)
     pg, out = args.postgres_bin.resolve(strict=True), args.artifacts.resolve()
     tool_pins = {name: getattr(args, name + "_sha256") for name in _TOOLS}
@@ -507,7 +530,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     with TemporaryDirectory(prefix="sova-pitr-", dir="/tmp") as temp:
         result = run_owned(Path(temp), out, pg, env, archive_tools, restart, archive_bucket=args.archive_bucket,
-                           paired_program=paired_program)
+                           paired_program=paired_program, orders_per_phase=args.orders_per_phase)
     if changed_sources(_REPO, source["sources_sha256"], source["source_links_sha256"]):
         raise ValueError("Recovery verification sources changed during the run")
     report = source | result | {"passed": True, "tools_sha256": tool_pins, "owned_data_removed": not Path(temp).exists(),
