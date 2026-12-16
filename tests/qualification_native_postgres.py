@@ -444,7 +444,7 @@ def main(argv=None):
         else:
             tests = ("tests/integration/test_order_intake.py",)
             selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
-                        "or pooled_intake_checks or gateway_readiness or queue_observer")
+                        "or pooled_intake_checks or gateway_readiness or queue_observer or role_bound_durable_intake")
         if args.alert_runtime:
             binding = json.loads(args.alert_runtime.read_text())
             image = binding.get("prometheus", "") if type(binding) is dict else ""

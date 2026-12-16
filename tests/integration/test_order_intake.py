@@ -434,20 +434,28 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
         with admin.transaction():
             for policy in ("registered_read", "registered_intake", "registered_dispatch"):
                 admin.execute(sql.SQL("DROP POLICY {} ON sova_order_intake.orders").format(sql.Identifier(policy)))
+            admin.execute("DROP TRIGGER order_intake_count_rows ON sova_order_intake.orders")
             admin.execute(migration_sql("postgres_order_intake_v1.sql"))
             for login in (writer, worker, other):
                 admin.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) FROM {}")
                               .format(sql.Identifier(login)))
         earlier = OrderIntent("upgrade", "buyer", "before", "12.00")
-        accepted = intake.accept(earlier)
         with intake.connect() as conn:
             old_backend, table_oid = conn.execute(
                 "SELECT pg_backend_pid(), 'sova_order_intake.orders'::regclass::oid").fetchone()
+            previous_id = conn.execute("""INSERT INTO sova_order_intake.orders
+                (tenant_id,run_id,customer,idempotency_key,amount,expires_at) VALUES
+                (%s,%s,%s,%s,%s,clock_timestamp()+interval '2 minutes') RETURNING acceptance_id""",
+                (tenant, run, earlier.customer, earlier.idempotency_key, earlier.amount)).fetchone()[0]
+        accepted = intake.status(previous_id, earlier.customer)
+        assert accepted["state"] == "accepted"
         with dispatch.connect() as conn:
             old_dispatch_backend = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
 
         install_order_intake(admin)
         assert intake.accept(earlier) == accepted
+        assert admin.execute("SELECT total FROM sova_order_intake.run_totals WHERE tenant_id=%s AND run_id=%s",
+                             (tenant, run)).fetchone() == (1,)
         assert foreign.status(UUID(hex=accepted["acceptance_id"]), "buyer") is None
         assert intake.accept(OrderIntent("upgrade", "buyer", "after", "13.00"))["state"] == "accepted"
         assert dispatch.claim().acceptance_id == UUID(hex=accepted["acceptance_id"])
@@ -495,6 +503,65 @@ def test_role_bound_durable_intake_is_idempotent_and_capacity_limited(intake_rol
         with pytest.raises(ContractError, match="another scope"):
             bind_order_intake_role(admin, intake_role, tenant="other", run=run, dispatch=False)
     assert dispatch.claim() is not None
+
+
+def test_role_bound_durable_intake_counts_only_committed_rows_under_the_storage_bound(intake_roles, postgres_database):
+    tenant, run = "counted-intake", uuid4().hex
+    intake, role = intake_roles(tenant, run, capacity=4096)
+    foreign, _ = intake_roles(tenant, uuid4().hex)
+    parameters = (tenant, run)
+    write = """INSERT INTO sova_order_intake.orders (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
+               SELECT %s,%s,'buyer','order-'||n,1,clock_timestamp()+interval '1 minute'
+                 FROM generate_series(%s,%s) AS offered(n)"""
+    with intake.connect() as conn:
+        conn.execute(write, (*parameters, 1, 4095))
+        conn.execute(write + " ON CONFLICT DO NOTHING", (*parameters, 1, 1))
+        assert conn.execute("SELECT sova_order_intake.registered_total(%s,%s)", parameters).fetchone() == (4095,)
+
+    with pytest.raises(psycopg.errors.ProgramLimitExceeded, match="storage limit"):
+        with intake.connect() as conn:
+            conn.execute(write, (*parameters, 4096, 4097))
+
+    confirm = intake.accept(OrderIntent("bounded", "buyer", "order-4096", "1.00"))
+    assert confirm["state"] == "accepted"
+    assert intake.accept(OrderIntent("bounded", "buyer", "order-4096", "1.00")) == confirm
+    with pytest.raises(ContractError, match="capacity"):
+        intake.accept(OrderIntent("bounded", "buyer", "order-4097", "1.00"))
+
+    with foreign.connect() as conn:
+        assert conn.execute("SELECT sova_order_intake.registered_total(%s,%s)", parameters).fetchone() == (None,)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with intake.connect() as conn:
+            conn.execute("DELETE FROM sova_order_intake.run_totals")
+
+    with psycopg.connect(postgres_database[0]) as admin:
+        assert admin.execute("SELECT total FROM sova_order_intake.run_totals WHERE tenant_id=%s AND run_id=%s",
+                             parameters).fetchone() == (4096,)
+        with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState, match="different intake scope"), admin.transaction():
+            admin.execute("UPDATE sova_order_intake.orders SET run_id='changed' WHERE tenant_id=%s AND run_id=%s",
+                          parameters)
+        admin.execute("DELETE FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND idempotency_key=%s",
+                      (*parameters, "order-2"))
+    assert intake.accept(OrderIntent("bounded", "buyer", "order-4097", "1.00"))["state"] == "accepted"
+    with psycopg.connect(postgres_database[0]) as admin:
+        admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (role,))
+    with intake.connect() as conn:
+        assert conn.execute("SELECT sova_order_intake.registered_total(%s,%s)", parameters).fetchone() == (None,)
+
+
+def test_role_bound_durable_intake_rejects_new_orders_with_disabled_counter(intake_roles, postgres_database):
+    intake, _ = intake_roles("orders", uuid4().hex)
+    assert intake.admission_ready()
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        admin.execute("ALTER TABLE sova_order_intake.orders DISABLE TRIGGER order_intake_count_rows")
+        try:
+            assert not intake.admission_ready()
+            with pytest.raises(ContractError, match="capacity"):
+                intake.accept(OrderIntent("blocked", "buyer", "disabled-counter", "1.00"))
+        finally:
+            admin.execute("ALTER TABLE sova_order_intake.orders ENABLE TRIGGER order_intake_count_rows")
+    assert intake.admission_ready()
+    assert intake.accept(OrderIntent("restored", "buyer", "after-restoration", "1.00"))["state"] == "accepted"
 
 
 def test_status_batch_returns_only_scoped_orders_and_observes_revocation(intake_roles, postgres_database):

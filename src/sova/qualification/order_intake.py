@@ -32,6 +32,9 @@ _MAX_ATTEMPTS = 16
 MAX_STATUS_IDS = 32
 _FIELDS = "acceptance_id,customer,idempotency_key,amount,state,receipt,served_by,expires_at,attempts,lease_until"
 _RLS_ACTIVE = "pg_catalog.row_security_active('sova_order_intake.orders'::regclass)"
+_COUNTER_ACTIVE = """(SELECT count(*)=2 FROM pg_trigger WHERE tgrelid='sova_order_intake.orders'::regclass
+    AND tgname IN ('order_intake_count_rows','order_intake_count_truncate')
+    AND tgenabled IN ('O','A') AND tgfoid='sova_order_intake.maintain_run_totals()'::regprocedure)"""
 
 
 def open_intake(config, *, tenant, run):
@@ -114,6 +117,7 @@ def install_order_intake(conn):
         conn.execute(migration_sql("postgres_order_intake_v1.sql"))
         conn.execute(migration_sql("postgres_order_intake_v2.sql"))
         conn.execute(migration_sql("postgres_order_intake_v3.sql"))
+        conn.execute(migration_sql("postgres_order_intake_v4.sql"))
 
 
 def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):
@@ -143,6 +147,7 @@ def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=Fa
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sova_order_intake TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.run_allowed(text,text,boolean) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.registered_total(text,text) TO {}").format(who))
         conn.execute(sql.SQL("GRANT SELECT ON sova_order_intake.orders TO {}").format(who))
         if dispatch:
             conn.execute(sql.SQL("GRANT UPDATE (state,attempts,lease_token,lease_until,ready_at,receipt,served_by) "
@@ -189,7 +194,7 @@ class PostgresOrderIntake:
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=True)
             return conn.execute(f"""SELECT NOT pg_is_in_recovery() AND current_setting('fsync')='on'
-                AND {_RLS_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)
+                AND {_RLS_ACTIVE} AND {_COUNTER_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)
                 AND has_table_privilege('sova_order_intake.orders','SELECT')
                 AND NOT has_table_privilege('sova_order_intake.orders','INSERT,DELETE,TRUNCATE,TRIGGER')
                 AND NOT has_any_column_privilege('sova_order_intake.orders','UPDATE')
@@ -275,8 +280,8 @@ class PostgresOrderIntake:
                 row = conn.execute(f"""INSERT INTO sova_order_intake.orders
                     (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
                     SELECT %s,%s,%s,%s,%s,clock_timestamp()+%s
-                    WHERE (SELECT {_RLS_ACTIVE})
-                      AND (SELECT count(*) FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s)<%s
+                    WHERE (SELECT {_RLS_ACTIVE}) AND {_COUNTER_ACTIVE}
+                      AND sova_order_intake.registered_total(%s,%s)<%s
                     RETURNING """ + _FIELDS + ",clock_timestamp()",
                     (*identity, Decimal(intent.amount), self.window, *self.scope, self.capacity)).fetchone()
                 if row is None:
