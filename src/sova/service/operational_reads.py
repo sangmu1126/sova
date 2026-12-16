@@ -23,7 +23,7 @@ from sova.service.destination_capabilities import (
     check_capability_registration,
     read_destination_capabilities,
 )
-from sova.service.direct_cloud_reads import read_cross_cloud
+from sova.service.direct_cloud_reads import check_billing_registration, read_cross_cloud
 from sova.service.cost_comparison import check_cost_comparison_registration, read_cost_comparison
 from sova.service.focus_billing import check_focus_billing_registration, read_focus_billing
 from sova.service.onprem_cost import read_onprem_cost
@@ -80,7 +80,7 @@ class OperationalReadModels:
                     identifier(spec["run_id"])
             cross_cloud = row.get("cross_cloud")
             if cross_cloud is not None:
-                if type(cross_cloud) is not dict or set(cross_cloud) - {"periodic", "billing_file", "trial_cost"} != {
+                if type(cross_cloud) is not dict or set(cross_cloud) - {"periodic", "billing_file", "billing", "trial_cost"} != {
                     "run_id", "monitoring_file", "pricing_file"
                 }:
                     raise ContractError("Exact direct-cloud registration required")
@@ -89,6 +89,10 @@ class OperationalReadModels:
                     path = cross_cloud.get(field)
                     if path is not None and (type(path) is not str or not Path(path).is_absolute()):
                         raise ContractError("Operator-selected direct-cloud path required")
+                if "billing" in cross_cloud:
+                    if "billing_file" in cross_cloud:
+                        raise ContractError("Select one direct-cloud billing registration")
+                    check_billing_registration(cross_cloud["billing"])
                 if "periodic" in cross_cloud:
                     periodic = cross_cloud["periodic"]
                     if (type(periodic) is not dict or set(periodic) != {"file", "profile_sha256"}

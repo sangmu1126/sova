@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import math
+from pathlib import Path
 import re
 
 from sova.domain.contracts import ContractError, digest, utc
@@ -164,6 +165,19 @@ def _billing(raw, scope, run_id):
             "complete_tco": False}
 
 
+def check_billing_registration(spec):
+    _keys(spec, "file record_sha256 start end_exclusive")
+    if type(spec["file"]) is not str or not Path(spec["file"]).is_absolute():
+        raise ContractError("Operator-selected pinned billing path required")
+    digest(spec["record_sha256"])
+    try:
+        first, last = (date.fromisoformat(spec[key]) for key in ("start", "end_exclusive"))
+    except (ValueError, TypeError) as error:
+        raise ContractError("Exact UTC billing dates required") from error
+    if (first.isoformat(), last.isoformat()) != (spec["start"], spec["end_exclusive"]) or not 1 <= (last - first).days <= 7:
+        raise ContractError("Exact bounded UTC billing interval required")
+
+
 def trial_cost_projection(raw, scope, run_id, monitoring, now):
     _keys(raw, "version tenant_id application_id run_id observed_at monitoring_sha256 trial_receipt_sha256 "
                "window_start window_end window_seconds currency providers")
@@ -198,8 +212,10 @@ def read_cross_cloud(spec, scope, now, load):
                        lambda raw: _monitoring(raw, scope, spec["run_id"])),
         "public_compute": (spec["pricing_file"], timedelta(hours=24), _rates),
     }
-    if "billing_file" in spec:
-        readers["billing"] = (spec["billing_file"], timedelta(hours=24),
+    billing = spec.get("billing")
+    if billing is not None or "billing_file" in spec:
+        path = billing["file"] if billing is not None else spec["billing_file"]
+        readers["billing"] = (path, timedelta(hours=24),
                               lambda raw: _billing(raw, scope, spec["run_id"]))
     for kind, (path, ttl, reader) in readers.items():
         frames[kind] = {"state": "unavailable", "reason": "collector_not_configured"}
@@ -209,6 +225,9 @@ def read_cross_cloud(spec, scope, now, load):
                 versions = (1, 2) if kind in {"public_compute", "billing"} else (1,)
                 if type(raw["version"]) is not int or raw["version"] not in versions:
                     raise ContractError("Unsupported direct-cloud record")
+                if kind == "billing" and billing is not None and (record_digest != billing["record_sha256"]
+                        or (raw["start"], raw["end_exclusive"]) != (billing["start"], billing["end_exclusive"])):
+                    raise ContractError("The registered trial billing file or interval changed")
                 body = reader(raw)
                 if kind == "public_compute" and raw["version"] == 2:
                     for rate in body["rates"]:

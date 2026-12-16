@@ -119,3 +119,30 @@ def test_wrong_periodic_profile_never_marks_environment_healthy(tmp_path):
     frame = read(tmp_path, sample(0, profile="b" * 64), billing())["cross_cloud"]
     assert frame["periodic"]["state"] == "unavailable"
     assert frame["billing"]["state"] == "fresh"
+
+
+def test_registered_billing_refuses_replaced_bytes_or_another_period(tmp_path):
+    bill = billing()
+    bill["providers"]["aws"].update(status="reported", amount="12.345678901", currency="USD", reason=None)
+    bill_path = tmp_path / "billing.json"
+    pinned = {"file": write(bill_path, bill), "record_sha256": sha256(bill_path.read_bytes()).hexdigest(),
+              "start": bill["start"], "end_exclusive": bill["end_exclusive"]}
+    cross_cloud = {"run_id": RUN, "monitoring_file": None, "pricing_file": None, "billing": pinned}
+
+    def model(**registration):
+        return OperationalReadModels([{"tenant_id": SCOPE[0], "application_id": SCOPE[1], "health": None, "cost": None,
+            "cross_cloud": cross_cloud | registration}], clock=lambda: NOW)
+
+    current = model()
+    assert current.read(*SCOPE)["cross_cloud"]["billing"]["providers"]["aws"]["amount"] == "12.345678901"
+    assert "cross_cloud" not in current.read("other-tenant", SCOPE[1])
+    rejected = {"state": "unavailable", "reason": "collector_record_invalid_or_unreadable"}
+    assert model(billing=pinned | {"start": "2026-12-03"}).read(*SCOPE)["cross_cloud"]["billing"] == rejected
+    with pytest.raises(ContractError, match="Select one"):
+        model(billing_file=str(bill_path))
+    with pytest.raises(ContractError, match="bounded UTC billing interval"):
+        model(billing=pinned | {"start": "20261204"})
+
+    bill["providers"]["aws"]["amount"] = "99.99999"
+    write(bill_path, bill)
+    assert current.read(*SCOPE)["cross_cloud"]["billing"] == rejected
