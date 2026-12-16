@@ -90,7 +90,7 @@ def _confirmed_fenced_intake(witness, reference, plan, admission_window, admitte
     return matched
 
 
-def _first_upload_delay_bound(journal, first, outcomes, scheduled):
+def _first_upload_timing(journal, first, outcomes, scheduled, budget_ms):
     if journal["scope"]["version"] != 2:
         return None
     offers, uploads = journal.get("offers"), journal.get("uploads")
@@ -106,7 +106,8 @@ def _first_upload_delay_bound(journal, first, outcomes, scheduled):
         raise ContractError("Duplicate or unrelated transmission observations")
     if len(offered) != scheduled or len(first) != scheduled:
         return None
-    longest = 0
+    longest = late = 0
+    budget_ns = budget_ms * 1_000_000
     for request in journal["requests"]:
         identity = request["request_id"]
         offer, attempt = offered[identity], first.get(identity)
@@ -120,8 +121,10 @@ def _first_upload_delay_bound(journal, first, outcomes, scheduled):
                 or any(type(value) is not int or not 0 <= value < 2**63 for value in times)
                 or not times[0] <= times[1] <= times[2] <= times[3]):
             raise ContractError("Initial transmission must match its offered slot and monotonic clock")
-        longest = max(longest, times[2] - times[0])
-    return (longest + 999_999) // 1_000_000
+        elapsed = times[2] - times[0]
+        longest = max(longest, elapsed)
+        late += elapsed > budget_ns
+    return (longest + 999_999) // 1_000_000, late
 
 
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
@@ -191,7 +194,9 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     total_times = [row["total_completion_ms"] for row in measured["requests"]]
     entirely_measured = len(total_times) == scheduled and all(value is not None for value in total_times)
     upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
-    upload_delay = _first_upload_delay_bound(journal, first, outcomes, scheduled) if upload_budget is not None else None
+    upload_timing = (_first_upload_timing(journal, first, outcomes, scheduled, upload_budget)
+                     if upload_budget is not None else None)
+    upload_delay, late_uploads = upload_timing if upload_timing is not None else (None, 0)
     # Raw journal and SELECT stay with the independent verifier. The artifact
     # carries a digest of these exact records and aggregate counters only.
     report = {
@@ -239,7 +244,7 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         if (measured["data_integrity"] == "SATISFIED" and upload_budget is not None and upload_delay > upload_budget
                 and _within_client_completion_budget(evidence | {"maximum_first_upload_delay_ms": upload_budget}, availability)):
             timing_failure = failure | {"first_upload_overage": {"workload_profile_sha256": workload_profile_digest,
-                "completed_requests": confirmed, "maximum_delay_ms": upload_delay}}
+                "completed_requests": confirmed, "late_requests": late_uploads, "maximum_delay_ms": upload_delay}}
             if public_first_upload_overage(timing_failure, availability) is not None:
                 failure = timing_failure
         return failure, VerificationResult.FAIL, private_report

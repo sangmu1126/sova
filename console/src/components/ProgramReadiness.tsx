@@ -441,6 +441,16 @@ export function ProgramReadiness({
                               "ko-KR",
                             )}
                             건 DB 대조 완료
+                            {req.proof.first_upload_overage.late_requests !==
+                              undefined && (
+                              <>
+                                {" · "}첫 전송 기한 초과{" "}
+                                {req.proof.first_upload_overage.late_requests.toLocaleString(
+                                  "ko-KR",
+                                )}
+                                건
+                              </>
+                            )}
                             <br />첫 전송 최장{" "}
                             {req.proof.first_upload_overage.maximum_delay_ms.toLocaleString(
                               "ko-KR",

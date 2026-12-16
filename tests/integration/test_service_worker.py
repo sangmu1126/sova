@@ -586,6 +586,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     failure, verdict, _ = build_completion_report(**(receipts | {"journal": delayed}))
     assert verdict == VerificationResult.FAIL
     assert failure["first_upload_overage"]["completed_requests"] == 2
+    assert failure["first_upload_overage"]["late_requests"] == 1
     assert failure["first_upload_overage"]["workload_profile_sha256"] == workload
     assert failure["first_upload_overage"]["maximum_delay_ms"] >= 2000
     assert real_receipt["fenced_intake"]["confirmed"] == 1

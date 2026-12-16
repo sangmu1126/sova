@@ -1058,16 +1058,21 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     pg_programs.require_evidence(phase, (replace(evidence, artifact_digest=valid_artifact),))
 
     overage = {"first_upload_overage": {"workload_profile_sha256": workload["sha256"],
-        "completed_requests": 120, "maximum_delay_ms": 287}, "report_sha256": "e" * 64}
+        "completed_requests": 120, "maximum_delay_ms": 287, "late_requests": 9}, "report_sha256": "e" * 64}
+    legacy = overage | {"first_upload_overage": {key: value for key, value in overage["first_upload_overage"].items()
+                                                  if key != "late_requests"}}
+    wrong_run = overage | {"first_upload_overage": overage["first_upload_overage"] | {"workload_profile_sha256": "a" * 64}}
+    wrong_count = overage | {"first_upload_overage": overage["first_upload_overage"] | {"late_requests": 121}}
+    public = {"completed_requests": 120, "maximum_delay_ms": 287, "budget_ms": 125}
     with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
-        for index, observed in enumerate((overage, overage | {"first_upload_overage":
-                overage["first_upload_overage"] | {"workload_profile_sha256": "a" * 64}}), start=10):
+        for index, (observed, summary) in enumerate(((overage, public | {"late_requests": 9}), (legacy, public),
+                                                      (wrong_run, None), (wrong_count, None)), start=10):
             stamp = at + timedelta(microseconds=index)
             artifact = observations.record(app, item.obligation_id,
                 bind_program_observation(program, saved.digest, item.obligation_id, observed))
             failed = replace(evidence, evidence_id=f"client-case-{index}", artifact_digest=artifact,
                              result=VerificationResult.FAIL, observed_at=stamp)
-            if index == 10:
+            if summary is not None:
                 require_program_publication_summary(failed, contract.document["spec"], observed)
             else:
                 with pytest.raises(ContractError, match="independently retained report digest"):
@@ -1077,8 +1082,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
             report = response.json()["report"]
             row = next(row for group in report["areas"] for row in group["requirements"] if row["id"] == item.obligation_id)
             assert response.status_code == 200 and row["result"] == "fail" and not report["execution_authorized"]
-            assert row["proof"].get("first_upload_overage") == (
-                {"completed_requests": 120, "maximum_delay_ms": 287, "budget_ms": 125} if index == 10 else None)
+            assert row["proof"].get("first_upload_overage") == summary
             assert "client_completion" not in row["proof"]
 
 

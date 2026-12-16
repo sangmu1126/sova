@@ -215,7 +215,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     }
     if first_upload_overage:
         client_report = {"report_sha256": client_report["report_sha256"], "first_upload_overage": {
-            "workload_profile_sha256": workload["sha256"], "completed_requests": 120, "maximum_delay_ms": 287,
+            "workload_profile_sha256": workload["sha256"], "completed_requests": 120, "maximum_delay_ms": 287, "late_requests": 9,
         }}
     complete = bind_program_observation(program, contract.digest, receipt_check.obligation_id, client_report, run=run)
     completion_digest = observations.record(h.app, receipt_check.obligation_id, complete)

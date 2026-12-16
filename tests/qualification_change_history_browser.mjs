@@ -130,9 +130,10 @@ try {
   if (c.firstUploadOverage) {
     const overage = clientReceipt?.proof?.first_upload_overage;
     if (clientReceipt?.result !== "fail" || overage?.completed_requests !== 120 || overage.maximum_delay_ms !== 287 ||
-        overage.budget_ms !== 125 || "client_completion" in clientReceipt.proof)
+        overage.budget_ms !== 125 || overage.late_requests !== 9 || "client_completion" in clientReceipt.proof)
       throw new Error("Expected the bound failure summary without a completion pass");
     await migration.getByText(/주문 120건 DB 대조 완료/).waitFor();
+    await migration.getByText(/첫 전송 기한 초과 9건/).waitFor();
     await migration.getByText(/첫 전송 최장 287ms · 허용 125ms/).waitFor();
     if (await migration.getByText(/요청 120건 완료/).count()) throw new Error("Failure is shown as a completion pass");
   } else {

@@ -75,6 +75,7 @@ export interface ReadinessRequirement {
       completed_requests: number;
       maximum_delay_ms: number;
       budget_ms: number;
+      late_requests?: number;
     };
     service_level?: ServiceLevelProof;
     retained_restore?: RetainedRestoreProof;
@@ -214,13 +215,21 @@ function areas(value: unknown): value is ReadinessArea[] {
 const clientCompletionVerifier = "resource-client-completion-budget-v1";
 
 function firstUploadOverage(value: unknown) {
-  if (!object(value) || Object.keys(value).length !== 3) return false;
-  const { completed_requests, maximum_delay_ms, budget_ms } = value;
+  if (!object(value)) return false;
+  const hasLateRequests = Object.hasOwn(value, "late_requests");
+  if (Object.keys(value).length !== 3 + Number(hasLateRequests)) return false;
+  const { completed_requests, maximum_delay_ms, budget_ms, late_requests } =
+    value;
   return (
     typeof completed_requests === "number" &&
     Number.isSafeInteger(completed_requests) &&
     completed_requests >= 1 &&
     completed_requests <= 1_000_000 &&
+    (!hasLateRequests ||
+      (typeof late_requests === "number" &&
+        Number.isSafeInteger(late_requests) &&
+        late_requests >= 1 &&
+        late_requests <= completed_requests)) &&
     typeof budget_ms === "number" &&
     Number.isSafeInteger(budget_ms) &&
     budget_ms >= 1 &&

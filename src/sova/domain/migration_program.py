@@ -601,9 +601,9 @@ def public_first_upload_overage(observation, availability):
         return None
     profile = availability.get("client_workload_profile")
     overage = observation["first_upload_overage"]
-    if type(profile) is not dict or type(overage) is not dict or overage.keys() != {
-        "workload_profile_sha256", "completed_requests", "maximum_delay_ms",
-    }:
+    fields = {"workload_profile_sha256", "completed_requests", "maximum_delay_ms"}
+    if (type(profile) is not dict or type(overage) is not dict
+            or overage.keys() not in (fields, fields | {"late_requests"})):
         return None
     budget, maximum = profile.get("max_first_upload_delay_ms"), overage["maximum_delay_ms"]
     requests = overage["completed_requests"]
@@ -611,12 +611,18 @@ def public_first_upload_overage(observation, availability):
             or not budget < maximum <= 3_600_000 or type(requests) is not int or not 1 <= requests <= 1_000_000
             or (overage["workload_profile_sha256"], requests) != (profile.get("sha256"), profile.get("scheduled_requests"))):
         return None
+    late = overage.get("late_requests")
+    if "late_requests" in overage and (type(late) is not int or not 1 <= late <= requests):
+        return None
     try:
         digest(observation["report_sha256"])
         digest(overage["workload_profile_sha256"])
     except ContractError:
         return None
-    return {"completed_requests": requests, "maximum_delay_ms": maximum, "budget_ms": budget}
+    summary = {"completed_requests": requests, "maximum_delay_ms": maximum, "budget_ms": budget}
+    if late is not None:
+        summary["late_requests"] = late
+    return summary
 
 
 def require_program_policy_channels(program, spec):

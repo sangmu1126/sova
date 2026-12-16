@@ -83,10 +83,18 @@ it("accepts a bounded first upload failure only on a failed client verification"
     proof.first_upload_overage,
   );
   expect(outcome?.gate_accepted).toBe(false);
+  const counted = { ...proof.first_upload_overage, late_requests: 9 };
+  Object.assign(req, { proof: { ...proof, first_upload_overage: counted } });
+  expect(
+    readiness(f, now).report?.areas[0].requirements[0].proof
+      ?.first_upload_overage,
+  ).toEqual(counted);
   for (const invalid of [
     { ...proof.first_upload_overage, maximum_delay_ms: 125 },
     { ...proof.first_upload_overage, completed_requests: -1 },
     { ...proof.first_upload_overage, client_record: "private-data" },
+    { ...counted, late_requests: 0 },
+    { ...counted, late_requests: 3601 },
   ]) {
     Object.assign(req, { proof: { ...proof, first_upload_overage: invalid } });
     expect(() => readiness(f, now)).toThrow();
