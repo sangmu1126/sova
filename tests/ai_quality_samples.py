@@ -1,5 +1,25 @@
 """Synthetic customer support tickets for the local model qualification only."""
 
+MODEL_QUALITY_PROFILES = {
+    "english-six": (6, 0, "pass"),
+    "multilingual-54": (54, 12, "pass"),
+    "latency-block-54": (54, 12, "fail"),
+    "accuracy-block-54": (54, 12, "fail"),
+    "multilingual-exact-54": (54, 12, "pass"),
+    "multilingual-holdout-27": (27, 12, "pass"),
+}
+
+CANDIDATE_CLASSIFICATION_PREFIX = (
+    "Classify one English, Korean, or Japanese support ticket. Use the customer's primary request.\n"
+    "login: help getting into or unlocking an account, including passwords, sign-in verification codes, "
+    "passkeys, authentication keys, or two-factor authentication.\n"
+    "billing: payments, invoices, receipts, charges after cancellation, refunds, renewal fees, or updating a payment method.\n"
+    "other: requests outside the two categories above.\n"
+    "Do not answer the ticket. Output one of these exact lowercase words: login, billing, other.\n"
+    "<ticket>\n"
+)
+CANDIDATE_CLASSIFICATION_SUFFIX = "\n</ticket>\nLabel:"
+
 MULTILINGUAL_TICKETS = {
     "en": {
         "login": (
@@ -77,6 +97,61 @@ MULTILINGUAL_TICKETS = {
             "画面の表示言語を変更する方法を教えてください。",
             "ヘルプ記事にある画像が表示されません。",
             "デスクトップ通知をオフにしたいです。",
+        ),
+    },
+}
+
+
+MULTILINGUAL_TICKETS_HOLDOUT = {
+    "en": {
+        "login": (
+            "The authenticator on my old phone is gone and I'm locked out.",
+            "My passkey works on my tablet, but the sign-in page on my laptop won't accept it.",
+            "I received a confirmation email but my temporary password is still rejected.",
+        ),
+        "billing": (
+            "The payment went through. Where can I get a VAT invoice?",
+            "Please reverse the charge for the plan I canceled last Friday.",
+            "I want renewal payments to come from our corporate card.",
+        ),
+        "other": (
+            "The date column sorts alphabetically instead of in date order.",
+            "Is there a way to select multiple messages at once?",
+            "The app keeps switching back to light mode when I restart it.",
+        ),
+    },
+    "ko": {
+        "login": (
+            "인증 앱을 지웠더니 계정에 들어갈 방법이 없어요.",
+            "노트북을 바꾼 뒤 패스키로 로그인할 때 자꾸 실패합니다.",
+            "임시 비밀번호를 받았는데 접속 화면에서 사용할 수 없다고 나와요.",
+        ),
+        "billing": (
+            "지난주 결제 건의 세금계산서를 다시 받을 수 있나요?",
+            "무료 체험을 끝냈는데 유료 요금이 청구됐습니다. 취소해 주세요.",
+            "다음 정기 결제부터는 회사 명의 카드로 납부하려고 합니다.",
+        ),
+        "other": (
+            "목록의 날짜가 시간순으로 정렬되지 않습니다.",
+            "메시지를 하나씩 누르지 않고 모두 선택할 수 있나요?",
+            "앱을 다시 열면 설정한 다크 모드가 풀립니다.",
+        ),
+    },
+    "ja": {
+        "login": (
+            "認証アプリを消したため、アカウントに入れなくなりました。",
+            "新しいパソコンでパスキーが認識されず、サインインできません。",
+            "仮パスワードを受け取りましたが、ログイン画面で拒否されます。",
+        ),
+        "billing": (
+            "先週支払った分の適格請求書を再発行してください。",
+            "無料トライアルを終了した後に引き落としがあり、取り消したいです。",
+            "次回から更新料金を会社のカードで支払いたいです。",
+        ),
+        "other": (
+            "一覧の日付を時系列で並べ替えられません。",
+            "メッセージをまとめて選択する方法はありますか。",
+            "アプリを起動し直すとダークモードの設定が戻ってしまいます。",
         ),
     },
 }

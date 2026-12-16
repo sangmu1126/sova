@@ -24,6 +24,7 @@ from xml.etree.ElementTree import ParseError, parse
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from ai_quality_samples import MODEL_QUALITY_PROFILES
 from qualification_postgres import ClockWatch, INTAKE_LOAD_PROFILES, certificates, remove_owned_workspace_identity
 from qualification_source_integrity import changed_sources, record_sources
 
@@ -322,7 +323,7 @@ def main(argv=None):
     parser.add_argument("--scanner-order-harbor", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
-    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54", "latency-block-54", "accuracy-block-54"))
+    parser.add_argument("--local-model-quality", choices=tuple(MODEL_QUALITY_PROFILES))
     parser.add_argument("--audit-age", type=Path)
     parser.add_argument("--audit-age-sha256")
     parser.add_argument("--audit-age-keygen-sha256")
@@ -1329,8 +1330,7 @@ def main(argv=None):
                     report["local_model_classification_sha256"] = sha256(assessment.read_bytes()).hexdigest()
                     classified = json.loads(assessment.read_bytes())
                     proof = classified.get("same_run_quality_evidence") or {}
-                    expected_samples, expected_groups = (6, 0) if args.local_model_quality == "english-six" else (54, 12)
-                    expected_quality = "fail" if args.local_model_quality in ("latency-block-54", "accuracy-block-54") else "pass"
+                    expected_samples, expected_groups, expected_quality = MODEL_QUALITY_PROFILES[args.local_model_quality]
                     report["passed"] = (report["passed"] and proof.get("cases") == expected_samples
                                         and proof.get("verified_group_count") == expected_groups
                                         and proof.get("verification_result") == expected_quality

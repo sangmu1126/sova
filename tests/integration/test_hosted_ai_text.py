@@ -20,6 +20,8 @@ import httpx
 import psycopg
 import pytest
 
+from ai_quality_samples import (CANDIDATE_CLASSIFICATION_PREFIX, CANDIDATE_CLASSIFICATION_SUFFIX,
+                                MODEL_QUALITY_PROFILES, MULTILINGUAL_TICKETS, MULTILINGUAL_TICKETS_HOLDOUT)
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, OPENAI_SCOPE
 from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
@@ -1008,7 +1010,7 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
 
 
 @pytest.mark.postgres_tls
-@pytest.mark.parametrize("profile", ["english-six", "multilingual-54", "latency-block-54", "accuracy-block-54"])
+@pytest.mark.parametrize("profile", MODEL_QUALITY_PROFILES)
 def test_local_model_quality_for_synthetic_ticket_classification(postgres_database, tmp_path, now, profile):
     from math import ceil
     import time
@@ -1036,21 +1038,30 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         ("en", "How do I change my display language?", "other"),
     )
     prefix = "Classify the ticket as login, billing, or other. Reply with exactly one lowercase label. Ticket: "
+    suffix = ""
     required_correct = 5
     maximum_case_ms = 1 if profile == "latency-block-54" else 10_000
     thresholds = None
     if multilingual:
-        from ai_quality_samples import MULTILINGUAL_TICKETS
-
-        cases = tuple((locale, text, label) for locale, labels in MULTILINGUAL_TICKETS.items()
+        candidate = profile in ("multilingual-exact-54", "multilingual-holdout-27")
+        tickets = MULTILINGUAL_TICKETS_HOLDOUT if profile == "multilingual-holdout-27" else MULTILINGUAL_TICKETS
+        cases = tuple((locale, text, label) for locale, labels in tickets.items()
                       for label, examples in labels.items() for text in examples)
         prefix = ("Classify the support ticket. login = cannot access account. billing = charges, invoices, payments, refunds. "
                   "other = everything else. Reply with exactly one lowercase label. Ticket: ")
-        required_correct = len(cases) if profile == "accuracy-block-54" else 45
-        thresholds = {locale: 15 for locale in MULTILINGUAL_TICKETS}
-        thresholds.update({f"{locale}-{label}": 4 for locale, labels in MULTILINGUAL_TICKETS.items() for label in labels})
-    dataset = hashlib.sha256(json.dumps({"instructions": prefix, "cases": cases},
-                                        separators=(",", ":")).encode()).hexdigest()
+        required_correct = len(cases) if candidate or profile == "accuracy-block-54" else 45
+        thresholds = {locale: 15 for locale in tickets}
+        thresholds.update({f"{locale}-{label}": 4 for locale, labels in tickets.items() for label in labels})
+        if candidate:
+            prefix, suffix = CANDIDATE_CLASSIFICATION_PREFIX, CANDIDATE_CLASSIFICATION_SUFFIX
+            thresholds = {locale: sum(map(len, labels.values())) for locale, labels in tickets.items()}
+            thresholds.update({f"{locale}-{label}": len(examples) for locale, labels in tickets.items()
+                               for label, examples in labels.items()})
+    dataset_binding = {"instructions": prefix, "cases": cases}
+    if suffix:
+        dataset_binding["suffix"] = suffix
+    dataset = hashlib.sha256(json.dumps(dataset_binding, separators=(",", ":")).encode()).hexdigest()
+    requests = [(locale, prefix + text + suffix, label) for locale, text, label in cases]
     tenant = "tenant-ai-quality-" + profile
     document = route_document(transport, now, deployment_sha256=config["deployment_sha256"],
                               evidence_sha256=config["evidence_sha256"], provider=provider, tenant=tenant)
@@ -1086,26 +1097,25 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         route = registered.json()
         binding = {field: route[field] for field in ("deployment_revision", "policy_digest")}
         scope = _binding(document["routes"][0]).endpoint.scope
-        enrolled_quality = LocalModelQualityRun(connect, scope, route,
-            [(locale, prefix + text, label) for locale, text, label in cases],
+        enrolled_quality = LocalModelQualityRun(connect, scope, route, requests,
             minimum_correct=required_correct, group_thresholds=thresholds, maximum_case_ms=maximum_case_ms)
         request_ids = enrolled_quality.request_ids
-        for index, (locale, text, label) in enumerate(cases):
+        for index, (locale, prompt, label) in enumerate(requests):
             case = f"ticket-{index + 1:02d}"
             start = time.monotonic()
             response = api.post(url, headers=headers,
-                                json=binding | {"request_id": request_ids[index], "text": prefix + text})
+                                json=binding | {"request_id": request_ids[index], "text": prompt})
             ms = round((time.monotonic() - start) * 1000, 3)
             body = response.json()
             result = body.get("response", "").strip() if response.status_code == 200 else ""
             rejection = (None if response.status_code == 200
                          else rejection_reasons.get(body.get("error"), "other_redacted_failure"))
-            outcomes.append({"request_id": request_ids[index], "input_sha256": hashlib.sha256((prefix + text).encode()).hexdigest(),
+            outcomes.append({"request_id": request_ids[index], "input_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
                              "output_sha256": hashlib.sha256(result.encode()).hexdigest(), "elapsed_ms": max(1, ceil(ms))})
             results.append({"case": case, "locale": locale, "expected_class": label,
                             "http_status": response.status_code, "elapsed_ms": ms, "rejection": rejection,
                             "correct": result == label, "valid_label": result in {"login", "billing", "other"}})
-        denied = api.post(url, headers=headers, json=binding | {"request_id": "over-budget", "text": prefix + cases[0][1]})
+        denied = api.post(url, headers=headers, json=binding | {"request_id": "over-budget", "text": requests[0][1]})
 
     with connect() as conn:
         conn.execute("SELECT set_config('sova.tenant_id', %s, true)", (tenant,))
@@ -1120,8 +1130,10 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
                                     if item["locale"] == locale and item["expected_class"] == label)
                           for label in ("login", "billing", "other")} for locale in {case[0] for case in cases}}
     accepted = all_returned and correct >= required_correct and max(row["elapsed_ms"] for row in outcomes) <= maximum_case_ms
-    if multilingual:
-        accepted &= all(sum(counts.values()) >= 15 and min(counts.values()) >= 4 for counts in by_locale.values())
+    if thresholds:
+        accepted &= all(sum(counts.values()) >= thresholds[locale]
+                        and all(count >= thresholds[f"{locale}-{label}"] for label, count in counts.items())
+                        for locale, counts in by_locale.items())
     quality_proof = None
     quality_error = None
     if all_returned:
