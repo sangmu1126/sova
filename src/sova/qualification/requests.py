@@ -5,6 +5,7 @@ SQLite FULL commits record intent before transmission. Reopening starts a new
 clock domain: elapsed times across process instances are deliberately unknown.
 """
 
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 import json
@@ -115,7 +116,7 @@ class RequestJournal:
     edit the file; use the existing evidence signer for operational publication.
     """
 
-    def __init__(self, path, *, clock=time.monotonic_ns, read_only=False):
+    def __init__(self, path, *, clock=time.monotonic_ns, read_only=False, _exclusive_wal=False):
         self.path = Path(path)
         if self.path.is_symlink() or not self.path.is_file():
             raise ValueError("An existing regular journal file is required")
@@ -124,9 +125,17 @@ class RequestJournal:
         self.db = (sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
                    if read_only else sqlite3.connect(self.path, timeout=5))
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA query_only=ON" if read_only else "PRAGMA synchronous=FULL")
+        self._exclusive_wal = _exclusive_wal
         try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            if _exclusive_wal:
+                if (read_only
+                        or self.db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone()[0] != "exclusive"
+                        or self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal"):
+                    raise ValueError("The local journal must prove exclusive WAL mode")
+            self.db.execute("PRAGMA query_only=ON" if read_only else "PRAGMA synchronous=FULL")
+            if not read_only and self.db.execute("PRAGMA synchronous").fetchone()[0] != 2:
+                raise ValueError("The request journal requires fully synchronized commits")
             rows = self.db.execute("SELECT document FROM metadata").fetchall()
             if len(rows) != 1:
                 raise ValueError("Invalid journal metadata")
@@ -144,9 +153,12 @@ class RequestJournal:
             raise
 
     @classmethod
-    def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns, capture_uploads=False):
-        if type(capture_uploads) is not bool:
+    def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns, capture_uploads=False,
+               exclusive_wal=False):
+        if type(capture_uploads) is not bool or type(exclusive_wal) is not bool:
             raise ValueError("Explicit upload observation setting required")
+        if exclusive_wal and not capture_uploads:
+            raise ValueError("Exclusive WAL requires a dedicated upload journal")
         scope = {"version": 2 if capture_uploads else 1, "run_id": identifier(run_id),
                  "tenant_id": identifier(tenant_id), "profile_digest": profile_digest}
         if not isinstance(profile_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", profile_digest):
@@ -154,7 +166,7 @@ class RequestJournal:
         # Never overwrite a previous run or follow a user-provided symlink.
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript(_SCHEMA)
             tables = ("metadata", "requests", "attempts", "outcomes")
             if capture_uploads:
@@ -165,10 +177,19 @@ class RequestJournal:
                 for verb in ("UPDATE", "DELETE"):
                     db.execute(f"CREATE TRIGGER {table}_{verb} BEFORE {verb} ON {table} "
                                "BEGIN SELECT RAISE(ABORT, 'append only'); END")
-        return cls(path, clock=clock)
+        return cls(path, clock=clock, _exclusive_wal=exclusive_wal)
 
     def close(self):
-        self.db.close()
+        try:
+            if self._exclusive_wal:
+                self.db.rollback()
+                # Let SQLite recover every committed WAL page into one
+                # closed database before an independent reader can use it.
+                if self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                    raise ValueError("The upload journal could not be sealed as a standalone database")
+        finally:
+            self._exclusive_wal = False
+            self.db.close()
 
     @property
     def captures_uploads(self):

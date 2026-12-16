@@ -182,6 +182,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_upload_events = {}
             sent_ns = None
             first_journal_commit_ms = None
+            first_journal_thread_cpu_ms = None
             if journal is not None:
                 intent = OrderIntent(key, "load-test", key, "12.34")
 
@@ -208,7 +209,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 if journal is not None:
                     if attempt == 0:
                         before_commit = loop.time()
+                        before_cpu = time.thread_time_ns()
                         attempt_id = journal.begin_offered(intent, offered_ns=round(offered_at * 1_000_000_000))
+                        first_journal_thread_cpu_ms = (time.thread_time_ns() - before_cpu) / 1_000_000
                         first_journal_commit_ms = elapsed_ms(before_commit, loop.time())
                     else:
                         attempt_id = journal.begin(key)
@@ -260,6 +263,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_from_launch_ms": elapsed_ms(started, first_sent_at),
                 "first_upload_tcp_started": tcp_at is not None,
                 "first_journal_commit_ms": first_journal_commit_ms,
+                "first_journal_thread_cpu_ms": first_journal_thread_cpu_ms,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, tcp_at if tcp_at is not None else headers_at),
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_upload_events.get("tcp_complete")),
                 "first_upload_tls_ms": elapsed_ms(first_upload_events.get("tls_started"),
@@ -368,8 +372,11 @@ def main():
     clock = config.pop("schedule_clock", "native")
     cpu = config.pop("reserved_native_cpu", None)
     profile_digest = config.pop("journal_profile_digest", None)
+    exclusive_wal = config.pop("exclusive_journal_wal", False)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
+    if type(exclusive_wal) is not bool or (exclusive_wal and (profile_digest is None or clock != "native")):
+        raise ValueError("Exclusive WAL requires a native upload journal")
     if cpu is not None:
         if (clock != "native" or sys.platform != "linux" or type(cpu) is not int
                 or cpu < 0 or cpu in os.sched_getaffinity(0)):
@@ -431,11 +438,20 @@ def main():
         headers = config["headers"]
         journal = nullcontext() if profile_digest is None else closing(RequestJournal.create(
             directory / f"client-{shard}.sqlite", run_id=headers["x-qualification-run"],
-            tenant_id=headers["x-qualification-tenant"], profile_digest=profile_digest, capture_uploads=True,
+            tenant_id=headers["x-qualification-tenant"], profile_digest=profile_digest,
+            capture_uploads=True, exclusive_wal=exclusive_wal,
         ))
+        mode = None
         with journal as capture:
+            if capture is not None:
+                mode = capture.db.execute("PRAGMA journal_mode").fetchone()[0]
+                if mode != ("wal" if exclusive_wal else "delete"):
+                    raise RuntimeError("The client opened an unexpected durable journal mode")
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                            synchronize_start=synchronize_start, journal=capture)
+        if mode is not None:
+            with (directory / f"client-{shard}.journal-mode").open("x") as output:
+                output.write(mode)
         if cpu is not None and os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation changed during the trial")
         if measure_cpu:

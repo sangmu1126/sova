@@ -1,6 +1,9 @@
+from contextlib import closing
 from copy import deepcopy
 import json
 import sqlite3
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -248,10 +251,12 @@ def test_a_timeout_can_have_committed_and_never_leaks_its_error(journal):
     assert reconcile(journal.snapshot(), observation(journal))["requests"][0]["resolution"] == "UNRESOLVED_COMMIT"
 
 
-def test_first_offered_attempt_is_atomic_and_durable(tmp_path):
+@pytest.mark.parametrize("exclusive_wal", [False, True])
+def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal):
     clock = [1_000_000]
     journal = RequestJournal.create(tmp_path / "offered.sqlite", run_id="r", tenant_id="t",
-                                    profile_digest="a" * 64, clock=lambda: clock[0], capture_uploads=True)
+                                    profile_digest="a" * 64, clock=lambda: clock[0], capture_uploads=True,
+                                    exclusive_wal=exclusive_wal)
     try:
         with pytest.raises(ValueError, match="must follow its registered offer"):
             journal.begin_offered(INTENT, offered_ns=2_000_000)
@@ -265,6 +270,11 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path):
         with pytest.raises(ValueError, match="only be recorded once"):
             journal.begin_offered(INTENT, offered_ns=2_000_000)
         assert journal.db.execute("PRAGMA synchronous").fetchone()[0] == 2
+        assert journal.db.execute("PRAGMA journal_mode").fetchone()[0] == ("wal" if exclusive_wal else "delete")
+        if exclusive_wal:
+            with closing(sqlite3.connect(journal.path, timeout=0)) as concurrent:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    concurrent.execute("SELECT count(*) FROM requests").fetchone()
     finally:
         journal.close()
     reopened = RequestJournal(journal.path, read_only=True)
@@ -274,6 +284,34 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path):
         assert snapshot["attempts"][0]["attempt_id"] == attempt and not snapshot["outcomes"]
     finally:
         reopened.close()
+
+
+def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path):
+    from sova.domain.contracts import ContractError
+    from sova.qualification.client_completion_runtime import snapshot_journals
+
+    tmp_path.chmod(0o700)
+    path = tmp_path / "interrupted.sqlite"
+    writer = """
+import os
+import sys
+from time import monotonic_ns
+from sova.qualification.requests import OrderIntent, RequestJournal
+journal = RequestJournal.create(sys.argv[1], run_id="r", tenant_id="t", profile_digest="a" * 64,
+                                capture_uploads=True, exclusive_wal=True)
+journal.begin_offered(OrderIntent("r", "c", "i", "12.34"), offered_ns=monotonic_ns())
+os._exit(0)
+"""
+    subprocess.run([sys.executable, "-c", writer, str(path)], check=True, timeout=10)
+    assert path.with_name(path.name + "-wal").is_file()
+    with pytest.raises(ContractError, match="sealed as a standalone SQLite database"):
+        snapshot_journals([path])
+    with closing(sqlite3.connect(path)) as recovery:
+        assert recovery.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
+        assert recovery.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+    snapshot = snapshot_journals([path])
+    assert len(snapshot["requests"]) == len(snapshot["offers"]) == len(snapshot["attempts"]) == 1
+    assert not snapshot["outcomes"]
 
 
 def test_upload_journal_keeps_the_registered_offer_and_transport_event(tmp_path):

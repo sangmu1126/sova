@@ -129,6 +129,9 @@ def snapshot_journals(paths):
         with private_file(path) as source:
             if os.fstat(source.fileno()).st_size > 2 * _MAX_JOURNAL_BYTES:
                 raise ContractError("Client journal file exceeds its size bound")
+            header = source.read(20)
+            if header[:16] != b"SQLite format 3\0" or header[18:20] != b"\x01\x01":
+                raise ContractError("Client journal must be sealed as a standalone SQLite database")
             with closing(RequestJournal(path, read_only=True)) as partition:
                 fragment = partition.snapshot()
         if journal is None:

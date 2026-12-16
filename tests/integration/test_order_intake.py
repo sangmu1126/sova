@@ -852,8 +852,13 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     profile = os.environ.get("SOVA_TEST_INTAKE_LOAD_PROFILE", "baseline")
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
+    exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
                 "customer": "load-test", "amount": "12.34"}
+    client_journal_modes = []
+    if exclusive_wal:
+        assert capture_client
+        workload["journal_mode"] = "exclusive-wal"
     workload_digest = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     budgets = example_service_contract().document["spec"]["availability"]
     if program_gate:
@@ -996,6 +1001,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
         if capture_client:
             body["journal_profile_digest"] = workload_digest
+            body["exclusive_journal_wal"] = exclusive_wal
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1069,6 +1075,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     raise RuntimeError("An intake client did not submit its exact assigned requests")
                 if linux_image or sys.platform == "linux":
                     linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
+                if capture_client:
+                    client_journal_modes.append((events_dir / f"client-{shard}.journal-mode").read_text())
                 timings.update(shard_timings)
                 final.update(shard_final)
             return timings, final
@@ -1163,6 +1171,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("wake_to_launch", "wake_to_launch_ms", timings),
         ("launch_to_first_upload", "first_upload_from_launch_ms", timings),
         ("initial_journal_commit", "first_journal_commit_ms", timings),
+        ("initial_journal_thread_cpu", "first_journal_thread_cpu_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
@@ -1191,11 +1200,13 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_journal_commit_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms",
-            )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome})
+            )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
+                  "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms")})
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": round(interval * 1000, 3),
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
+               "client_journal_modes": client_journal_modes,
                "client_runtime": "linux-containers" if linux_image else "native-processes" if separate_client else "same-process",
                "linux_client_image": linux_image,
                "linux_client_clock_boundaries": linux_clock_evidence,
@@ -1292,6 +1303,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert stages["acceptance_to_confirmation"]["samples"] == stages["scheduled_to_confirmation"]["samples"] == count
     assert stages["launch_to_first_upload"]["samples"] == len(uploads)
     assert stages["initial_journal_commit"]["samples"] == (count if capture_client else 0)
+    assert stages["initial_journal_thread_cpu"]["samples"] == (count if capture_client else 0)
+    assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)
     tls_handshakes = stages["tls_handshake"]["samples"]
     assert tls_handshakes <= stages["tcp_connect"]["samples"]

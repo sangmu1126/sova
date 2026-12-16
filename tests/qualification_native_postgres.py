@@ -280,6 +280,8 @@ def main(argv=None):
                         help="Run the deployed intake CLI in its own local HTTPS process")
     parser.add_argument("--capture-intake-client-evidence", action="store_true",
                         help="Preserve private per-order journal and independent database evidence for this intake run")
+    parser.add_argument("--exclusive-intake-journal-wal", action="store_true",
+                        help="Compare fully synchronized exclusive WAL on dedicated native client journals")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
@@ -364,6 +366,8 @@ def main(argv=None):
         parser.error("Writer prewarming and the independent intake gateway require the intake suite")
     if args.capture_intake_client_evidence and (args.suite != "intake" or args.intake_linux_client_image):
         parser.error("Client evidence capture requires the intake suite with native client processes")
+    if args.exclusive_intake_journal_wal and not args.capture_intake_client_evidence:
+        parser.error("Exclusive WAL requires native client evidence capture")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
@@ -1090,6 +1094,7 @@ def main(argv=None):
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
+                             SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
@@ -1611,8 +1616,12 @@ def main(argv=None):
                 replay = reconcile(client_evidence["journal"], client_evidence["database_readback"])
                 client_sha = sha256(raw_client).hexdigest()
                 report["client_evidence_sha256"] = client_sha
+                report["intake_client_journal_mode"] = "exclusive-wal" if args.exclusive_intake_journal_wal else "rollback"
+                expected_sqlite_mode = "wal" if args.exclusive_intake_journal_wal else "delete"
                 report["passed"] = (
                     report["passed"]
+                    and proof["client_journal_modes"] == [expected_sqlite_mode] * intake_clients
+                    and client_evidence["workload"].get("journal_mode", "rollback") == report["intake_client_journal_mode"]
                     and client_sha == proof["client_evidence"]["sha256"]
                     and replay == client_evidence["receipt_reconciliation"]
                     and replay["data_integrity"] == "SATISFIED"
