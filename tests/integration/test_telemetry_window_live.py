@@ -430,6 +430,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _, _gap, _refusal):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
+            "require_success_only": True,
             "environments": {profile.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}
                              for side, profile in (("source", source), ("target", target))},
         }
