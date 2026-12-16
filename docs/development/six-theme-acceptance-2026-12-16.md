@@ -313,6 +313,14 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 
 `f5b2e43`과 후속 `850782e`는 접수 때마다 주문을 훑어 세던 일을 주문과 같은 트랜잭션의 집계로 바꿨다. 첫 검증에서 권한을 회수한 호출의 거부 사유와 시험 SQL 인자 형식에 문제가 있어 수정했다. 전용 TLS PostgreSQL 재시험 12개를 통과했다. 이전 스키마의 실제 행을 보존한 전환, 동일 주문 재제출, 등록 용량과 4,096건 상한, 한도를 넘는 배치의 전체 롤백, 다른 실행 조회 거부, 트리거 중단 시 접수 거부를 확인했다. `intake-counter-postgres-retry/status/run.json`의 SHA-256은 `b2f00e6f82697141de711043f7e5fa19495fac33e979bb7a700c4e3611ecfada`다. 이 변경이 지속 부하에 미치는 영향은 별도 측정한다.
 
+`7346038` 전체 로컬 회귀는 3,259개 통과, 환경·자격 필요 시험 1,243개 제외였다. Starlette 테스트 전송 의존성 경고 1건이 있었다. 같은 커밋의 GitHub `contract-foundation`과 `security-consumer`가 모두 통과했다. `counted-intake-release-regression/pytest.log`의 SHA-256은 `91b6161bef5dbeb328382acd23b1b6115be523f91bfc55e212b935c6508a2acd`다. [계약 검증 CI](https://github.com/sangmu1126/sova/actions/runs/49690651453) · [보안 소비 CI](https://github.com/sangmu1126/sova/actions/runs/49690651387)
+
+## AWS 출발지와 GCP 목적지의 쓰기 정지 중 주문 접수
+
+`66519a3`에서 개인 AWS EC2의 실제 주문 앱과 TLS PostgreSQL을 GCP GCE로 이전하고 AWS로 복귀했다. 각 방향에서 쓰기를 차단한 동안 별도 TLS PostgreSQL에 주문 1건을 접수했다. 같은 요청을 다시 보내 동일 접수 ID를 받았고, 쓰기 차단 중 집행기는 커밋을 보류했다. 경로를 바꾼 뒤 재기동한 HTTPS 접수기에서 완료 영수증을 조회하고 실제 쓰기 대상 DB에서 주문을 읽었다. 전환 중 접수한 주문은 AWS 복귀 뒤에도 보존됐다. 쓰기 정지 관측 구간은 전환 11.51초, 복귀 16.25초였고 접수부터 완료 확인까지 약 16.31초와 16.22초가 걸렸다.
+
+관측에는 진입점에서 실제 보낸 HTTP 요청을 사용했다. 정해진 두 주문을 확인했으며 지속 부하와 고객 연속성 자격은 발급하지 않았다. 전용 접수 DB와 비밀 파일, 양쪽 클라우드의 시험 자원과 로컬 접근 키를 회수했다. `owned-cross-cloud-intake-verified/aws-to-gcp`의 `result.json`, `monitoring.json` SHA-256은 각각 `5319dc187ef73b12ebc38e671f06ddc6cc0ecd30da3af43a2950b3b6b2448781`, `07d41c4c2ccfe96c943ba5b7f3044d9c30cc5a7573259ad35ebec885ac28c534`다.
+
 ## 독립 온프레미스 VM의 사전 인수
 
 `dfa843a`로 이 Mac에 별도 Debian 13 ARM64 VM을 준비했다. 공식 이미지의 SHA-512를 대조했고 호스트 파일이나 SSH 에이전트를 공유하지 않았다. VM에 주문 앱과 TLS PostgreSQL을 기동했다. 인증서 이름을 검증하는 업무·DB 연결과 양쪽 복제에 사용할 루프백 중계를 확인했다. 시험 VM과 전용 접근 키를 제거했고 AWS 자원을 생성하지 않았다. `independent-lima-preflight/results/result.json`의 SHA-256은 `bc570fcea5828b0b08e87b47690043eb7f12ab18170ec7e67508a2adb446d309`다. [Lima의 전용 VM 설정](https://lima-vm.io/docs/config/plain/) · [Lima 포트 전달 제한](https://lima-vm.io/docs/config/port/)
