@@ -21,10 +21,12 @@ import requests
 from sova.adapters.gcp_rest import CLOUD_PLATFORM, GcpApiError, GcpRest
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.gcp_secret_manager import API, GcpSecretManagerSource, crc32c
+from sova.adapters.secrets_handoff import AwsSecretsManagerSource
 from sova.domain.contracts import identifier
 from sova.service.destination_capabilities import CHECKS
 
 REGION = "ap-northeast-2"
+GCP_REGION = "asia-northeast3"
 AWS_DENIED = {"AccessDenied", "AccessDeniedException"}
 NOT_FOUND = "ResourceNotFoundException"
 AWS_CONFIG = Config(
@@ -34,6 +36,7 @@ AWS_CONFIG = Config(
 
 def gcp_connection(token, project):
     session = requests.Session()
+    session.trust_env = False
     session.headers["Authorization"] = "Bearer " + token
     return GcpRest(session, project, timeout=12)
 
@@ -128,6 +131,9 @@ def add_version(rest, url, payload):
 
 class Trial:
     def __init__(self, account_id, project, nonce):
+        overrides = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ENDPOINT_URL")
+        if any(os.environ.get(key) for key in overrides) or any(key.startswith("AWS_ENDPOINT_URL_") for key in os.environ):
+            raise RuntimeError("AWS credential and endpoint overrides must be unset")
         self.nonce = nonce
         self.phase = "aws_controls"
         self.names = [f"sova-parity-{nonce}-app", f"sova-parity-{nonce}-sibling"]
@@ -201,6 +207,27 @@ class Trial:
         ):
             raise RuntimeError("isolated qualification names already exist")
 
+    def verify_aws_locations(self, arns):
+        for name, arn in zip(self.names, arns, strict=True):
+            regional_arn = arn.split(":", 5)
+            actual = aws_description(self.aws, arn)
+            if (regional_arn[:4] != ["arn", "aws", "secretsmanager", REGION] or actual is None
+                    or actual.get("Name") != name or actual.get("ARN") != arn
+                    or actual.get("PrimaryRegion", REGION) != REGION or actual.get("ReplicationStatus")
+                    or actual.get("PrimarySecretArn")):
+                raise RuntimeError("The owned AWS secret storage location differs")
+
+    def verify_gcp_locations(self):
+        for name, url in zip(self.names, self.urls, strict=True):
+            actual = self.gcp.get(url)
+            policy = actual.get("replication", {})
+            replicas = policy.get("userManaged", {}).get("replicas", [])
+            if (not actual.get("name", "").endswith("/secrets/" + name)
+                    or actual.get("labels", {}).get("sova-parity") != self.nonce
+                    or set(policy) != {"userManaged"} or len(replicas) != 1
+                    or replicas[0].get("location") != GCP_REGION):
+                raise RuntimeError("The owned GCP secret storage location differs")
+
     def mint_gcp_reader(self):
         permission = "iam.serviceAccounts.getAccessToken"
         allowed = self.gcp.post(
@@ -250,6 +277,8 @@ class Trial:
             self.aws.create_secret(Name=name, SecretBinary=value, Tags=tag)["ARN"]
             for name, value in zip(self.names, (initial, sibling), strict=True)
         ]
+        self.phase = "aws_storage_location"
+        self.verify_aws_locations(arns)
         policy = {
             "Version": "2012-10-17",
             "Statement": [
@@ -277,8 +306,10 @@ class Trial:
             aws_session_token=credentials["SessionToken"],
         )
 
+        aws_source = AwsSecretsManagerSource(consumer)
+
         def current_aws():
-            return aws_read(consumer, SecretId=arns[0], VersionStage="AWSCURRENT")
+            return aws_source.current(arns[0])[1]
 
         def mark(provider, check, passed):
             statuses[provider][check] = "verified" if passed else "failed"
@@ -344,12 +375,14 @@ class Trial:
             self.gcp.post(
                 self.parent,
                 {
-                    "replication": {"automatic": {}},
+                    "replication": {"userManaged": {"replicas": [{"location": GCP_REGION}]}},
                     "labels": {"sova-parity": self.nonce},
                 },
                 params={"secretId": name},
             )
         own, other = self.urls
+        self.phase = "gcp_storage_location"
+        self.verify_gcp_locations()
         self.phase = "gcp_write_test_versions"
         old_version = add_version(self.gcp, own, source_value)
         add_version(self.gcp, other, sibling)
@@ -417,6 +450,8 @@ class Trial:
         if not compare_digest(read_gcp_value(destination, old_url), initial):
             return
         disabled = self.gcp.post(old_url + ":disable")
+        self.verify_aws_locations(arns)
+        self.verify_gcp_locations()
         mark(
             "gcp",
             "old_version_denied",
@@ -525,8 +560,10 @@ def main():
     trial = Trial(account_id, prior["gcp_project"], nonce)
     trial.preflight()
     store(args.output, record, create=True)
+    completed = False
     try:
         trial.run(record["providers"], lambda: store(args.output, record))
+        completed = True
     except Exception as exc:
         details = {"qualification_error": type(exc).__name__, "phase": trial.phase}
         if isinstance(exc, GcpApiError):
@@ -551,7 +588,7 @@ def main():
             }
         )
     )
-    return 0 if complete and record["cleanup_verified"] else 1
+    return 0 if completed and complete and record["cleanup_verified"] else 1
 
 
 if __name__ == "__main__":
