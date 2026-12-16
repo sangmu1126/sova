@@ -1,6 +1,7 @@
 """A fixed-rate HTTPS intake client, optionally isolated in its own process."""
 
 import asyncio
+from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
 import os
@@ -12,7 +13,9 @@ import time
 
 import httpx
 
+from sova.qualification.http_orders import _intake_receipt
 from sova.qualification.order_intake import MAX_STATUS_IDS
+from sova.qualification.requests import OrderIntent, RequestJournal
 
 
 FIRST_UPLOAD_EVENTS = {
@@ -142,7 +145,7 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
-                         status_start_delay_ms=0):
+                         status_start_delay_ms=0, journal=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     async with (
@@ -177,12 +180,31 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             statuses, refused = [], []
             admitted = None
             first_upload_events = {}
+            sent_ns = None
+            if journal is not None:
+                intent = OrderIntent(key, "load-test", key, "12.34")
+                journal.record_offer(intent, offered_ns=round(offered_at * 1_000_000_000))
 
             async def trace_first_upload(event, _details):
+                nonlocal sent_ns
                 if stage := FIRST_UPLOAD_EVENTS.get(event):
                     first_upload_events.setdefault(stage, loop.time())
+                    if journal is not None and stage == "body_complete" and sent_ns is None:
+                        sent_ns = journal.upload_timestamp()
+
+            def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
+                status = response.status_code if response is not None else None
+                receipt, error = None, None
+                if status is None:
+                    error = "transport_error"
+                elif 200 <= status < 300:
+                    receipt = _intake_receipt(body, intent, status, kind, response.headers, acceptance)
+                    if receipt is None:
+                        error = "invalid_receipt"
+                journal.finish(attempt_id, status=status, error=error, receipt=receipt, upload_sent_ns=upload)
 
             for attempt in range(3):
+                attempt_id = journal.begin(key) if journal is not None else None
                 try:
                     response = await writer.post(
                         entry + "/order-intake", headers=headers | {"idempotency-key": key},
@@ -190,6 +212,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         extensions={"trace": trace_first_upload} if attempt == 0 else None,
                     )
                     statuses.append(response.status_code)
+                    if journal is not None:
+                        body = None
+                        if response.status_code in (200, 202):
+                            try:
+                                body = response.json()
+                            except ValueError:
+                                pass
+                        record_response(attempt_id, "submit", response, body, upload=sent_ns if attempt == 0 else None)
                     if response.status_code in (200, 202):
                         admitted = response
                         break
@@ -205,6 +235,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     paused = retry_delay(response, 1)
                 except httpx.TransportError:
                     statuses.append(None)
+                    if journal is not None:
+                        record_response(attempt_id, "submit", None, None, upload=sent_ns if attempt == 0 else None)
                     paused = 1
                 if attempt < 2:
                     await asyncio.sleep(paused + (number % 11) / 50)
@@ -243,12 +275,18 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             timing["status_http_requests"] = 0
             while deadline - loop.time() > pause:
                 await asyncio.sleep(pause)
+                attempt_id = journal.begin(key, kind="lookup") if journal is not None else None
                 try:
                     async with asyncio.timeout_at(deadline):
                         response, report = await lookup(acceptance_uri, key)
                 except TimeoutError:
+                    if journal is not None:
+                        record_response(attempt_id, "lookup", None, None)
                     unavailable_polls += 1
                     break
+                if journal is not None:
+                    record_response(attempt_id, "lookup", response, report,
+                                    acceptance=acceptance_uri.removeprefix("/order-intake/"))
                 retry = retry_delay(response, 1) if response is not None else 1
                 if (type(report) is dict and report.get("idempotency_key") == key
                         and report.get("customer") == "load-test"
@@ -321,6 +359,7 @@ def main():
     shard, client_count = config["shard"], config["client_count"]
     clock = config.pop("schedule_clock", "native")
     cpu = config.pop("reserved_native_cpu", None)
+    profile_digest = config.pop("journal_profile_digest", None)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
     if cpu is not None:
@@ -381,8 +420,14 @@ def main():
     async def run():
         measure_cpu = sys.platform == "linux"
         before = linux_cpu_counters() if measure_cpu else {}
-        outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
-                                       synchronize_start=synchronize_start)
+        headers = config["headers"]
+        journal = nullcontext() if profile_digest is None else closing(RequestJournal.create(
+            directory / f"client-{shard}.sqlite", run_id=headers["x-qualification-run"],
+            tenant_id=headers["x-qualification-tenant"], profile_digest=profile_digest, capture_uploads=True,
+        ))
+        with journal as capture:
+            outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
+                                           synchronize_start=synchronize_start, journal=capture)
         if cpu is not None and os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation changed during the trial")
         if measure_cpu:

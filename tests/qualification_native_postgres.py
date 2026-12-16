@@ -278,6 +278,8 @@ def main(argv=None):
                         help="Measure established HTTPS writers after a health read on each test client")
     parser.add_argument("--independent-intake-gateway", action="store_true",
                         help="Run the deployed intake CLI in its own local HTTPS process")
+    parser.add_argument("--capture-intake-client-evidence", action="store_true",
+                        help="Preserve private per-order journal and independent database evidence for this intake run")
     parser.add_argument("--intake-linux-client-image",
                         help="Use an immutable local Linux image for the isolated order generators")
     clients = parser.add_mutually_exclusive_group()
@@ -354,6 +356,8 @@ def main(argv=None):
         parser.error("Order Harbor qualification requires the independently enrolled order artifact")
     if (args.prewarm_intake_writers or args.independent_intake_gateway) and args.suite != "intake":
         parser.error("Writer prewarming and the independent intake gateway require the intake suite")
+    if args.capture_intake_client_evidence and (args.suite != "intake" or args.intake_linux_client_image):
+        parser.error("Client evidence capture requires the intake suite with native client processes")
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -1039,6 +1043,7 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_STATUS_START_DELAY_MS=str(args.intake_status_start_delay_ms),
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
+                             SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
                 if client_cpus:
@@ -1541,6 +1546,23 @@ def main(argv=None):
             pause_upper_bound_ms = write_admission_pause_bound_ms((dispatch, confirmation))
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
+            if args.capture_intake_client_evidence:
+                from sova.qualification.requests import reconcile
+
+                raw_client = (output / "intake-client-evidence.json").read_bytes()
+                client_evidence = json.loads(raw_client)
+                replay = reconcile(client_evidence["journal"], client_evidence["database_readback"])
+                client_sha = sha256(raw_client).hexdigest()
+                report["client_evidence_sha256"] = client_sha
+                report["passed"] = (
+                    report["passed"]
+                    and client_sha == proof["client_evidence"]["sha256"]
+                    and replay == client_evidence["receipt_reconciliation"]
+                    and replay["data_integrity"] == "SATISFIED"
+                    and replay["counts"]["confirmed_requests"] == count
+                    and client_evidence["write_admission_pause_events"] == pause_events
+                    and client_evidence["plan_sha256"] == proof["client_evidence"]["plan_sha256"]
+                )
             if linux_intake_owner:
                 bounds = proof["linux_client_clock_boundaries"]
                 report["linux_client_runtime_verified"] = (

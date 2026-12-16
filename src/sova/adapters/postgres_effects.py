@@ -64,8 +64,8 @@ def read_handoff_pause_start(conn, plan):
     return _handoff_admission_times(conn, plan, {"pause_admission"})["pause_admission"]
 
 
-def read_handoff_source_fence(conn, plan):
-    return _handoff_admission_times(conn, plan, {"fence_source_writes"})["fence_source_writes"]
+def read_handoff_source_fence(conn, plan, *, operation_id=None):
+    return _handoff_admission_times(conn, plan, {"fence_source_writes"}, operation_id=operation_id)["fence_source_writes"]
 
 
 def read_handoff_admission_window(conn, plan, *, operation_id=None):

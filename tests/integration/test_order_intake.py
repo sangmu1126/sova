@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 import json
 from math import ceil
 import os
@@ -39,10 +40,11 @@ from qualification_linux_intake import (
 )
 from qualification_orders import application, serve, serve_intake_gateway
 from qualification_postgres import INTAKE_LOAD_PROFILES, certificates
+from qualification_runtime import private_file
 from test_order_http_handoff import http_business as http_business, migrate, prepare
 
 from sova.adapters.postgres_connections import ReusedConnections
-from sova.adapters.postgres_effects import read_handoff_admission_window
+from sova.adapters.postgres_effects import read_handoff_admission_window, read_handoff_source_fence
 from sova.adapters.sql_resources import migration_sql
 from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError
@@ -52,7 +54,8 @@ from sova.qualification.order_intake import (
     IntakeLeaseLost, bind_order_intake_role, install_order_intake, open_intake,
 )
 from sova.qualification.order_intake_worker import OrderIntakeDispatcher
-from sova.qualification.requests import OrderIntent
+from sova.qualification.postgres_orders import observe_order_snapshot
+from sova.qualification.requests import OrderIntent, RequestJournal, reconcile
 from sova.service.api import create_app
 from sova.service.auth import BearerAuthenticator
 from sova.service.control_plane import ControlPlane, Principal, Role
@@ -786,6 +789,40 @@ def committed_orders(business, customer):
     return {key: (order_id, amount) for key, order_id, amount, _, _ in rows}
 
 
+def partitioned_client_evidence(events_dir, *, scope, business, partitions, count):
+    journal = {"scope": scope, "requests": [], "attempts": [], "outcomes": [], "offers": [], "uploads": []}
+    for shard in range(partitions):
+        with closing(RequestJournal(events_dir / f"client-{shard}.sqlite")) as part:
+            snapshot = part.snapshot()
+        expected = {f"cutover-{index:03d}" for index in range(shard, count, partitions)}
+        assert snapshot["scope"] == scope and {row["request_id"] for row in snapshot["requests"]} == expected
+        for field in ("requests", "attempts", "outcomes", "offers", "uploads"):
+            journal[field].extend(snapshot[field])
+    assert len(journal["requests"]) == count
+
+    destination = business["names"]["tgt"]
+    role = "intake_evidence_" + uuid4().hex
+    login = sql.Identifier(role)
+    password = uuid4().hex + uuid4().hex
+    with business["connect"](destination) as admin:
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(login, sql.Literal(password)))
+        admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(destination), login))
+        admin.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(login))
+        admin.execute(sql.SQL("GRANT SELECT ON orders,work_items,idempotency_results TO {}").format(login))
+    try:
+        def connect_reader():
+            return psycopg.connect(business["admin_dsns"][destination], dbname=destination,
+                                   user=role, password=password)
+
+        database = observe_order_snapshot(journal, connect_reader)
+    finally:
+        with business["connect"](destination) as admin:
+            admin.execute(sql.SQL("DROP OWNED BY {}").format(login))
+            admin.execute(sql.SQL("DROP ROLE {}").format(login))
+    report = reconcile(journal, database)
+    return journal, database, report
+
+
 @pytest.mark.parametrize("independent", [False, True], ids=["offline-single-server", "logical-independent-servers"])
 def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         postgres_database, intake_roles, tmp_path, request, independent):
@@ -807,6 +844,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     scope = {"tenant_id": tenant, "run_id": run}
     profile = os.environ.get("SOVA_TEST_INTAKE_LOAD_PROFILE", "baseline")
     count, interval = INTAKE_LOAD_PROFILES[profile]
+    capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
+    workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
+                "customer": "load-test", "amount": "12.34"}
+    workload_digest = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
     capacity, completion_window = count + 40, 240
@@ -840,6 +881,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     linux_owner = os.environ.get("SOVA_TEST_INTAKE_LINUX_OWNER") if linux_image else None
     if linux_image and (not separate_client or not linux_owner):
         pytest.fail("Owned Linux intake requires the independent client harness and owner binding")
+    if capture_client and (not separate_client or linux_image or not independent):
+        pytest.fail("Intake client evidence requires native independent clients and databases")
     if separate_client:
         events_dir.mkdir(mode=0o700)
     if linux_image:
@@ -910,6 +953,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
+        if capture_client:
+            body["journal_profile_digest"] = workload_digest
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1047,6 +1092,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         with pytest.raises(ContractError, match="timestamps are incomplete"):
             read_handoff_admission_window(conn, handoff["plan"], operation_id="other-order-handoff")
         window = read_handoff_admission_window(conn, handoff["plan"], operation_id=operation)
+        if capture_client:
+            source_fenced = read_handoff_source_fence(conn, handoff["plan"], operation_id=operation)
     pause_dispatched_at, route_confirmed_at = window
     write_pause_ms = write_admission_pause_bound_ms(window)
     waits = [timings[key]["completion_wait_ms"] for key in settled]
@@ -1155,6 +1202,22 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                        and max(waits) <= budgets["max_client_completion_wait_ms"],
                },
                "recorded_at": datetime.now(UTC).isoformat(), "qualification_issued": False}
+    if capture_client:
+        journal_scope = {**scope, "version": 2, "profile_digest": workload_digest}
+        journal, database, receipt_report = partitioned_client_evidence(
+            events_dir, scope=journal_scope, business=b, partitions=client_count, count=count)
+        assert receipt_report["data_integrity"] == "SATISFIED"
+        assert receipt_report["counts"]["confirmed_requests"] == count and len(journal["uploads"]) == count
+        assert pause_dispatched_at <= source_fenced < route_confirmed_at
+        evidence = {"version": 1, "workload": workload, "journal": journal, "database_readback": database,
+                    "plan_sha256": handoff["plan"].fingerprint, "operation_id": operation,
+                    "write_admission_pause_events": summary["write_admission_pause_events"],
+                    "source_fenced_at": source_fenced.isoformat(), "receipt_reconciliation": receipt_report}
+        raw = json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        summary["client_evidence"] = {"sha256": sha256(raw.encode()).hexdigest(),
+                                      "plan_sha256": handoff["plan"].fingerprint,
+                                      "profile_sha256": workload_digest, "receipts_reconciled": count}
+        private_file(Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "intake-client-evidence.json", raw)
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         filename = "durable-order-independent-arrivals.json" if independent else "durable-order-arrivals.json"
         path = Path(directory) / filename
