@@ -28,6 +28,8 @@ RESOURCE_CALLS = frozenset({
     "DeleteBucketReplication", "CreateDBInstance", "DeleteDBInstance", "RebootDBInstance",
     "StartDBInstance", "StopDBInstance", "RestoreDBInstanceFromDBSnapshot",
     "RestoreDBInstanceToPointInTime", "PromoteReadReplica",
+    "RunInstances", "TerminateInstances", "StartInstances", "StopInstances", "RebootInstances",
+    "CreateVolume", "DeleteVolume",
 })
 _MAX_PAGES = 200
 _MAX_EVENTS = 10_000

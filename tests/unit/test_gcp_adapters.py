@@ -673,6 +673,11 @@ def test_methods_are_classified_never_dropped():
     assert classify("google.iam.v1.IAMPolicy.SetIamPolicy") == ChangeKind.POLICY
     assert classify("cloudsql.instances.restoreBackup") == ChangeKind.RESOURCE
     assert classify("cloudsql.instances.update") == ChangeKind.UNCLASSIFIED
+    assert classify("v1.compute.instances.insert") == ChangeKind.RESOURCE
+    assert classify("v1.compute.instances.delete") == ChangeKind.RESOURCE
+    assert classify("v1.compute.disks.resize") == ChangeKind.RESOURCE
+    assert classify("v1.compute.instances.update") == ChangeKind.UNCLASSIFIED
+    assert classify("v1.compute.instances.deleteAccessConfig") == ChangeKind.UNCLASSIFIED
     assert classify(None) == ChangeKind.UNCLASSIFIED
 
 

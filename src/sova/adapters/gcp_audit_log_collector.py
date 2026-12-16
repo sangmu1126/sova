@@ -28,6 +28,8 @@ _RESOURCE = re.compile(
     r"|^google\.cloud\.secretmanager\.v1\.SecretManagerService\.(?:CreateSecret|DeleteSecret"
     r"|AddSecretVersion|DisableSecretVersion|EnableSecretVersion|DestroySecretVersion)$"
     r"|^google\.cloud\.run\.v[12]\.Services\.(?:CreateService|DeleteService|ReplaceService)$"
+    r"|^v1\.compute\.instances\.(?:insert|delete|start|stop|reset)$"
+    r"|^v1\.compute\.disks\.(?:insert|delete|resize)$"
     r"|^dns\.(?:managedZones\.(?:create|delete)|changes\.create)$")
 _TIMESTAMP = re.compile(
     r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")

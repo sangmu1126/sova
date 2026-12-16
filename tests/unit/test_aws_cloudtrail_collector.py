@@ -79,6 +79,14 @@ def test_write_calls_are_classified_and_refused_or_read_calls_are_not_changes():
     assert classify("SomethingNew") == ChangeKind.UNCLASSIFIED
 
 
+def test_only_known_compute_lifecycle_calls_are_resource_changes():
+    assert classify("RunInstances") == ChangeKind.RESOURCE
+    assert classify("TerminateInstances") == ChangeKind.RESOURCE
+    assert classify("DeleteVolume") == ChangeKind.RESOURCE
+    assert classify("ModifyInstanceAttribute") == ChangeKind.UNCLASSIFIED
+    assert classify("RunInstancesAfterApproval") == ChangeKind.UNCLASSIFIED
+
+
 def test_delayed_observations_never_certify_coverage_and_late_events_are_caught():
     history, feed, now = History(), Feed(), [T0]
     c = collector(history, feed, now)
