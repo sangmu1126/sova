@@ -333,13 +333,12 @@ def cloud_secrets(aws):
                                 "password": secrets.token_urlsafe(24)}).encode(),
               "api": secrets.token_bytes(32)}
     names = {"db": f"{base}/orders-db", "api": f"{base}/orders-api-key"}
-    created = [sm.create_secret(Name=names["db"], SecretString=values["db"].decode(),
-                                Tags=aws["tags"])["ARN"],
-               sm.create_secret(Name=names["api"], SecretBinary=values["api"],
-                                Tags=aws["tags"])["ARN"]]
-    yield {"sm": sm, "names": names, "values": values}
-    for arn in created:
-        sm.delete_secret(SecretId=arn, ForceDeleteWithoutRecovery=True)
+    with ExitStack() as cleanup:
+        database = sm.create_secret(Name=names["db"], SecretString=values["db"].decode(), Tags=aws["tags"])["ARN"]
+        cleanup.callback(sm.delete_secret, SecretId=database, ForceDeleteWithoutRecovery=True)
+        api = sm.create_secret(Name=names["api"], SecretBinary=values["api"], Tags=aws["tags"])["ARN"]
+        cleanup.callback(sm.delete_secret, SecretId=api, ForceDeleteWithoutRecovery=True)
+        yield {"sm": sm, "names": names, "values": values}
 
 
 def stored_secret(onprem, name, key):
