@@ -27,6 +27,8 @@ EICE_SERVICE = "ec2-instance-connect.amazonaws.com"
 EICE_ROLE = "AWSServiceRoleForEC2InstanceConnect"
 EICE_ROLE_PATH = f"/aws-service-role/{EICE_SERVICE}/"
 SDK = Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 3, "mode": "standard"})
+DEFAULT_INSTANCE_TYPE = "t3.small"
+SUSTAINED_INSTANCE_TYPE = "c7i.large"
 
 
 @contextmanager
@@ -176,8 +178,21 @@ class AWSPeer:
             raise RuntimeError("EC2 Instance Connect Endpoint did not reach its owned ready state")
         return row
 
-    def provision(self, image, *, managed_database=False):
+    def provision(self, image, *, managed_database=False, instance_type=DEFAULT_INSTANCE_TYPE):
         api = self.ec2
+        if instance_type not in (DEFAULT_INSTANCE_TYPE, SUSTAINED_INSTANCE_TYPE):
+            raise ValueError("Unsupported disposable EC2 trial instance type")
+        launch_options, subnet_options = {}, {}
+        if instance_type == DEFAULT_INSTANCE_TYPE:
+            launch_options["CreditSpecification"] = {"CpuCredits": "standard"}
+        else:
+            offerings = api.describe_instance_type_offerings(LocationType="availability-zone",
+                Filters=[{"Name": "instance-type", "Values": [instance_type]}])["InstanceTypeOfferings"]
+            zones = sorted(row["Location"] for row in offerings if row.get("InstanceType") == instance_type
+                           and re.fullmatch(re.escape(REGION) + "[a-z]", row.get("Location", "")))
+            if not zones:
+                raise RuntimeError("The sustained CPU profile is not offered in the trial region")
+            subnet_options["AvailabilityZone"] = zones[0]
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.key)],
                        timeout=10, check=True)
         key = self.key.with_suffix(".pub").read_text().strip().split()
@@ -196,7 +211,7 @@ ssh-keygen -A""")
         if managed_database:
             api.modify_vpc_attribute(VpcId=vpc, EnableDnsHostnames={"Value": True})
         subnet = api.create_subnet(VpcId=vpc, CidrBlock=CIDR,
-                                   TagSpecifications=self.tags("subnet"))["Subnet"]["SubnetId"]
+                                   TagSpecifications=self.tags("subnet"), **subnet_options)["Subnet"]["SubnetId"]
         gateway = api.create_internet_gateway(TagSpecifications=self.tags("internet-gateway"))["InternetGateway"]["InternetGatewayId"]
         api.attach_internet_gateway(InternetGatewayId=gateway, VpcId=vpc)
         route = api.describe_route_tables(Filters=[{"Name": "vpc-id", "Values": [vpc]}])["RouteTables"]
@@ -225,21 +240,22 @@ ssh-keygen -A""")
                 or endpoint_ready.get("PreserveClientIp") is not False
                 or set(endpoint_ready["SecurityGroupIds"]) != {groups["endpoint"]}):
             raise RuntimeError("EC2 Instance Connect Endpoint binding differs from the owned network")
-        instance = api.run_instances(ImageId=image["ImageId"], InstanceType="t3.small",
+        instance = api.run_instances(ImageId=image["ImageId"], InstanceType=instance_type,
             MinCount=1, MaxCount=1, ClientToken=self.run_id, UserData=user_data,
-            InstanceInitiatedShutdownBehavior="terminate", CreditSpecification={"CpuCredits": "standard"},
+            InstanceInitiatedShutdownBehavior="terminate",
             MetadataOptions={"HttpEndpoint": "enabled", "HttpTokens": "required", "HttpPutResponseHopLimit": 1},
             NetworkInterfaces=[{"SubnetId": subnet, "DeviceIndex": 0, "Groups": [groups["peer"]],
                                 "AssociatePublicIpAddress": True, "DeleteOnTermination": True}],
             BlockDeviceMappings=[{"DeviceName": image["RootDeviceName"], "Ebs": {
                 "DeleteOnTermination": True, "Encrypted": True, "VolumeSize": 12, "VolumeType": "gp3"}}],
-            TagSpecifications=self.tags("instance", "volume"))["Instances"][0]["InstanceId"]
+            TagSpecifications=self.tags("instance", "volume"), **launch_options)["Instances"][0]["InstanceId"]
         def read_instance():
             records = [row for row in self.instances() if row["InstanceId"] == instance]
             return records[0] if records else None
 
         observed = wait_for(read_instance, lambda row: row is not None and row["State"]["Name"] == "running")
-        if (observed["ImageId"] != image["ImageId"] or observed["VpcId"] != vpc
+        if (observed["ImageId"] != image["ImageId"] or observed["InstanceType"] != instance_type
+                or observed["VpcId"] != vpc
                 or observed["SubnetId"] != subnet or observed.get("IamInstanceProfile")
                 or observed["MetadataOptions"]["HttpTokens"] != "required"
                 or {group["GroupId"] for group in observed["SecurityGroups"]} != {groups["peer"]}):
