@@ -38,6 +38,8 @@ from sova.domain.contracts import ContractError, EffectObservation, EffectStatus
 
 ACTIONS = frozenset({"copy_secrets"})
 _SOURCE = re.compile(r"[A-Za-z0-9/_+=.@-]{1,512}")
+_AWS_SECRET_ARN = re.compile(r"arn:aws(?:-[a-z0-9]+)*:secretsmanager:[a-z0-9-]{3,40}:"
+                             r"[0-9]{12}:secret:(?P<name>[A-Za-z0-9/_+=.@-]{1,512})-[A-Za-z0-9]{6}")
 MAX_SECRET_BYTES = 65536
 
 
@@ -85,13 +87,18 @@ class AwsSecretsManagerSource:
         self.client = client
 
     def current(self, secret_id):
+        arn = _AWS_SECRET_ARN.fullmatch(secret_id) if type(secret_id) is str else None
+        if arn is None and (type(secret_id) is not str or not _SOURCE.fullmatch(secret_id)):
+            raise ContractError("A registered secret name or complete Secrets Manager ARN is required")
         try:
             response = self.client.get_secret_value(SecretId=secret_id,
                                                     VersionStage="AWSCURRENT")
         except ClientError:  # the provider's message is not passed on
             raise ContractError(f"Source secret unavailable: {secret_id}") from None
         version, stages = response.get("VersionId"), response.get("VersionStages")
-        if (response.get("Name") != secret_id or type(version) is not str
+        name = secret_id if arn is None else arn["name"]
+        if (response.get("Name") != name or (arn is not None and response.get("ARN") != secret_id)
+                or type(version) is not str
                 or not 32 <= len(version) <= 64 or not version.isprintable()
                 or type(stages) is not list or "AWSCURRENT" not in stages):
             raise ContractError("Current AWS Secret response differs from its registered name or version")
@@ -109,7 +116,7 @@ class SecretsToKubernetes:
             raise ContractError("Bounded secret mappings required")
         targets = set()
         for secret_id, target in mappings.items():
-            if type(secret_id) is not str or not _SOURCE.fullmatch(secret_id):
+            if type(secret_id) is not str or not (_SOURCE.fullmatch(secret_id) or _AWS_SECRET_ARN.fullmatch(secret_id)):
                 raise ContractError("Source secret ID required")
             if type(target) is not tuple or len(target) != 2 or target in targets:
                 raise ContractError("Distinct (Secret, key) targets required")

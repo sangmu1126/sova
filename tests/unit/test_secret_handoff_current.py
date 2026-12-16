@@ -69,3 +69,21 @@ def test_aws_requires_the_enrolled_name_and_current_version_without_disclosing_v
     with pytest.raises(ContractError) as error:
         reader.current("orders/source")
     assert ORIGINAL.decode() not in str(error.value) and REPLACED.decode() not in str(error.value)
+
+
+def test_full_arn_prevents_a_same_name_resource_from_replacing_the_enrolled_secret():
+    arn = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:orders/source-yTJs61"
+    client = Mock()
+    registered = {"Name": "orders/source", "ARN": arn, "VersionId": "c" * 32,
+                  "VersionStages": ["AWSCURRENT"], "SecretBinary": ORIGINAL}
+    client.get_secret_value.return_value = registered
+    reader = AwsSecretsManagerSource(client)
+    assert reader.current(arn) == ("c" * 32, ORIGINAL)
+    client.get_secret_value.assert_called_once_with(SecretId=arn, VersionStage="AWSCURRENT")
+
+    client.get_secret_value.return_value = registered | {"ARN": arn.replace("yTJs61", "aaaaaa")}
+    with pytest.raises(ContractError, match="differs"):
+        reader.current(arn)
+    with pytest.raises(ContractError, match="complete Secrets Manager ARN"):
+        reader.current(arn.removesuffix("-yTJs61"))
+    assert client.get_secret_value.call_count == 2
