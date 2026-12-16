@@ -9,6 +9,7 @@ each of them, ``revoke`` is what the customer does with its own tools, and
 """
 
 import base64
+from hashlib import sha256
 import json
 import os
 import re
@@ -50,7 +51,8 @@ def app_deployment(version, *, secret, key):
             "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "orders"}},
                      "template": {"metadata": {"labels": {"app": "orders"},
                                                "annotations": {"version": version}},
-                                  "spec": {"terminationGracePeriodSeconds": 0, "containers": [{
+                                  "spec": {"terminationGracePeriodSeconds": 0,
+                                           "automountServiceAccountToken": False, "containers": [{
                                       "name": "app", "image": image,
                                       "imagePullPolicy": "IfNotPresent" if image == IMAGE else "Never",
                                       "command": ["sh", "-c", "sleep 3600"],
@@ -136,8 +138,8 @@ def customer_operations(*, context, namespace, secret, key, db_exec, admin_dsn, 
 
     def deploy_with_rotated_secret():
         encoded = base64.b64encode(rotated.encode()).decode()
-        kubectl(context, "-n", namespace, "patch", "secret", secret, "--type=merge", "-p",
-                json.dumps({"data": {key: encoded}}))
+        kubectl(context, "-n", namespace, "patch", "secret", secret, "--type=merge", "--patch-file=/dev/stdin",
+                stdin=json.dumps({"data": {key: encoded}}))
         kubectl(context, "-n", namespace, "apply", "-f", "-",
                 stdin=json.dumps(app_deployment("v2", secret=secret, key=key)))
         kubectl(context, "-n", namespace, "rollout", "status", "deployment/orders-app",
@@ -146,10 +148,15 @@ def customer_operations(*, context, namespace, secret, key, db_exec, admin_dsn, 
                       "--field-selector=status.phase=Running", "-o",
                       "jsonpath={.items[?(@.metadata.annotations.version=='v2')]"
                       ".metadata.name}").split()
-        seen = kubectl(context, "-n", namespace, "exec", pod[0], "--", "printenv",
-                       "API_KEY").strip() if pod else ""
-        return seen == rotated, {"new_version_running": bool(pod),
-                                 "new_version_has_rotated_secret": seen == rotated}
+        if len(pod) != 1:
+            return False, {"new_version_running": False, "new_version_has_rotated_secret": False}
+        # The new process compares its environment locally. Neither the secret
+        # nor the process environment is returned through kubectl's output.
+        probe = ('read -r expected; actual=$(printf "%s" "$API_KEY" | sha256sum); '
+                 'if [ "${actual%% *}" = "$expected" ]; then printf "match\\n"; fi')
+        observed = kubectl(context, "-n", namespace, "exec", "-i", pod[0], "--", "sh", "-ec", probe,
+                           stdin=sha256(rotated.encode()).hexdigest() + "\n").strip() == "match"
+        return observed, {"new_version_running": True, "new_version_has_rotated_secret": observed}
 
     def new_connection_stores_data():
         with app_connect() as conn:
