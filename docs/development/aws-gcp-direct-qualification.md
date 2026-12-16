@@ -116,9 +116,13 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 `9672798`에서는 GCE→AWS EC2 방향을 실제 브라우저에서 재검증했다. AWS 구독자가 GCE의 등록된 읽기 역할을 이용해 사설 TLS 중계로 연결했고, 쓰기 정지 전 세 주문이 AWS에 도착했다. 확정 주문 6건, 전송 실패와 미확정 주문 각각 0건, HTTP 오류 응답 1건을 확인했다. 쓰기 정지 상한은 하네스 확인을 포함해 45.597초였다. 활성 AWS 앱의 경로와 상대 DB 자격 거부를 확인했다. 양쪽 전용 자원과 접속 키, 시험 DB를 모두 회수했다. `browser-online-gcp-aws-current/results`의 `run.json`, `workspace-user-journey-complete.json` SHA-256은 각각 `ded32c87c879a5aa37b9fbeeb9d50451957e6c7e44817e7cce8db4adca1a86b8`, `35899cdbd9de73a85d17471eecb2c206d4254cd22a43e93f167f24eb223fedd6`이다.
 
+### 쓰기 정지 구간의 단계별 관측
+
+두 브라우저 실행에서 쓰기 정지 요청부터 독립 경로 확인까지 30.714초와 45.597초가 걸렸다. 같은 실행기의 단조 시계에서 `apply_final_changes`의 시작부터 효과 원장 기록까지는 각각 7.779초와 12.467초였다. 이 구간에는 복제 확인, 데이터·시퀀스 대조와 전용 복제 객체 정리가 포함된다. 두 측정에는 환경 준비와 별도의 승인 대기가 포함되지 않았고, 전체 쓰기 정지 관측에는 전환 중 수행한 시험 확인이 포함됐다. 두 실행에서 시간을 한 번씩 재므로 차이의 원인을 한 공급자나 한 작업으로 확정하지 않았다.
+
 ### 복귀 시험의 SSH 대상 확인
 
-`89c4fa9`의 별도 AWS→GCE→AWS 실행은 GCE의 시리얼 등록값과 IAP 연결에서 확인한 SSH 호스트 키가 달라 앱 배포 전에 멈췄다. 이전·복귀는 실행하지 않았고 양쪽의 전용 네트워크·VM·키를 회수했다. 최초 실행의 `browser-online-aws-gcp-failback/results/run.json` SHA-256은 `e661e8a33859c2b9ad0a159c8d154d0e07b3b0a2e8fb810bfd24196832953a29`다.
+`89c4fa9`의 별도 AWS→GCE→AWS 실행은 GCE의 시리얼 등록값과 IAP 연결에서 확인한 SSH 호스트 키가 달라 목적지 앱 배포 전에 멈췄다. 이전·복귀는 실행하지 않았고 양쪽의 전용 네트워크·VM·키를 회수했다. 최초 실행의 `browser-online-aws-gcp-failback/results/run.json` SHA-256은 `e661e8a33859c2b9ad0a159c8d154d0e07b3b0a2e8fb810bfd24196832953a29`다.
 
 `4762238`은 전용 GCE VM에서 시험용 호스트 키를 만들고 SSH가 해당 키로 다시 열린 뒤에만 공개 키를 등록한다. 등록 요청은 실제 인스턴스 ID와 실행 표식을 확인한다. 같은 실행에서 서로 다른 공개 키가 보이면 접속 전에 실패한다. OpenSSH는 연결 시에도 등록 키를 엄격히 비교한다. AWS의 초기 구성 스크립트는 바이트 단위 대조를 통과했다. 공급자 범위와 키 조건 시험 36개가 통과했다. [Compute Engine 게스트 에이전트 구성](https://docs.cloud.google.com/compute/docs/images/manage-guest-agent) · [OpenSSH 호스트 키 확인](https://man.openbsd.org/ssh)
 

@@ -428,6 +428,8 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 `fc7b3b4`의 4 vCPU VM에서는 주문 서비스·PostgreSQL을 시작한 프로세스 계열과 발행기 네 개의 CPU 배치를 분리했다. 전용 발행 CPU를 시작과 종료에 대조했고 같은 125ms에 첫 전송 기준을 넘긴 주문은 11건이었다. 스레드별 누적 실행 대기는 0.40~0.73초, 최장 첫 전송 지연은 395.90ms, 쓰기 정지 상한은 643ms였다. 최종 확인이 늦은 주문은 없었고 DB 행·주문 금액·영수증 3,600건이 일치했다. 시간 조건 미충족과 VM·디스크 회수를 각각 기록했다. `standalone-lima-isolated-client/results`의 `run.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `0893b9f196bdfdab02e345ba9e196aaaeb024df84704a400c8c2bd1219595709`, `f2143a37f0ec4b91e1a1beeed3b82ac7b3ab45fd32a603cae1fab7745b12076e`다.
 
+같은 CPU 배치의 별도 250ms 시험은 주문 3,600건 모두를 확정했고 목적지 금액·영수증이 일치했다. 첫 전송 기한을 넘긴 두 건은 기존 연결을 사용했다. 최장 첫 전송 지연은 381.36ms였고 쓰기 정지 상한은 903ms였다. 최종 확인과 쓰기 정지 기준은 충족했고 250ms 전송 기준은 미충족이었다. 기능 시험 17개와 전용 VM·디스크 제거를 확인했다. `standalone-lima-250ms-isolated-client/results`의 `run.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `7c01267bbc51c83d9cba689f0724335597a9c3d4bd29461c389157fdb17036ca`, `0855b591dbc0e7f0e553201d69677fae8912f4b78d911a8e66f0012f4a5def0d`다.
+
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
