@@ -62,8 +62,9 @@ pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 @contextmanager
 def scraped_canaries(tmp_path, image, scopes, revisions):
     counts = dict.fromkeys(revisions, 0)
+    counts["target_unauthorized"] = 0
     changes, stop, pause_target = Lock(), Event(), Event()
-    target_alert, target_scrape_gap = Event(), Event()
+    target_alert, target_scrape_gap, target_refusal = Event(), Event(), Event()
     tls_dir = tmp_path / "telemetry-scrape-tls"
     tls_dir.mkdir(mode=0o700)
     certificates(tls_dir, peer_hostname="host.docker.internal")
@@ -84,14 +85,22 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
                                 "http_response_status_code": "200",
                             }) + "} " + str(counts[name]),
                         ))
+                        if name == "target":
+                            lines.append(SAMPLED_HEALTH_METRIC + "{" + label_matchers(labels | {
+                                "http_response_status_code": "401",
+                            }) + "} " + str(counts["target_unauthorized"]))
                         if name == "target" and target_alert.is_set():
                             lines.append("ALERTS{" + label_matchers(labels | {
                                 "alertname": "SovaSampledHealthErrors", "alertstate": "firing",
                             }) + "} 1")
                     response, status = ("\n".join(lines) + "\n").encode(), 200
                 elif self.path in ("/source", "/target"):
-                    counts[self.path[1:]] += 1
-                    response, status = b"ready", 200
+                    if self.path == "/target" and target_refusal.is_set():
+                        counts["target_unauthorized"] += 1
+                        response, status = b"unauthorized", 401
+                    else:
+                        counts[self.path[1:]] += 1
+                        response, status = b"ready", 200
             self.send_response(status)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(response)))
@@ -119,7 +128,9 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
                     for name in revisions:
                         if name == "target" and pause_target.is_set():
                             continue
-                        client.get(f"https://127.0.0.1:{port}/{name}").raise_for_status()
+                        response = client.get(f"https://127.0.0.1:{port}/{name}")
+                        if name != "target" or response.status_code != 401:
+                            response.raise_for_status()
                     stop.wait(0.2)
 
         emitter = Thread(target=drive, daemon=True)
@@ -128,7 +139,7 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
             with queue_prometheus(tmp_path, image, tls_dir, port, {}) as (expect, backend, _, __):
                 expect("up", "1")
                 policy_file = private_file(tmp_path / "prometheus.json", canonical_json(backend))
-                yield policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap
+                yield policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap, target_refusal
         finally:
             stop.set()
             emitter.join(timeout=4)
@@ -147,11 +158,11 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
     issue = datetime.now(UTC) - timedelta(seconds=1)
     deadline = issue + timedelta(minutes=3)
     with scraped_canaries(tmp_path, image, scopes, revisions) as (
-        policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap,
+        policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap, target_refusal,
     ):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
-            "window_seconds": 4, "minimum_successes": 1, "maximum_sample_gap_ms": 2100,
+            "window_seconds": 4, "minimum_successes": 1, "maximum_sample_gap_ms": 2100, "require_success_only": True,
             "environments": {name: {"deployment_digest": revision, "health_route": "/health"}
                              for name, revision in revisions.items()},
         }
@@ -239,7 +250,7 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             scoped_summary = checked["proof"]["telemetry_window"]
             assert scoped_summary == {
                 "started_at": result["window"]["from_at"], "ended_at": result["window"]["to_at"],
-                "minimum_successes": 1, "maximum_sample_gap_ms": 2100, "environments": [
+                "minimum_successes": 1, "maximum_sample_gap_ms": 2100, "require_success_only": True, "environments": [
                     {"environment_id": row["environment_id"], "sampled_successes": row["successes"],
                      "counter_gap_ms": row["counter_gap_ms"], "alert_gap_ms": row["alert_gap_ms"]}
                     for row in result["window"]["rows"]
@@ -291,6 +302,25 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             assert sampled[-1] == previous_target_count + 20
 
             pause_target.clear()
+
+            def refuse_during_measurement(seconds):
+                began = monotonic()
+                target_refusal.set()
+                sleep(1.3)
+                target_refusal.clear()
+                sleep(max(0, seconds - (monotonic() - began)))
+
+            refusal_report = tmp_path / "private-recovered-authentication-error.json"
+            with monkeypatch.context() as patch:
+                patch.setattr(telemetry_capture, "sleep", refuse_during_measurement)
+                assert qualification(["measure-telemetry-window", *inputs, "--metrics-backend", str(policy_file),
+                                      "--output", str(refusal_report)]) == 3
+            assert json.loads(capsys.readouterr().out)["window"] is None
+            refusal_frames = json.loads(refusal_report.read_text())
+            target_history = next(row["counter_history"] for row in refusal_frames["last_frame"]["workloads"]
+                                  if row["environment_id"] == "target")
+            deltas = {row["http_status"]: row["sampled_counts"][-1] - row["sampled_counts"][0] for row in target_history}
+            assert deltas[200] >= 1 and deltas[401] >= 1
             with serve(api, certificate=tls_dir / "server/server.pem", key=tls_dir / "server/server-key.pem") as api_origin:
                 token_file = private_file(tmp_path / "publication.token", oidc.token(tenant, "attestor")["authorization"][7:])
                 publication_profile = private_file(tmp_path / "publication-profile.json", canonical_json({
@@ -397,7 +427,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     source, target = profiles()
     revisions = {"source": "a" * 64, "target": "b" * 64}
     scopes = {}
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _, _gap):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _, _gap, _refusal):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
             "environments": {profile.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}

@@ -12,10 +12,11 @@ VERIFIER = "telemetry-window-freshness-v1"
 METHOD = "registered_prometheus_http_window_v3"
 MAX_COUNTER = 16 * 10**12
 GAP_FIELD = "maximum_sample_gap_ms"
+SUCCESS_ONLY_FIELD = "require_success_only"
 
 
 def check_policy(value):
-    if type(value) is not dict or set(value) - {GAP_FIELD} != {
+    if type(value) is not dict or set(value) - {GAP_FIELD, SUCCESS_ONLY_FIELD} != {
         "backend_sha256", "environments", "window_seconds", "minimum_successes",
     }:
         raise ContractError("Exact telemetry window policy required")
@@ -26,6 +27,8 @@ def check_policy(value):
     if GAP_FIELD in value and (type(value[GAP_FIELD]) is not int
             or not 100 <= value[GAP_FIELD] <= value["window_seconds"] * 1000):
         raise ContractError("Maximum sample gap must fit inside the registered telemetry window")
+    if SUCCESS_ONLY_FIELD in value and value[SUCCESS_ONLY_FIELD] is not True:
+        raise ContractError("The registered HTTP success-only condition must be enabled explicitly")
     environments = value["environments"]
     if type(environments) is not dict or not 2 <= len(environments) <= 16:
         raise ContractError("Bounded registered telemetry environments required")
@@ -69,9 +72,10 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
     seen = set()
     gap_limit = policy.get(GAP_FIELD)
     gap_fields = {"counter_gap_ms", "alert_gap_ms"} if gap_limit is not None else set()
+    status_fields = {"non_successes"} if SUCCESS_ONLY_FIELD in policy else set()
     for row in rows:
         if type(row) is not dict or set(row) != {
-            "environment_id", "resource_id", "deployment_digest", "successes", "server_errors", *gap_fields,
+            "environment_id", "resource_id", "deployment_digest", "successes", "server_errors", *gap_fields, *status_fields,
         }:
             raise ContractError("Invalid telemetry window row")
         environment = identifier(row["environment_id"])
@@ -84,6 +88,8 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
             type(row[field]) is not int or not 1 <= row[field] <= gap_limit for field in gap_fields
         ):
             raise ContractError("Observed metric or alert sample gap exceeds the registered bound")
+        if status_fields and (type(row["non_successes"]) is not int or row["non_successes"] != 0):
+            raise ContractError("Observed health requests outside HTTP 2xx block this window")
         seen.add(environment)
 
 
@@ -111,4 +117,6 @@ def public_summary(observation, policy):
         summary[GAP_FIELD] = policy[GAP_FIELD]
         for environment, row in zip(summary["environments"], observation["rows"], strict=True):
             environment.update(counter_gap_ms=row["counter_gap_ms"], alert_gap_ms=row["alert_gap_ms"])
+    if SUCCESS_ONLY_FIELD in policy:
+        summary[SUCCESS_ONLY_FIELD] = True
     return summary

@@ -118,6 +118,8 @@ def reconcile(program, policy, first, last, *, clock):
         row = {"environment_id": environment, "resource_id": resource, "deployment_digest": revision,
                "successes": sum(count for status, count in changes.items() if 200 <= status < 300),
                "server_errors": sum(count for status, count in changes.items() if status >= 500)}
+        if telemetry_window.SUCCESS_ONLY_FIELD in policy:
+            row["non_successes"] = sum(count for status, count in changes.items() if not 200 <= status < 300)
         if telemetry_window.GAP_FIELD in policy:
             if type(gaps) is not dict or set(gaps) != {"counter", "alert"}:
                 raise ContractError("The retained frame lacks counter and alert sample gap measurements")

@@ -73,6 +73,24 @@ def test_sample_gap_limit_requires_metric_and_alert_coverage(frames):
         reconcile(program, admitted, start, end, clock=lambda: now)
 
 
+@pytest.mark.parametrize("status", [302, 401, 404, 429])
+def test_success_only_requires_all_observed_health_requests_to_succeed(frames, status):
+    program, policy, start, end, now = frames
+    strict = policy | {"require_success_only": True}
+    old, observed = reconcile(program, policy, start, end, clock=lambda: now)[:2]
+    with pytest.raises(ContractError, match="Invalid telemetry window row"):
+        telemetry_window.check_observation(old, strict, program, observed_at=observed,
+                                           valid_until=observed + timedelta(seconds=1))
+    clean, _, _ = reconcile(program, strict, start, end, clock=lambda: now)
+    assert telemetry_window.public_summary(clean, strict)["require_success_only"] is True
+    start["workloads"][1]["counts"].append({"http_status": status, "sampled_count": 0})
+    end["workloads"][1]["counts"].append({"http_status": status, "sampled_count": 1})
+    end["workloads"][1]["counter_history"].append({"http_status": status, "sampled_counts": [0, 0, 1]})
+    reconcile(program, policy, start, end, clock=lambda: now)
+    with pytest.raises(ContractError, match="outside HTTP 2xx"):
+        reconcile(program, strict, start, end, clock=lambda: now)
+
+
 @pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",
                                   "no-traffic", "firing-alert", "no-alert-evaluation", "recovered-reset", "missing-history",
                                   "alert-between-frames"])
