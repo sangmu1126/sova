@@ -59,7 +59,7 @@ def prepare_receipt_registration(tmp_path, request, postgres_database, business,
     registration = private_file(folder / "registration.json", raw_registration)
     parameters = conninfo_to_dict(business["admin_dsns"][destination])
     transport = {key: parameters[key] for key in (
-        "host", "hostaddr", "port", "sslmode", "sslrootcert", "connect_timeout",
+        "host", "hostaddr", "port", "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout",
     ) if key in parameters}
     target_dsn = private_file(folder / "target.dsn", make_conninfo(dbname=destination, user=reader,
                                                                  password=password, **transport))

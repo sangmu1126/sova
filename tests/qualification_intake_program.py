@@ -55,7 +55,7 @@ def allow_intake_witness(admin_dsn, role):
 def _receipt_command(*args, expected=(0,)):
     command = subprocess.run([sys.executable, "-m", "sova.qualification", *map(str, args)],
                              capture_output=True, timeout=20, check=False)
-    assert command.returncode in expected, "Registered client evidence command failed"
+    assert command.returncode in expected, f"Registered client evidence command {args[0]} exited {command.returncode}"
     return json.loads(command.stdout)
 
 
