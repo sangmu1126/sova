@@ -531,6 +531,27 @@ def test_native_aws_cleanup_runs_even_when_local_key_fails_ownership_check(runne
     assert record["local_access_key_absent"] is False and record["aws_cleanup_verified"] is True
 
 
+def test_gcp_publishes_its_dedicated_key_after_ssh_restarts(runner):
+    from gcp_trial_source import GCP_BOOTSTRAP
+
+    assert "/etc/ssh/ssh_host_sova_trial_ed25519_key" in GCP_BOOTSTRAP
+    assert GCP_BOOTSTRAP.index("/usr/sbin/sshd -T") < GCP_BOOTSTRAP.index("systemctl restart ssh.service")
+    assert GCP_BOOTSTRAP.index("systemctl is-active --quiet ssh.service") < GCP_BOOTSTRAP.index("SOVA_GCP_HOSTKEY")
+    assert GCP_BOOTSTRAP.index("SOVA_GCP_HOSTKEY") < GCP_BOOTSTRAP.index("SOVA_GCP_PACKAGE_READY")
+
+
+def test_gcp_does_not_select_among_conflicting_host_keys(runner, monkeypatch):
+    gce = import_module("gcp_rke2_canary")
+    source = SimpleNamespace(name="owned", run_id="123456789abc", resources=["instance"],
+        describe=lambda _: {"id": "1024"}, owned=lambda *_: None)
+    out = f"SOVA_GCP_PACKAGE_READY {source.run_id}\nSOVA_GCP_HOSTKEY {source.run_id} ssh-ed25519 dGVzdA==\n"
+    other_key = f"SOVA_GCP_HOSTKEY {source.run_id} ssh-ed25519 dGVzdDE=\n"
+    monkeypatch.setattr(gce, "execute", lambda *_, **__: (out + other_key).encode())
+
+    with pytest.raises(RuntimeError, match="conflicting trial SSH host keys"):
+        gce.source_host_key(source, {"instance_id": "1024"})
+
+
 def test_aws_waits_through_early_non_ascii_console_output_until_the_owned_key(runner, monkeypatch):
     peer = object.__new__(runner.AWSPeer)
     peer.run_id = "123456789abc"

@@ -394,9 +394,11 @@ def source_host_key(source, status):
                           f"--project={PROJECT}", f"--zone={ZONE}", "--port=1", "--quiet"], timeout=25).decode()
         if f"SOVA_GCP_PACKAGE_FAILED {source.run_id}" in output:
             raise RuntimeError("GCE Debian package installation failed")
-        key = re.search(rf"SOVA_GCP_HOSTKEY {source.run_id} (ssh-ed25519 [A-Za-z0-9+/=]+)\s", output)
-        if key and f"SOVA_GCP_PACKAGE_READY {source.run_id}" in output:
-            return key[1]
+        keys = set(re.findall(rf"SOVA_GCP_HOSTKEY {source.run_id} (ssh-ed25519 [A-Za-z0-9+/=]+)\s", output))
+        if len(keys) > 1:
+            raise RuntimeError("GCE reported conflicting trial SSH host keys")
+        if keys and f"SOVA_GCP_PACKAGE_READY {source.run_id}" in output:
+            return keys.pop()
         time.sleep(3)
     raise RuntimeError("GCE did not attest the SSH host key and finish its bootstrap")
 

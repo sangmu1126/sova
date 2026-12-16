@@ -23,20 +23,35 @@ IAP_API = "iap.googleapis.com"
 IAP_CIDR = "35.235.240.0/20"
 DESCRIPTION = "Disposable Sova GCE to personal RKE2 qualification "
 
-BOOTSTRAP = r"""#!/bin/bash
+_BOOTSTRAP_HEADER = """#!/bin/bash
 set -Eeuo pipefail
 umask 027
 export DEBIAN_FRONTEND=noninteractive
-ssh-keygen -A
-printf 'SOVA_GCP_HOSTKEY %s %s\n' 'RUN_ID' "$(awk '{print $1,$2}' /etc/ssh/ssh_host_ed25519_key.pub)" >/dev/ttyS0
+"""
+_INSTALL_PACKAGES = r"""
 trap 'printf "SOVA_GCP_PACKAGE_FAILED RUN_ID\n" >/dev/ttyS0' ERR
 apt-get -qq -o Acquire::Retries=2 -o DPkg::Lock::Timeout=60 update
 apt-get -qq -o Acquire::Retries=2 -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
   postgresql-17 python3-fastapi python3-uvicorn python3-psycopg
 install -d -m 0755 /var/lib/sova-gcp-qualification
 printf '%s\n' 'RUN_ID' >/var/lib/sova-gcp-qualification/identity
-printf 'SOVA_GCP_PACKAGE_READY RUN_ID\n' >/dev/ttyS0
 """
+_BOOTSTRAP_READY = r"""printf 'SOVA_GCP_PACKAGE_READY RUN_ID\n' >/dev/ttyS0""" + "\n"
+BOOTSTRAP = _BOOTSTRAP_HEADER + r"""ssh-keygen -A
+printf 'SOVA_GCP_HOSTKEY %s %s\n' 'RUN_ID' "$(awk '{print $1,$2}' /etc/ssh/ssh_host_ed25519_key.pub)" >/dev/ttyS0""" + _INSTALL_PACKAGES + _BOOTSTRAP_READY
+
+# The dedicated key is outside image-managed host keys. Publish it only
+# after the running SSH service has loaded the enrolled configuration.
+GCP_BOOTSTRAP = _BOOTSTRAP_HEADER + _INSTALL_PACKAGES + r"""
+host_key=/etc/ssh/ssh_host_sova_trial_ed25519_key
+if ! test -s "$host_key"; then ssh-keygen -q -t ed25519 -N '' -f "$host_key"; fi
+printf 'HostKey %s\n' "$host_key" >/etc/ssh/sshd_config.d/02-sova-qualification-host-key.conf
+/usr/sbin/sshd -t
+test "$(/usr/sbin/sshd -T | awk '$1 == "hostkey" {print $2}')" = "$host_key"
+systemctl restart ssh.service
+systemctl is-active --quiet ssh.service
+printf 'SOVA_GCP_HOSTKEY %s %s\n' 'RUN_ID' "$(awk '{print $1,$2}' "$host_key.pub")" >/dev/ttyS0
+""" + _BOOTSTRAP_READY
 
 
 def cloud(*args, timeout=120, allow_missing=False, project=None):
@@ -118,7 +133,7 @@ class Source:
         ssh_metadata = self.directory / "instance-ssh"
         ssh_metadata.write_text(f"{CLIENT_USER}:{key[0]} {key[1]} {CLIENT_USER}\n")
         startup = self.directory / "startup.sh"
-        startup.write_text(BOOTSTRAP.replace("RUN_ID", self.run_id))
+        startup.write_text(GCP_BOOTSTRAP.replace("RUN_ID", self.run_id))
         cloud("compute", "networks", "create", self.name, "--subnet-mode=custom", f"--description={self.description}")
         cloud("compute", "networks", "subnets", "create", self.name, f"--network={self.name}",
               f"--region={REGION}", "--range=10.239.90.0/28", f"--description={self.description}")
