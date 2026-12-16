@@ -103,8 +103,13 @@ def test_client_workload_profile_is_exact_and_requires_program_gating():
         ServiceContract.from_document(data)
     data["spec"]["security"]["program_gate_required"] = True
     assert ServiceContract.from_document(data).document["spec"]["availability"]["client_workload_profile"] == profile
+    exact = profile | {"max_first_upload_delay_us": 62_500}
+    availability["client_workload_profile"] = exact
+    assert ServiceContract.from_document(data).document["spec"]["availability"]["client_workload_profile"] == exact
     for patch in ({"scheduled_requests": True}, {"scheduled_requests": 10001}, {"sha256": "wrong"}, {"extra": 1},
-                  {"max_first_upload_delay_ms": 0}, {"max_first_upload_delay_ms": 60001}):
+                  {"max_first_upload_delay_ms": 0}, {"max_first_upload_delay_ms": 60001},
+                  {"max_first_upload_delay_us": 60_000_001}, {"max_first_upload_delay_us": 62_500.0},
+                  {"max_first_upload_delay_us": 62_500, "max_first_upload_delay_ms": 63}):
         availability["client_workload_profile"] = profile | patch
         with pytest.raises(ContractError):
             ServiceContract.from_document(data)

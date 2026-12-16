@@ -25,6 +25,25 @@ MAX_SAFE_INTEGER = 2**53 - 1
 MAX_CLIENT_WORKLOAD_REQUESTS = 10000
 
 
+def first_upload_deadline(profile):
+    """Return the unit and exact value of the one registered deadline, if any."""
+    if profile is None:
+        return None
+    if type(profile) is not dict:
+        raise ContractError("A structured client workload profile is required")
+    values = [(unit, profile[f"max_first_upload_delay_{unit}"]) for unit in ("ms", "us")
+              if f"max_first_upload_delay_{unit}" in profile]
+    if len(values) > 1:
+        raise ContractError("Initial transmission must use one deadline unit")
+    if values:
+        unit, value = values[0]
+        maximum = 60_000 if unit == "ms" else 60_000_000
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ContractError("Initial transmission deadline exceeds the supported bound")
+        return unit, value
+    return None
+
+
 class MigrationProfile(StrEnum):
     OBSERVE = "OBSERVE"
     PREPARE = "PREPARE"
@@ -212,15 +231,12 @@ def _validate(data):
     _text(availability["read_consistency_during_handoff"])
     if "client_workload_profile" in availability:
         profile = availability["client_workload_profile"]
-        _object(profile, ("sha256", "scheduled_requests"), ("max_first_upload_delay_ms",))
+        _object(profile, ("sha256", "scheduled_requests"), ("max_first_upload_delay_ms", "max_first_upload_delay_us"))
         digest(profile["sha256"])
         _integer(profile["scheduled_requests"], minimum=1)
         if profile["scheduled_requests"] > MAX_CLIENT_WORKLOAD_REQUESTS:
             raise ContractError("Client workload profile exceeds the supported request count")
-        if "max_first_upload_delay_ms" in profile:
-            _integer(profile["max_first_upload_delay_ms"], minimum=1)
-            if profile["max_first_upload_delay_ms"] > 60000:
-                raise ContractError("Initial transmission deadline exceeds the supported bound")
+        first_upload_deadline(profile)
     if "min_fenced_intake_receipts" in availability:
         minimum = availability["min_fenced_intake_receipts"]
         _integer(minimum, minimum=1)

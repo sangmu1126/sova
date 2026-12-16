@@ -33,6 +33,7 @@ from sova.domain.migration_program import (
     public_first_upload_overage, reported_ai_dispatch, require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
     six_area_catalog, write_admission_pause_bound_ms,
 )
+from sova.domain.service_contracts import first_upload_deadline
 from sova.ports.plans import RecordNotFound
 from sova.adapters.postgres_governance_evidence import security_hold_snapshot
 from sova_security.adapters.documents import document_hash
@@ -107,6 +108,12 @@ def _bound_artifact(record, obligation_id, artifact, spec, program, contract, *,
 
 def _public_client_completion(artifact, availability):
     observed = artifact["observation"]
+    first_upload = {}
+    if deadline := first_upload_deadline(availability.get("client_workload_profile")):
+        unit, budget = deadline
+        measured = observed[f"maximum_first_upload_delay_{unit}"]
+        first_upload["first_upload"] = {"maximum_delay_ms": measured if unit == "ms" else measured / 1000,
+                                        "budget_ms": budget if unit == "ms" else budget / 1000}
     return {
         "requests": observed["client_confirmed"],
         "maximum_completion_ms": observed["maximum_completion_ms"],
@@ -115,9 +122,7 @@ def _public_client_completion(artifact, availability):
         "write_pause_budget_ms": availability["max_write_admission_pause_ms"],
         **({"fenced_intake": observed["fenced_intake"]} if "fenced_intake" in observed else {}),
         **({"workload_profile_sha256": observed["workload_profile_sha256"]} if "workload_profile_sha256" in observed else {}),
-        **({"first_upload": {"maximum_delay_ms": observed["maximum_first_upload_delay_ms"],
-                             "budget_ms": availability["client_workload_profile"]["max_first_upload_delay_ms"]}}
-           if "maximum_first_upload_delay_ms" in observed else {}),
+        **first_upload,
     }
 
 

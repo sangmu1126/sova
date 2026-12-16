@@ -908,8 +908,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         from qualification_intake_program import prepare_intake_program
 
         assert capture_client and independent
+        interval_us, remainder_ns = divmod(workload["interval_ns"], 1000)
+        assert remainder_ns == 0
         contract_profile = {"sha256": workload_digest, "scheduled_requests": count,
-                            "max_first_upload_delay_ms": ceil(interval * 1000)}
+                            "max_first_upload_delay_us": interval_us}
         handoff = prepare_intake_program(postgres_database, b, tmp_path, contract_profile, budgets)
         operation, route = handoff["plan"].plan_id, handoff["route"]
         reference = handoff["program_gate"][2]

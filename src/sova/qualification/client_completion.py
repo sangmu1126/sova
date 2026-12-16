@@ -19,7 +19,7 @@ from sova.domain.migration_program import (
     write_admission_pause_bound_ms,
 )
 from sova.domain.plans import LifecyclePlan
-from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline
 from sova.qualification.requests import measured_receipt, reconcile
 
 _MAX_FENCED_ROWS = 10000
@@ -132,7 +132,7 @@ def _confirmed_fenced_intake(witness, reference, plan, admission_window, admitte
     return matched
 
 
-def _first_upload_timing(journal, first, outcomes, scheduled, budget_ms):
+def _first_upload_timing(journal, first, outcomes, scheduled, budget, *, unit_ns=1_000_000):
     if journal["scope"]["version"] != 2:
         return None
     offers, uploads = journal.get("offers"), journal.get("uploads")
@@ -149,7 +149,7 @@ def _first_upload_timing(journal, first, outcomes, scheduled, budget_ms):
     if len(offered) != scheduled or len(first) != scheduled:
         return None
     longest = late = 0
-    budget_ns = budget_ms * 1_000_000
+    budget_ns = budget * unit_ns
     for request in journal["requests"]:
         identity = request["request_id"]
         offer, attempt = offered[identity], first.get(identity)
@@ -166,7 +166,7 @@ def _first_upload_timing(journal, first, outcomes, scheduled, budget_ms):
         elapsed = times[2] - times[0]
         longest = max(longest, elapsed)
         late += elapsed > budget_ns
-    return (longest + 999_999) // 1_000_000, late
+    return (longest + unit_ns - 1) // unit_ns, late
 
 
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
@@ -233,9 +233,13 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         if outcome["status"] == 202 and request["request_id"] in confirmed_requests:
             admitted[receipt[0]] = (request["customer"], request["idempotency_key"], request["amount"])
     confirmed = measured["counts"]["confirmed_requests"]
-    upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
-    upload_timing = (_first_upload_timing(journal, first, outcomes, scheduled, upload_budget)
-                     if upload_budget is not None else None)
+    deadline = first_upload_deadline(profile)
+    upload_timing = None
+    if deadline is not None:
+        unit, upload_budget = deadline
+        upload_field = f"maximum_first_upload_delay_{unit}"
+        upload_timing = _first_upload_timing(journal, first, outcomes, scheduled, upload_budget,
+                                             unit_ns=1_000_000 if unit == "ms" else 1000)
     completion_times = {row["request_id"]: row["total_completion_ms"] for row in measured["requests"]}
     entirely_measured = len(completion_times) == scheduled and all(value is not None for value in completion_times.values())
     if upload_timing is not None and entirely_measured:
@@ -263,8 +267,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         fenced_confirmed = _confirmed_fenced_intake(fenced_intake, reference, plan, admission_window, admitted)
     if profile is not None:
         report["required_workload_profile"] = profile
-        if upload_budget is not None:
-            report["maximum_first_upload_delay_ms"] = upload_delay
+        if deadline is not None:
+            report[upload_field] = upload_delay
     if write_timeline is not None:
         report["write_timeline"] = write_timeline
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
@@ -279,23 +283,23 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
     }
     if profile is not None:
         evidence["workload_profile_sha256"] = workload_profile_digest
-        if upload_budget is not None:
-            evidence["maximum_first_upload_delay_ms"] = upload_delay
+        if deadline is not None:
+            evidence[upload_field] = upload_delay
     if minimum is not None:
         if fenced_intake is None or fenced_confirmed < minimum:
             return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
         evidence["method"] = FENCED_INTAKE_COMPLETION_METHOD
         evidence["fenced_intake"] = {"confirmed": fenced_confirmed, "fenced_at": fenced_intake["fenced_at"],
                                       "observed_at": fenced_intake["observed_at"]}
-    if not database_readback["complete"] or not entirely_measured or (upload_budget is not None and upload_delay is None):
+    if not database_readback["complete"] or not entirely_measured or (deadline is not None and upload_delay is None):
         return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
     passed = measured["data_integrity"] == "SATISFIED" and _within_client_completion_budget(evidence, availability)
     if not passed:
         failure = {"report_sha256": evidence["report_sha256"]}
-        if (measured["data_integrity"] == "SATISFIED" and upload_budget is not None and upload_delay > upload_budget
-                and _within_client_completion_budget(evidence | {"maximum_first_upload_delay_ms": upload_budget}, availability)):
+        if (measured["data_integrity"] == "SATISFIED" and deadline is not None and upload_delay > upload_budget
+                and _within_client_completion_budget(evidence | {upload_field: upload_budget}, availability)):
             timing_failure = failure | {"first_upload_overage": {"workload_profile_sha256": workload_profile_digest,
-                "completed_requests": confirmed, "late_requests": late_uploads, "maximum_delay_ms": upload_delay}}
+                "completed_requests": confirmed, "late_requests": late_uploads, f"maximum_delay_{unit}": upload_delay}}
             if public_first_upload_overage(timing_failure, availability) is not None:
                 failure = timing_failure
         return failure, VerificationResult.FAIL, private_report

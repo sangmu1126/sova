@@ -988,12 +988,13 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
             }, sort_keys=True))
 
 
-def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):
+@pytest.mark.parametrize(("unit", "budget", "overrun", "scale"), [("ms", 125, 287, 1), ("us", 62_500, 62_501, 1000)])
+def test_native_readiness_checks_client_receipts_against_the_registered_budget(service, unit, budget, overrun, scale):
     from sova.domain.service_contracts import ServiceContract
 
     plane, tenant, app = service["plane"], service["tenant"], service["app"]
     contract_document = service["world"]["contract"].document
-    workload = {"sha256": "b" * 64, "scheduled_requests": 120, "max_first_upload_delay_ms": 125}
+    workload = {"sha256": "b" * 64, "scheduled_requests": 120, f"max_first_upload_delay_{unit}": budget}
     contract_document["spec"]["security"]["program_gate_required"] = True
     contract_document["spec"]["availability"]["client_workload_profile"] = workload
     contract = ServiceContract.from_document(contract_document)
@@ -1029,12 +1030,13 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     observations = PostgresEvidenceObservations(service["connect"], tenant_id=tenant)
     signed = PostgresSignedEvidence(service["connect"], tenant_id=tenant)
     bounds = contract.document["spec"]["availability"]
+    upload_field = f"maximum_first_upload_delay_{unit}"
     projection = {
         "method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": bounds["latency_budget_ref"],
         "report_sha256": "e" * 64, "scheduled": 120, "first_attempt_accepted": 120, "client_confirmed": 120,
         "database_reconciled": 120, "maximum_completion_ms": bounds["max_client_completion_wait_ms"],
         "write_admission_pause_ms": bounds["max_write_admission_pause_ms"],
-        "workload_profile_sha256": workload["sha256"], "maximum_first_upload_delay_ms": 125,
+        "workload_profile_sha256": workload["sha256"], upload_field: budget,
     }
     with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
         statuses = (
@@ -1042,6 +1044,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
             (projection | {"client_confirmed": 119}, "unknown"),
             (projection | {"maximum_completion_ms": bounds["max_client_completion_wait_ms"] + 1}, "unknown"),
             (projection | {"method": "reconciled_client_receipts_v1"}, "unknown"),
+            (projection | {upload_field: budget + 1}, "unknown"),
             (projection, "pass"),
             (projection | {"latency_budget_ref": "different"}, "unknown"),
         )
@@ -1064,7 +1067,7 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
                     "write_admission_pause_ms": bounds["max_write_admission_pause_ms"],
                     "write_pause_budget_ms": bounds["max_write_admission_pause_ms"],
                     "workload_profile_sha256": workload["sha256"],
-                    "first_upload": {"maximum_delay_ms": 125, "budget_ms": 125},
+                    "first_upload": {"maximum_delay_ms": budget / scale, "budget_ms": budget / scale},
                 }
             else:
                 assert "proof" not in row
@@ -1081,12 +1084,12 @@ def test_native_readiness_checks_client_receipts_against_the_registered_budget(s
     pg_programs.require_evidence(phase, (replace(evidence, artifact_digest=valid_artifact),))
 
     overage = {"first_upload_overage": {"workload_profile_sha256": workload["sha256"],
-        "completed_requests": 120, "maximum_delay_ms": 287, "late_requests": 9}, "report_sha256": "e" * 64}
+        "completed_requests": 120, f"maximum_delay_{unit}": overrun, "late_requests": 9}, "report_sha256": "e" * 64}
     legacy = overage | {"first_upload_overage": {key: value for key, value in overage["first_upload_overage"].items()
                                                   if key != "late_requests"}}
     wrong_run = overage | {"first_upload_overage": overage["first_upload_overage"] | {"workload_profile_sha256": "a" * 64}}
     wrong_count = overage | {"first_upload_overage": overage["first_upload_overage"] | {"late_requests": 121}}
-    public = {"completed_requests": 120, "maximum_delay_ms": 287, "budget_ms": 125}
+    public = {"completed_requests": 120, "maximum_delay_ms": overrun / scale, "budget_ms": budget / scale}
     with TestClient(create_app(plane, auth, operational_reads=reader)) as client:
         for index, (observed, summary) in enumerate(((overage, public | {"late_requests": 9}), (legacy, public),
                                                       (wrong_run, None), (wrong_count, None)), start=10):

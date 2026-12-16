@@ -10,7 +10,30 @@ import pytest
 
 from sova.qualification.http_orders import OrderHttpClient
 from sova.qualification.__main__ import main
+from sova.qualification.client_completion import _first_upload_timing
+from sova.domain.migration_program import public_first_upload_overage
 from sova.qualification.requests import OrderIntent, RequestJournal, reconcile
+
+
+@pytest.mark.parametrize("elapsed_ns,maximum_us,misses", [(62_500_000, 62_500, 0), (62_500_001, 62_501, 1)])
+def test_fractional_first_upload_deadline_is_exact(elapsed_ns, maximum_us, misses):
+    request = {"request_id": "one"}
+    attempt = {"request_id": "one", "attempt_id": "submit", "clock_id": "client", "started_ns": 0, "kind": "submit"}
+    journal = {"scope": {"version": 2}, "requests": [request | {"clock_id": "client"}], "attempts": [attempt],
+               "offers": [request | {"clock_id": "client", "offered_ns": 0}],
+               "uploads": [{"attempt_id": "submit", "sent_ns": elapsed_ns}]}
+    outcomes = {"submit": {"ended_ns": elapsed_ns}}
+    assert _first_upload_timing(journal, {"one": attempt}, outcomes, 1, 62_500, unit_ns=1000) == (maximum_us, misses)
+    assert _first_upload_timing(journal, {"one": attempt}, outcomes, 1, 63) == (63, 0)
+
+    profile = {"sha256": "a" * 64, "scheduled_requests": 1, "max_first_upload_delay_us": 62_500}
+    failure = {"report_sha256": "b" * 64, "first_upload_overage": {
+        "workload_profile_sha256": profile["sha256"], "completed_requests": 1,
+        "late_requests": misses, "maximum_delay_us": maximum_us,
+    }}
+    summary = public_first_upload_overage(failure, {"client_workload_profile": profile})
+    assert summary == ({"completed_requests": 1, "late_requests": 1,
+                        "maximum_delay_ms": 62.501, "budget_ms": 62.5} if misses else None)
 
 
 INTENT = OrderIntent("request-1", "customer-1", "key-1", "12.50")

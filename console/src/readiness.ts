@@ -214,6 +214,14 @@ function areas(value: unknown): value is ReadinessArea[] {
 
 const clientCompletionVerifier = "resource-client-completion-budget-v1";
 
+function exactUploadMilliseconds(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value === Number(value.toFixed(3))
+  );
+}
+
 function firstUploadOverage(value: unknown) {
   if (!object(value)) return false;
   const hasLateRequests = Object.hasOwn(value, "late_requests");
@@ -230,12 +238,10 @@ function firstUploadOverage(value: unknown) {
         Number.isSafeInteger(late_requests) &&
         late_requests >= 1 &&
         late_requests <= completed_requests)) &&
-    typeof budget_ms === "number" &&
-    Number.isSafeInteger(budget_ms) &&
-    budget_ms >= 1 &&
+    exactUploadMilliseconds(budget_ms) &&
+    budget_ms >= 0.001 &&
     budget_ms <= 60_000 &&
-    typeof maximum_delay_ms === "number" &&
-    Number.isSafeInteger(maximum_delay_ms) &&
+    exactUploadMilliseconds(maximum_delay_ms) &&
     maximum_delay_ms > budget_ms &&
     maximum_delay_ms <= 3_600_000
   );
@@ -283,12 +289,10 @@ function clientCompletion(proof: unknown) {
       (pinned &&
         object(first_upload) &&
         Object.keys(first_upload).length === 2 &&
-        typeof first_upload.maximum_delay_ms === "number" &&
-        Number.isSafeInteger(first_upload.maximum_delay_ms) &&
-        typeof first_upload.budget_ms === "number" &&
-        Number.isSafeInteger(first_upload.budget_ms) &&
+        exactUploadMilliseconds(first_upload.maximum_delay_ms) &&
+        exactUploadMilliseconds(first_upload.budget_ms) &&
         first_upload.maximum_delay_ms >= 0 &&
-        first_upload.budget_ms >= 1 &&
+        first_upload.budget_ms >= 0.001 &&
         first_upload.budget_ms <= 60000 &&
         first_upload.maximum_delay_ms <= first_upload.budget_ms)) &&
     (!fenced ||

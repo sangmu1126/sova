@@ -1664,6 +1664,10 @@ def main(argv=None):
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
                     and signed["published_decision"] == envelope.evidence.result.value
+                    and raw_program["required_workload_profile"] == {
+                        "sha256": proof["client_evidence"]["profile_sha256"], "scheduled_requests": count,
+                        "max_first_upload_delay_us": client_evidence["workload"]["interval_ns"] // 1000,
+                    }
                     and raw_program["journal"] == client_evidence["journal"]
                     and raw_program["database_readback"] == client_evidence["database_readback"]
                 )

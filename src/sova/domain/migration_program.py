@@ -39,7 +39,7 @@ from sova.domain.evidence import (
     VerificationResult,
     evaluate_gate,
 )
-from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline
 
 
 CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
@@ -603,14 +603,24 @@ def public_first_upload_overage(observation, availability):
         return None
     profile = availability.get("client_workload_profile")
     overage = observation["first_upload_overage"]
-    fields = {"workload_profile_sha256", "completed_requests", "maximum_delay_ms"}
-    if (type(profile) is not dict or type(overage) is not dict
-            or overage.keys() not in (fields, fields | {"late_requests"})):
+    if type(profile) is not dict or type(overage) is not dict:
         return None
-    budget, maximum = profile.get("max_first_upload_delay_ms"), overage["maximum_delay_ms"]
+    try:
+        deadline = first_upload_deadline(profile)
+    except ContractError:
+        return None
+    if deadline is None:
+        return None
+    unit, budget = deadline
+    field = f"maximum_delay_{unit}"
+    fields = {"workload_profile_sha256", "completed_requests", field}
+    if overage.keys() not in (fields, fields | {"late_requests"}):
+        return None
+    maximum = overage[field]
+    scale = 1 if unit == "ms" else 1000
     requests = overage["completed_requests"]
-    if (type(budget) is not int or type(maximum) is not int or not 1 <= budget <= 60_000
-            or not budget < maximum <= 3_600_000 or type(requests) is not int or not 1 <= requests <= 1_000_000
+    if (type(maximum) is not int or not budget < maximum <= 3_600_000 * scale
+            or type(requests) is not int or not 1 <= requests <= 1_000_000
             or (overage["workload_profile_sha256"], requests) != (profile.get("sha256"), profile.get("scheduled_requests"))):
         return None
     late = overage.get("late_requests")
@@ -621,7 +631,8 @@ def public_first_upload_overage(observation, availability):
         digest(overage["workload_profile_sha256"])
     except ContractError:
         return None
-    summary = {"completed_requests": requests, "maximum_delay_ms": maximum, "budget_ms": budget}
+    summary = {"completed_requests": requests, "maximum_delay_ms": maximum if unit == "ms" else maximum / 1000,
+               "budget_ms": budget if unit == "ms" else budget / 1000}
     if late is not None:
         summary["late_requests"] = late
     return summary
@@ -675,9 +686,14 @@ def _within_client_completion_budget(observation, availability):
         method = FENCED_INTAKE_COMPLETION_METHOD
     if profile is not None:
         fields.add("workload_profile_sha256")
-    upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
-    if upload_budget is not None:
-        fields.add("maximum_first_upload_delay_ms")
+    try:
+        deadline = first_upload_deadline(profile)
+    except ContractError:
+        return False
+    if deadline is not None:
+        unit, upload_budget = deadline
+        upload_field = f"maximum_first_upload_delay_{unit}"
+        fields.add(upload_field)
     if (set(observation) != fields or observation["method"] != method
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
@@ -694,8 +710,8 @@ def _within_client_completion_budget(observation, availability):
         profile["sha256"], profile["scheduled_requests"],
     ):
         return False
-    if upload_budget is not None:
-        latency = observation["maximum_first_upload_delay_ms"]
+    if deadline is not None:
+        latency = observation[upload_field]
         if type(latency) is not int or not 0 <= latency <= upload_budget:
             return False
     if minimum is not None:

@@ -89,12 +89,19 @@ it("accepts a bounded first upload failure only on a failed client verification"
     readiness(f, now).report?.areas[0].requirements[0].proof
       ?.first_upload_overage,
   ).toEqual(counted);
+  const fractional = { ...counted, maximum_delay_ms: 62.501, budget_ms: 62.5 };
+  Object.assign(req, { proof: { ...proof, first_upload_overage: fractional } });
+  expect(
+    readiness(f, now).report?.areas[0].requirements[0].proof
+      ?.first_upload_overage,
+  ).toEqual(fractional);
   for (const invalid of [
     { ...proof.first_upload_overage, maximum_delay_ms: 125 },
     { ...proof.first_upload_overage, completed_requests: -1 },
     { ...proof.first_upload_overage, client_record: "private-data" },
     { ...counted, late_requests: 0 },
     { ...counted, late_requests: 3601 },
+    { ...fractional, maximum_delay_ms: 62.500001 },
   ]) {
     Object.assign(req, { proof: { ...proof, first_upload_overage: invalid } });
     expect(() => readiness(f, now)).toThrow();
@@ -475,7 +482,18 @@ it("shows only current measured client completions within the registered budgets
       client_completion: {
         ...client_completion,
         workload_profile_sha256: "a".repeat(64),
-        first_upload: { maximum_delay_ms: 251, budget_ms: 250 },
+        first_upload: { maximum_delay_ms: 62.5, budget_ms: 62.5 },
+      },
+    },
+  });
+  expect(() => readiness(f, now)).not.toThrow();
+  Object.assign(req, {
+    proof: {
+      ...proof,
+      client_completion: {
+        ...client_completion,
+        workload_profile_sha256: "a".repeat(64),
+        first_upload: { maximum_delay_ms: 62.501, budget_ms: 62.5 },
       },
     },
   });
