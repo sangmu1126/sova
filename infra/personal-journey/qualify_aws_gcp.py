@@ -18,14 +18,13 @@ from botocore.exceptions import ClientError
 from aws_direct_trial import ACCOUNT, REGION as AWS_REGION, AWSPeer, aws_trial_role_lock
 from capture_cloud_trial_footprint import capture
 from gcp_rke2_canary import TENANT, TrialConfig, gce, reserve
-from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
+from gcp_trial_source import GCE_IMAGE, PROJECT, ZONE, Source, cloud, save
 from qualify_gcp_rke2 import confirm_private_peer, interrupted, perform
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.json_documents import json_document
 from workspace_source_orders import retire_workspace_access_key
 
 DIRECTIONS = {"aws-to-gcp": ("aws", "gcp"), "gcp-to-aws": ("gcp", "aws")}
-GCE_IMAGE = "debian-13-trixie-v20261202"
 
 
 def reconcile(make_aws, gcp, report):

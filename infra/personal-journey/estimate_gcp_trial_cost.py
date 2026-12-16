@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 from direct_cloud_pricing import gcp_price
-from gcp_native_trial import GCE_IMAGE, SCOPE
+from gcp_trial_source import GCE_IMAGE, NATIVE_TRIAL_SCOPE as SCOPE
 from gcp_trial_source import LABEL, PROJECT, REGION, ZONE
 from sova.adapters.kubernetes.https import private_text
 from sova.domain.contracts import ContractError, digest, utc

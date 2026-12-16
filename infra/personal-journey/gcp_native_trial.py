@@ -10,13 +10,9 @@ import signal
 from uuid import uuid4
 
 from gcp_rke2_canary import TENANT, ReplicationPublisher, TrialConfig, gce
-from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
-from qualify_aws_gcp import GCE_IMAGE
+from gcp_trial_source import GCE_IMAGE, NATIVE_TRIAL_SCOPE as SCOPE, PROJECT, ZONE, Source, cloud, save
 from sova.adapters.kubernetes.https import private_text
 from workspace_source_orders import DATABASES, ROLE, prepare_workspace_orders, retire_workspace_access_key
-
-
-SCOPE = "gcp-native-linux-vm"
 
 
 def _reconcile(peer, record):

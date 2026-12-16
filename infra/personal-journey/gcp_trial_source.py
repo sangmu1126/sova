@@ -15,6 +15,8 @@ from uuid import uuid4
 PROJECT = os.environ.get("SOVA_GCP_TRIAL_PROJECT", "")
 REGION = "asia-northeast3"
 ZONE = REGION + "-a"
+GCE_IMAGE = "debian-13-trixie-v20261202"
+NATIVE_TRIAL_SCOPE = "gcp-native-linux-vm"
 CLIENT_USER = "sovaqual"
 LABEL = "sova-qualification"
 IAP_API = "iap.googleapis.com"
