@@ -365,4 +365,12 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 ## 지연 기준만 초과한 실행의 콘솔 표시
 
-`353bc60`에서는 모든 주문이 독립 DB까지 확인되고 등록한 다른 조건을 채웠을 때, 최초 전송 기한을 넘긴 건수와 최장 전송 지연을 실패 근거로 표시한다. 실제 TLS PostgreSQL을 사용한 이전 프로그램 시험 11개에서 서명·검증 채널·계획·부하 조건이 일치한 제출만 상세값을 표시했다. 등록 부하가 다른 경우는 실패 상태만 반환했다. 실행 준비 상태와 실행 권한은 실패로 유지했다. 콘솔 시험 182개를 통과했고 시험 DB를 제거했다. `signed-first-upload-readiness/results/run.json` SHA-256은 `b5a9cad3280a9520eaf27f21e18c8a4e2d5197195cf09255147e44b9095e7a75`다.
+`353bc60`에서는 모든 주문이 독립 DB까지 확인되고 등록한 다른 조건을 채웠을 때, DB 대조 건수와 최장 전송 지연을 실패 근거로 표시한다. 실제 TLS PostgreSQL을 사용한 이전 프로그램 시험 11개에서 서명·검증 채널·계획·부하 조건이 일치한 제출만 상세값을 표시했다. 등록 부하가 다른 경우는 실패 상태만 반환했다. 실행 준비 상태와 실행 권한은 실패로 유지했다. 콘솔 시험 182개를 통과했고 시험 DB를 제거했다. `signed-first-upload-readiness/results/run.json` SHA-256은 `b5a9cad3280a9520eaf27f21e18c8a4e2d5197195cf09255147e44b9095e7a75`다.
+
+`ddfa328`에서는 실제 Keycloak PKCE와 Chromium에서 합성 업무의 정상 완료와 서명된 전송 실패를 각각 조회했다. 실패 화면에는 등록 허용값과 실측 최댓값을 표시했다. 정상 완료 문구가 나타나지 않았고 로그아웃 뒤 이전 내역이 화면에서 사라졌다. 두 전용 인증 컨테이너·네트워크·DB를 회수했다. `authenticated-upload-budget/results/run.json` SHA-256은 `004eaa1527528d9d2926d6e2669ab84c694ad8ae8d9282a41e7fda366eeadc0a`다.
+
+## 같은 업무 코드의 비버스트 EC2 지속 부하
+
+앞선 `t3.small` 시험의 업무 코드 `0738c4c`, 보안 소스, 합격 기준과 발행 간격을 유지하고 개인 서울 `c7i.large`에서 실행했다. 125ms 간격 3,600건을 모두 기한 안에 처음 보냈고, 접수·완료·독립 DB 금액·영수증이 모두 일치했다. 최초 전송 지연 최댓값은 8.54ms였고 쓰기 정지 관측 상한은 609ms였다. 기능 시험 15개가 통과했다. 시험을 감독하는 Python 프로세스가 최종 근거 집계에서 로컬 패키지를 읽지 못해 전체 결과는 실패로 남았다. 원문과 종료 코드는 보존했다. 새 감독기가 같은 경로를 검증하는 시험은 별도 실행한다.
+
+같은 EC2의 CloudWatch 5분 버킷 세 곳에서 CPU 사용률 평균은 7.58~24.22%였다. 관측은 해당 크기와 시험 배치의 결과이며 CPU 크레딧만을 원인으로 확정하지 않는다. 전용 EC2 및 부속 자원, 로컬 키, 시험 DB를 제거했다. `aws-native-intake-fixed-cpu/results`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `6d580c104058d4a0840133b4858672e9588635e7bf575c616a0c8e735b4e1246`, `b5aef49cfdfb3019f2b28ae59dee57a56d1f5f6dd1edf9baa755182c8f61cef1`, `8930394aef3ba9824a5c7854845a7987965a70797aea9fd1bf76864590e8c8ab`이다. `fixed-cpu-intake-measured-cloudwatch.json`의 SHA-256은 `0b19608db39c8d90cf0ee4052c9561162bb5930727e08c4c7be66daefe85ded9`다. [EC2 CloudWatch 지표](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html)
