@@ -1569,18 +1569,29 @@ def main(argv=None):
                     and client_evidence["plan_sha256"] == proof["client_evidence"]["plan_sha256"]
                 )
             if args.intake_program_gate:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+                from sova.adapters.postgres_evidence_observations import observation_text
+                from sova.adapters.signed_evidence_codec import decode_envelope
+
                 receipt = (output / "intake-program-signed-receipt.json").read_bytes()
                 private_report = (output / "intake-program-client-report.json").read_bytes()
                 signed = json.loads(receipt)
                 raw_program = json.loads(private_report)
+                artifact = signed["signed_submission"]["artifact"]
+                envelope = decode_envelope(signed["signed_submission"]["envelope"])
+                public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(signed["signer_public_key_hex"]))
+                public_key.verify(bytes.fromhex(envelope.signature_hex), envelope.signing_bytes)
                 report["intake_program_receipt_sha256"] = sha256(receipt).hexdigest()
                 report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
                 report["intake_program_run_verified"] = (
                     signed["status"] == proof["program_run_verification"] == "verified"
                     and signed["plan_sha256"] == raw_program["plan_sha256"] == client_evidence["plan_sha256"]
-                    and signed["run"] == raw_program["reference"]["run"]
+                    and signed["run"] == artifact["run"] == raw_program["reference"]["run"]
+                    and signed["program_sha256"] == artifact["program_sha256"] == raw_program["reference"]["program_sha256"]
+                    and envelope.evidence.artifact_digest == sha256(observation_text(artifact).encode()).hexdigest()
                     and signed["published_http_status"] == 201 and signed["different_run_rejected"] is True
                     and len(set(signed["phase_receipts"].values())) == 2
+                    and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
                     and signed["summary"]["database_reconciled"] == count
                     and raw_program["journal"] == client_evidence["journal"]
