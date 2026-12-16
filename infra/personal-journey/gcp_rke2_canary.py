@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
@@ -54,6 +55,26 @@ try:
 except Exception as exc:
     print(type(exc).__name__, getattr(exc, 'sqlstate', None), str(exc))
 """
+
+
+@dataclass(frozen=True)
+class ReplicationPublisher:
+    hostname: str
+    database: str
+    local_port: int
+    ca: bytes = field(repr=False)
+    password: str = field(repr=False)
+
+    def __post_init__(self):
+        if (not re.fullmatch(r"[a-z0-9.-]{1,253}", self.hostname) or not re.fullmatch(r"[a-z0-9_]{1,63}", self.database)
+                or type(self.local_port) is not int or not 1024 <= self.local_port <= 65535
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", self.password)):
+            raise ValueError("A scoped loopback replication publisher is required")
+
+    def conninfo(self):
+        return make_conninfo(host=self.hostname, hostaddr="127.0.0.1", port=CLOUD_REPLICATION_PORT,
+                             dbname=self.database, user=REPLICATION_ROLE, passfile=CLOUD_REPLICATION_PASSFILE,
+                             sslmode="verify-full", sslrootcert=CLOUD_REPLICATION_CA, connect_timeout=5)
 
 
 def execute(argv, *, data=None, timeout=35):
@@ -232,6 +253,7 @@ class TrialConfig:
         self.run_id, self.directory = run_id, directory
         self.replication_trial = False
         self.direct_replication_passwords = None
+        self.workspace_publisher = None
         self.name = f"sova-rke2-{run_id}" if scope == "gcp-rke2" else f"sova-{scope}-{run_id}"
         self.application = f"gcp-orders-{run_id}" if scope == "gcp-rke2" else f"{scope}-orders-{run_id}"
         self.token = secrets.token_urlsafe(40)
@@ -264,13 +286,18 @@ class TrialConfig:
         self.direct_replication_passwords = {side: secrets.token_urlsafe(40) for side in ("source", "target")}
 
     def subscription_conninfo(self, publisher):
-        if self.direct_replication_passwords is None:
+        if self.direct_replication_passwords is None or publisher not in {"source", "target"}:
             raise ValueError("No private direct replication registration exists")
-        host = self.certs[publisher, "db"][0]
-        database = self.names["src" if publisher == "source" else "tgt"]
-        return make_conninfo(host=host, hostaddr="127.0.0.1", port=CLOUD_REPLICATION_PORT, dbname=database,
-                             user=REPLICATION_ROLE, passfile=CLOUD_REPLICATION_PASSFILE, sslmode="verify-full",
-                             sslrootcert=CLOUD_REPLICATION_CA, connect_timeout=5)
+        return self.publisher_for("target" if publisher == "source" else "source").conninfo()
+
+    def publisher_for(self, subscriber):
+        if subscriber not in {"source", "target"}:
+            raise ValueError("Unknown replication subscriber")
+        if self.direct_replication_passwords is None:
+            return self.workspace_publisher if subscriber == "target" else None
+        side = "target" if subscriber == "source" else "source"
+        return ReplicationPublisher(self.certs[side, "db"][0], self.names["src" if side == "source" else "tgt"],
+                                    self.ports[side, "db"], self.ca_pem, self.direct_replication_passwords[side])
 
     def cli_dsn(self, side, database, role="postgres"):
         return make_conninfo(host=self.certs[side, "db"][0], hostaddr="127.0.0.1", port=self.ports[side, "db"],
@@ -329,13 +356,11 @@ WantedBy=multi-user.target
         put("/run/sova/" + name, contents, "sova-app", "0640")
     put("/etc/sova-pg/server.pem", cert, "postgres", "0640")
     put("/etc/sova-pg/server-key.pem", private_key, "postgres", "0640")
-    if config.direct_replication_passwords is not None:
-        publisher = "target" if side == "source" else "source"
-        password = config.direct_replication_passwords[publisher]
-        host = config.certs[publisher, "db"][0]
-        database = config.names["src" if publisher == "source" else "tgt"]
-        put(CLOUD_REPLICATION_CA, config.ca_pem, "postgres", "0640")
-        put(CLOUD_REPLICATION_PASSFILE, f"{host}:{CLOUD_REPLICATION_PORT}:{database}:{REPLICATION_ROLE}:{password}\n".encode(),
+    publisher = config.publisher_for(side)
+    if publisher is not None:
+        put(CLOUD_REPLICATION_CA, publisher.ca, "postgres", "0640")
+        put(CLOUD_REPLICATION_PASSFILE,
+            f"{publisher.hostname}:{CLOUD_REPLICATION_PORT}:{publisher.database}:{REPLICATION_ROLE}:{publisher.password}\n".encode(),
             "postgres", "0600")
         script.append(f"chown postgres:postgres {CLOUD_REPLICATION_PASSFILE}")
     put("/etc/postgresql/17/main/pg_hba.conf", HBA, "postgres", "0640")
@@ -396,12 +421,11 @@ def vm_workload(config, side, provider, base, target):
     ports = [config.ports[side, kind] for kind in ("db", "app")]
     forward = [f"127.0.0.1:{port}:127.0.0.1:{remote}" for port, remote in zip(ports, (DB_PORT, APP_PORT))]
     options = ["-L", forward[0], "-L", forward[1]]
-    if config.direct_replication_passwords is not None:
-        publisher = "target" if side == "source" else "source"
-        peer = config.ports[publisher, "db"]
-        options.extend(("-R", f"127.0.0.1:{CLOUD_REPLICATION_PORT}:127.0.0.1:{peer}"))
+    publisher = config.publisher_for(side)
+    if publisher is not None:
+        options.extend(("-R", f"127.0.0.1:{CLOUD_REPLICATION_PORT}:127.0.0.1:{publisher.local_port}"))
     with daemon([*base, "-N", *options, target], config.directory / f"{provider}-ssh.log", ports):
-        if config.direct_replication_passwords is not None:
+        if publisher is not None:
             listeners = execute([*base, target, f"ss -H -ltn 'sport = :{CLOUD_REPLICATION_PORT}'"]).decode().splitlines()
             if len(listeners) != 1 or listeners[0].split()[-2] != f"127.0.0.1:{CLOUD_REPLICATION_PORT}":
                 raise RuntimeError("PostgreSQL peer relay did not stay on the owned loopback address")

@@ -34,6 +34,22 @@ def test_cleanup_reaches_gcp_after_aws_session_failure(runner):
     }
 
 
+def test_gcp_cleanup_retires_local_key_even_when_cloud_readback_fails(runner, tmp_path):
+    module = import_module("gcp_native_trial")
+    key = tmp_path / "source-ssh"
+    key.touch(mode=0o600)
+
+    def failed_readback():
+        assert not key.exists()
+        raise RuntimeError("GCP readback unavailable")
+
+    receipt = tmp_path / "result.json"
+    with pytest.raises(RuntimeError, match="readback unavailable"):
+        module._finish_trial(receipt, SimpleNamespace(cleanup=failed_readback), {})
+    report = json.loads(receipt.read_text())
+    assert report["local_access_key_absent"] and not report["gcp_cleanup_verified"] and report["completed_at"]
+
+
 def test_cost_capture_records_missing_measurement_and_preserves_interrupt(runner, tmp_path, monkeypatch):
     source = object()
     artifact = tmp_path / "gcp-footprint.json"
@@ -191,7 +207,8 @@ def test_aws_linux_trial_requires_independent_durable_intake_before_cloud_provis
 @pytest.mark.parametrize("observed_address", ["127.0.0.1", "0.0.0.0"])
 def test_direct_online_relay_requires_the_vm_loopback_listener(runner, tmp_path, monkeypatch, observed_address):
     canary = import_module("gcp_rke2_canary")
-    config = SimpleNamespace(sources={}, directory=tmp_path, direct_replication_passwords={"source": "fixture"},
+    publisher = canary.ReplicationPublisher("db.source.example", "source_orders", 6101, b"fixture", "a" * 43)
+    config = SimpleNamespace(sources={}, directory=tmp_path, publisher_for=lambda side: publisher if side == "target" else None,
                              ports={("source", "db"): 6101, ("target", "db"): 6102, ("target", "app"): 6103})
 
     def shell(args, **_):

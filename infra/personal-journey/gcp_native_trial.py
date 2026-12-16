@@ -9,7 +9,7 @@ from pathlib import Path
 import signal
 from uuid import uuid4
 
-from gcp_rke2_canary import TENANT, TrialConfig, gce
+from gcp_rke2_canary import TENANT, ReplicationPublisher, TrialConfig, gce
 from gcp_trial_source import PROJECT, ZONE, Source, cloud, save
 from qualify_aws_gcp import GCE_IMAGE
 from sova.adapters.kubernetes.https import private_text
@@ -26,14 +26,28 @@ def _reconcile(peer, record):
         raise RuntimeError("GCP scoped inventory remains after cleanup")
 
 
+def _finish_trial(path, peer, record):
+    record["gcp_cleanup_verified"] = False
+    record["local_access_key_absent"] = False
+    try:
+        try:
+            record["local_access_key_absent"] = retire_workspace_access_key(path.parent / "source-ssh")
+        finally:
+            _reconcile(peer, record)
+    finally:
+        record["completed_at"] = datetime.now(UTC).isoformat()
+        save(path, record)
+
+
 def _interrupted(signum, _frame):
     raise KeyboardInterrupt(f"Trial interrupted by signal {signum}")
 
 
 @contextmanager
-def gcp_order_source(directory, *, run, tenant, token, side="source"):
-    if tenant != TENANT or side not in DATABASES:
-        raise ValueError("Personal GCP fixture requires its own registered tenant and side")
+def gcp_order_source(directory, *, run, tenant, token, side="source", publisher=None):
+    if (tenant != TENANT or side not in DATABASES or (publisher is not None
+            and (side != "target" or not isinstance(publisher, ReplicationPublisher) or publisher.database != DATABASES["source"]))):
+        raise ValueError("Personal GCP fixture requires its own registered tenant, side and scoped publisher")
     directory = Path(directory).absolute()
     directory.mkdir(mode=0o700, exist_ok=False)
     path = directory / "result.json"
@@ -48,6 +62,7 @@ def gcp_order_source(directory, *, run, tenant, token, side="source"):
         raise RuntimeError("Pinned Compute Engine Debian image differs")
     config = TrialConfig(directory, peer.run_id, scope=SCOPE)
     config.name, config.application, config.token = run, "orders", token
+    config.workspace_publisher = publisher
     config.app, config.names["src" if side == "source" else "tgt"] = ROLE, DATABASES[side]
     config.roles = {ROLE: config.roles[next(iter(config.roles))]}
     previous = {sig: signal.signal(sig, _interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -72,11 +87,8 @@ def gcp_order_source(directory, *, run, tenant, token, side="source"):
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
         try:
-            _reconcile(peer, record)
-            record["local_access_key_absent"] = retire_workspace_access_key(directory / "source-ssh")
+            _finish_trial(path, peer, record)
         finally:
-            record["completed_at"] = datetime.now(UTC).isoformat()
-            save(path, record)
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
         print(f"GCP: scoped cleanup verified={record['gcp_cleanup_verified']}", flush=True)
@@ -96,9 +108,8 @@ def main():
     ):
         raise ValueError("Exact private GCP source receipt required")
     os.umask(0o077)
-    _reconcile(Source(directory, record["run_id"], direct=True), record)
-    save(path, record)
-    print(json.dumps({"gcp_cleanup_verified": True}))
+    _finish_trial(path, Source(directory, record["run_id"], direct=True), record)
+    print(json.dumps({field: record[field] for field in ("gcp_cleanup_verified", "local_access_key_absent")}))
 
 
 if __name__ == "__main__":
