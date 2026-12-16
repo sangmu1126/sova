@@ -343,6 +343,8 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 
 같은 실행의 CloudTrail에서 등록한 EC2의 생성과 종료 상태를 대조했다. 인스턴스 생성 요청에서 종료 확인까지 125초였으며, 부속 자원 정리 확인까지는 147.84초였다. 그 구간과 공개 단가로 `t3.small` Standard, 12GiB `gp3`, 공용 IPv4 한 개의 소계를 `USD 0.00116968`로 추정했다. 전송료·할인·세금·온프레미스 전력·실제 청구액은 포함하지 않았다. `native-lima-vm-audit/aws-resource-cost.json`의 SHA-256은 `826ed2f4aed8f53f03958bef64b96f6a53f994fc939e808ffa2f0369c2fad98f`다.
 
+`850782e`의 별도 AWS→독립 Linux VM→AWS 실행에서 쓰기 정지 동안 양방향 주문을 별도 TLS PostgreSQL에 각각 접수했다. 34.25ms와 41.23ms에 접수했고, 경로가 바뀐 뒤 영수증 확인까지 각각 4.75초와 3.94초가 걸렸다. 정지 관측 구간은 4.30초와 2.67초였다. 실제 쓰기 대상에서 접수 건을 읽었고 전환 중 접수한 주문이 AWS 복귀 뒤에도 남았다. 별도 접수 서버를 재시작하고 영수증을 다시 읽었다. 실제 HTTP 관측에서 전송 실패와 미확정은 없었고, 쓰기 차단을 확인하기 위한 시험 요청은 두 차례 `5xx`를 반환했다. 시험에 사용한 AWS 자원과 키, 독립 VM, 접수 DB를 회수했다. `independent-lima-aws-durable-retry/results`의 `result.json`, `monitoring.json` SHA-256은 각각 `4996f33d120ceb044c23961e4cd884a8ba226cc5ff7ce3a52a6ba3c30744f307`, `cd9d43452f7a10978a41b5e93433259b6eac2ac8d37468d8d822cf207a29cb2b`다.
+
 ## 실제 GCP 글로벌 HTTPS 진입점 전환
 
 첫 HTTPS 시험은 등록한 출발지에서 한 번 응답을 받은 뒤 연속 관측의 기준선이 확정되기 전에 중단됐다. 시험 자원을 회수했다. `eac641f5`에서 출발지 URL 맵 설정과 연속 HTTPS 응답 6개가 일치할 때까지 기다린 뒤 전환했다. TLS 검증에 등록한 CA와 주소를 사용했고 잘못된 CA는 거부됐다. 목적지 응답과 설정이 일치하는 데 226초가 걸렸다. 동일 전환 재호출은 이미 적용된 상태로 확인됐고, 이전 설정 지문으로 쓴 요청은 거부됐다. 이 시험은 HTTPS 진입점을 검증했다. DB와 함께 실행한 고객 업무 전환과 시간 기준은 별도 인수다.
@@ -378,3 +380,5 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 같은 EC2의 CloudWatch 5분 버킷 세 곳에서 CPU 사용률 평균은 7.58~24.22%였다. 관측은 해당 크기와 시험 배치의 결과이며 CPU 크레딧만을 원인으로 확정하지 않는다. 전용 EC2 및 부속 자원, 로컬 키, 시험 DB를 제거했다. `aws-native-intake-fixed-cpu/results`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `6d580c104058d4a0840133b4858672e9588635e7bf575c616a0c8e735b4e1246`, `b5aef49cfdfb3019f2b28ae59dee57a56d1f5f6dd1edf9baa755182c8f61cef1`, `8930394aef3ba9824a5c7854845a7987965a70797aea9fd1bf76864590e8c8ab`이다. `fixed-cpu-intake-measured-cloudwatch.json`의 SHA-256은 `0b19608db39c8d90cf0ee4052c9561162bb5930727e08c4c7be66daefe85ded9`다. [EC2 CloudWatch 지표](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html)
 
 `e358aef`에서 검증기와 하위 시험이 같은 고정 소스를 읽도록 바꿨다. 셸의 `PYTHONPATH`를 비운 독립 Mac TLS PostgreSQL에서 250ms 간격 주문 360건의 업무와 최종 근거 검사를 완료했다. 예제 부하 조건을 통과했고 전용 DB를 제거했다. `standalone-native-supervisor/results/run.json` SHA-256은 `1872394fd8f5c1c97d909bdf8ac374839d2dc07ea054d0b52b3c4b9fe69184a6`다.
+
+`bf751e9`의 독립 로컬 TLS PostgreSQL에서 브라우저 승인부터 온라인 복제, 목적지 활성화와 안정화까지 다시 확인했다. 출발지가 쓰기를 받을 때 발생한 주문 세 건이 목적지에서 읽혔고 전용 발행·슬롯·구독을 제거했다. 인증과 시험 DB를 회수했다. `browser-online-cdc-current-local/results/run.json` SHA-256은 `0bcf7be316f69532bb608045aa316cd8e6b982a6c5d371cb5e24638326b876ca`다.
