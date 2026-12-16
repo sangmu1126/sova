@@ -21,7 +21,8 @@ import psycopg
 import pytest
 
 from ai_quality_samples import (CANDIDATE_CLASSIFICATION_PREFIX, CANDIDATE_CLASSIFICATION_SUFFIX,
-                                MODEL_QUALITY_PROFILES, MULTILINGUAL_TICKETS, MULTILINGUAL_TICKETS_HOLDOUT)
+                                MODEL_QUALITY_PROFILES, MULTILINGUAL_TICKETS, MULTILINGUAL_TICKETS_HOLDOUT,
+                                MULTILINGUAL_TICKETS_TRANSFER)
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, OPENAI_SCOPE
 from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
@@ -1043,8 +1044,11 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     maximum_case_ms = 1 if profile == "latency-block-54" else 10_000
     thresholds = None
     if multilingual:
-        candidate = profile in ("multilingual-exact-54", "multilingual-holdout-27")
-        tickets = MULTILINGUAL_TICKETS_HOLDOUT if profile == "multilingual-holdout-27" else MULTILINGUAL_TICKETS
+        candidate_sets = {"multilingual-exact-54": MULTILINGUAL_TICKETS,
+                          "multilingual-holdout-27": MULTILINGUAL_TICKETS_HOLDOUT,
+                          "multilingual-transfer-18": MULTILINGUAL_TICKETS_TRANSFER}
+        candidate = profile in candidate_sets
+        tickets = candidate_sets.get(profile, MULTILINGUAL_TICKETS)
         cases = tuple((locale, text, label) for locale, labels in tickets.items()
                       for label, examples in labels.items() for text in examples)
         prefix = ("Classify the support ticket. login = cannot access account. billing = charges, invoices, payments, refunds. "

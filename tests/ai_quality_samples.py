@@ -7,13 +7,15 @@ MODEL_QUALITY_PROFILES = {
     "accuracy-block-54": (54, 12, "fail"),
     "multilingual-exact-54": (54, 12, "pass"),
     "multilingual-holdout-27": (27, 12, "pass"),
+    "multilingual-transfer-18": (18, 12, "pass"),
 }
 
 CANDIDATE_CLASSIFICATION_PREFIX = (
     "Classify one English, Korean, or Japanese support ticket. Use the customer's primary request.\n"
     "login: help getting into or unlocking an account, including passwords, sign-in verification codes, "
     "passkeys, authentication keys, or two-factor authentication.\n"
-    "billing: payments, invoices, receipts, charges after cancellation, refunds, renewal fees, or updating a payment method.\n"
+    "billing: money or payment records, including invoices, receipts, charges, payment methods, renewals, "
+    "and refunds or credits at any stage, including questions about their status.\n"
     "other: requests outside the two categories above.\n"
     "Do not answer the ticket. Output one of these exact lowercase words: login, billing, other.\n"
     "<ticket>\n"
@@ -152,6 +154,52 @@ MULTILINGUAL_TICKETS_HOLDOUT = {
             "一覧の日付を時系列で並べ替えられません。",
             "メッセージをまとめて選択する方法はありますか。",
             "アプリを起動し直すとダークモードの設定が戻ってしまいます。",
+        ),
+    },
+}
+
+
+MULTILINGUAL_TICKETS_TRANSFER = {
+    "en": {
+        "login": (
+            "My backup recovery codes were lost when I replaced my computer, so I cannot enter my account.",
+            "After confirming my email, the app says my login verification link has already been used.",
+        ),
+        "billing": (
+            "The support team approved a credit two weeks ago. Can I check where it is in the process?",
+            "Which date will the charge for the five extra seats appear on our next invoice?",
+        ),
+        "other": (
+            "A deleted conversation still shows up in search results on my tablet.",
+            "Can I turn the automatic photo thumbnails off when using mobile data?",
+        ),
+    },
+    "ko": {
+        "login": (
+            "계정에 접속해야 하는데 저장해 둔 로그인 복구 코드가 인식되지 않습니다.",
+            "이메일 주소를 확인했지만 본인 확인 링크가 이미 사용됐다는 메시지가 떠요.",
+        ),
+        "billing": (
+            "두 주 전에 크레딧 지급이 승인됐는데 현재 어느 단계인지 알고 싶습니다.",
+            "팀 자리 다섯 개를 더 추가했는데 추가 금액은 언제 청구서에 잡히나요?",
+        ),
+        "other": (
+            "삭제한 대화가 태블릿 검색에는 계속 나타납니다.",
+            "모바일 데이터를 쓸 때만 사진 썸네일을 끌 수 있나요?",
+        ),
+    },
+    "ja": {
+        "login": (
+            "保存していたアカウント復旧用コードが使えず、サインインできません。",
+            "メール認証を済ませましたが、確認リンクは使用済みと表示されます。",
+        ),
+        "billing": (
+            "二週間前に返金が承認されました。いま処理状況を確認できますか。",
+            "追加した五つの座席の料金は、いつの請求書に載りますか。",
+        ),
+        "other": (
+            "削除した会話がタブレットの検索結果にまだ出てきます。",
+            "モバイルデータ通信中だけ画像のサムネイル表示を止められますか。",
         ),
     },
 }
