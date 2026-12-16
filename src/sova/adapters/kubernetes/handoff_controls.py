@@ -159,16 +159,17 @@ class KubernetesHandoffControls(KubernetesHTTPS):
         """The Secret object; its values stay in memory, never in a message."""
         return self._get(self._ns("/api/v1", "secrets", name))
 
-    def set_secret_value(self, name, resource_version, key, encoded):
+    def set_secret_value(self, name, resource_version, key, encoded, *, object_uid=None):
         if type(key) is not str or not _SECRET_KEY.fullmatch(key):
             raise ContractError("Kubernetes Secret data key required")
         if type(encoded) is not str:
             raise ContractError("Base64 Secret value required")
         pointer = "/data/" + key.replace("~", "~0").replace("/", "~1")
         current = self.secret(name)
-        operations = ([{"op": "add", "path": pointer, "value": encoded}]
-                      if current.get("data") is not None
-                      else [{"op": "add", "path": "/data", "value": {key: encoded}}])
+        operations = ([{"op": "test", "path": "/metadata/uid", "value": object_uid}]
+                      if object_uid is not None else [])
+        operations.append({"op": "add", "path": pointer, "value": encoded} if current.get("data") is not None
+                          else {"op": "add", "path": "/data", "value": {key: encoded}})
         return self._patch(self._ns("/api/v1", "secrets", name), resource_version, operations)
 
     def deployment(self, name):
