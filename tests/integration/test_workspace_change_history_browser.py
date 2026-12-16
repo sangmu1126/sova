@@ -131,7 +131,8 @@ def measured_trial_cost(registration, fingerprint, now):
         return json_document(raw, 262144)
 
     inputs = load(Path(registration), fingerprint)
-    assert set(inputs) == {"monitoring", "monitoring_sha256", "cost", "cost_sha256"}
+    assert set(inputs) in ({"monitoring", "monitoring_sha256", "cost", "cost_sha256"},
+                           {"monitoring", "monitoring_sha256", "cost", "cost_sha256", "billing", "billing_sha256"})
     observation = load(Path(inputs["monitoring"]), inputs["monitoring_sha256"])
     costs = load(Path(inputs["cost"]), inputs["cost_sha256"])
     scope = tuple(identifier(observation[key]) for key in ("tenant_id", "application_id"))
@@ -139,8 +140,15 @@ def measured_trial_cost(registration, fingerprint, now):
     projected = trial_cost_projection(
         costs, scope, run_id, observation | {"record_sha256": inputs["monitoring_sha256"]}, now,
     )
-    return scope, {"run_id": run_id, "monitoring_file": inputs["monitoring"],
-                   "trial_cost": {"file": inputs["cost"], "record_sha256": inputs["cost_sha256"]}}, projected
+    cross_cloud = {"run_id": run_id, "monitoring_file": inputs["monitoring"],
+                   "trial_cost": {"file": inputs["cost"], "record_sha256": inputs["cost_sha256"]}}
+    billing = None
+    if "billing" in inputs:
+        billing = load(Path(inputs["billing"]), inputs["billing_sha256"])
+        assert (billing["tenant_id"], billing["application_id"], billing["run_id"]) == (*scope, run_id)
+        cross_cloud["billing"] = {"file": inputs["billing"], "record_sha256": inputs["billing_sha256"],
+                                 "start": billing["start"], "end_exclusive": billing["end_exclusive"]}
+    return scope, cross_cloud, projected, billing
 
 
 @pytest.mark.parametrize("first_upload_overage", [False, True], ids=["completion", "first-upload-overage"])
@@ -179,11 +187,11 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.service.direct_cloud_reads import RATE_PROFILES
 
     measured = None if first_upload_overage else os.environ.get("SOVA_TEST_HISTORY_MEASURED_COST_FILE")
-    scope, cross_cloud, trial_expected = (measured_trial_cost(
+    scope, cross_cloud, trial_expected, trial_billing = (measured_trial_cost(
         measured, os.environ["SOVA_TEST_HISTORY_MEASURED_COST_SHA256"], datetime.now(UTC),
     ) if measured else ((None, None), None, {"window_seconds": 55, "providers": {
         "aws": {"estimate_usd": "0.00040001"}, "gcp": {"estimate_usd": "0.00030002"},
-    }}))
+    }}, None))
     h = RuntimeJourney(postgres_database, http_business, tmp_path, tenant=scope[0], application=scope[1])
     h.case_name = "workspace-first-upload-overage" if first_upload_overage else "workspace-change-history"
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
@@ -313,6 +321,17 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     if cross_cloud is None:
         cross_cloud = {"run_id": run["run_id"], "monitoring_file": str(monitoring),
                        "trial_cost": {"file": str(trial_cost), "record_sha256": hashlib.sha256(trial_cost.read_bytes()).hexdigest()}}
+    fixture_trial_billing = trial_billing is None
+    if fixture_trial_billing:
+        trial_billing = {"version": 1, "tenant_id": h.tenant, "application_id": h.app, "run_id": cross_cloud["run_id"],
+            "observed_at": at.isoformat(), "start": at.date().isoformat(), "end_exclusive": (at.date() + timedelta(days=1)).isoformat(),
+            "providers": {"aws": {"source": "aws_cost_explorer", "status": "reported", "amount": "0.01412501",
+                                  "currency": "USD", "reason": None},
+                          "gcp": {"source": "gcp_bigquery_export", "status": "provisional", "amount": "0.00874102",
+                                  "currency": "USD", "reason": None}}}
+        billing_file = private_file(tmp_path / "cross-cloud-trial-billing.json", json.dumps(trial_billing))
+        cross_cloud["billing"] = {"file": str(billing_file), "record_sha256": hashlib.sha256(billing_file.read_bytes()).hexdigest(),
+                                 "start": trial_billing["start"], "end_exclusive": trial_billing["end_exclusive"]}
     registration = private_file(tmp_path / "observations.json", json.dumps({"version": 1, "applications": [{
         "tenant_id": h.tenant, "application_id": h.app, "health": None, "cost": None,
         "cross_cloud": cross_cloud | {"pricing_file": str(pricing)},
@@ -342,6 +361,8 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "harbor": harbor,
                       "run": run["run_id"],
                       "trialCost": trial_expected,
+                      "trialBilling": {key: trial_billing[key] for key in ("start", "end_exclusive", "providers")}
+                          | {"record_sha256": cross_cloud["billing"]["record_sha256"]},
                       "firstUploadOverage": first_upload_overage,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
@@ -367,13 +388,15 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
             assert report["provider_rate_capture_visible"] is True
             assert report["same_run_trial_cost_visible"] is True
+            assert report["pinned_trial_billing_visible"] is True
             assert report["onprem_metered_estimate_visible"] is True
             assert report["onprem_meter_window_visible"] is True
             assert report["harbor_scoped_readback_visible"] is True
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
-                          fixture_trial_costs=not bool(measured), fixture_onprem_meter=True, fixture_harbor_proofs=True,
+                          fixture_trial_costs=not bool(measured), fixture_trial_billing=fixture_trial_billing,
+                          fixture_onprem_meter=True, fixture_harbor_proofs=True,
                           fixture_service_level=True,
                           trial_cost_screenshot_sha256=hashlib.sha256((visible / "trial-costs.png").read_bytes()).hexdigest(),
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())

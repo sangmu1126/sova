@@ -1237,6 +1237,8 @@ def main(argv=None):
                 browser_verified = (history["scoped_billing_visible"] is True and history["fixture_billing_exports"] is True
                                     and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True
                                     and history["same_run_trial_cost_visible"] is True
+                                    and history["pinned_trial_billing_visible"] is True
+                                    and failed_history["pinned_trial_billing_visible"] is True
                                     and history["fixture_trial_costs"] is (not bool(measured_cost))
                                     and failed_history["fixture_trial_costs"] is True
                                     and history["trial_cost_screenshot_sha256"] == cost_screenshot_sha256

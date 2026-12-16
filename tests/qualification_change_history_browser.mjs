@@ -60,6 +60,25 @@ try {
   }
   await trialCosts.getByText(/실제 청구액 미확인/).waitFor();
   await trialCosts.screenshot({ path: join(c.directory, "trial-costs.png") });
+  const attribution = operational.cross_cloud?.billing;
+  const billed = page.getByRole("region", { name: "시험 비용 귀속", exact: true });
+  if (attribution?.state !== "fresh" || attribution.record_sha256 !== c.trialBilling.record_sha256 ||
+      attribution.start !== c.trialBilling.start || attribution.end_exclusive !== c.trialBilling.end_exclusive)
+    throw new Error("The operator-pinned billing provenance differs");
+  for (const [provider, name] of [["aws", "AWS EC2"], ["gcp", "GCP Compute Engine"]]) {
+    const expected = c.trialBilling.providers[provider];
+    const actual = attribution.providers?.[provider];
+    if (!actual || ["source", "status", "amount", "currency", "reason"].some(key => actual[key] !== expected[key]))
+      throw new Error("Billing amount or source differs from the selected run");
+    const row = billed.getByRole("row").filter({ hasText: name });
+    await row.getByText(expected.amount === null ? "미확인" : `${expected.currency} ${expected.amount}`,
+      { exact: true }).waitFor();
+    if (expected.status !== "unavailable") {
+      const label = expected.status === "reported" ? "공급자 보고 비용" : "공급자 잠정 비용";
+      await row.getByText(label, { exact: true }).waitFor();
+    }
+  }
+  await billed.screenshot({ path: join(c.directory, "trial-billing.png") });
   const focus = operational.focus_billing;
   if (billingResponse.status() !== 200 || focus?.complete_invoice !== false ||
       focus.comparison_authorized !== false || focus.authorizes_execution !== false ||
@@ -200,7 +219,7 @@ try {
     readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true,
     bounded_client_completion_visible: !c.firstUploadOverage, signed_first_upload_failure_visible: c.firstUploadOverage,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
-    same_run_trial_cost_visible: true,
+    same_run_trial_cost_visible: true, pinned_trial_billing_visible: true,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,
     harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
