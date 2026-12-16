@@ -43,7 +43,7 @@ def owned_cloud_intake(config, pg, report):
     stopped, denials = {}, {}
     root = None
     try:
-        with TemporaryDirectory(prefix="sova-cross-cloud-intake-") as staging, ExitStack() as stack:
+        with TemporaryDirectory(prefix="sova-cross-cloud-intake-", dir="/tmp") as staging, ExitStack() as stack:
             root = Path(staging)
             admin_dsn = start(root, "cross-cloud", stack, pg=pg, output=config.directory, env=os.environ.copy(),
                               stopped=stopped, transport_denials=denials)
