@@ -4,10 +4,10 @@
 
 | 테마 | 확인한 범위 | 운영에서 확인할 사항 |
 | --- | --- | --- |
-| 무중단 이전 | 250ms 간격 주문 3,600건에서 Linux 발행기를 쓴 두 실행은 시간과 데이터 기준을 통과했다. Mac 네이티브로 재시험한 실행에서는 모든 주문이 접수·확정됐고 전송 기한 초과 1건이 있었다. 125ms에서도 주문·금액·영수증은 일치했고 전송 기한을 넘긴 주문이 있었다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 250ms와 125ms의 반복 재현, 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
+| 무중단 이전 | 개인 EC2와 GCE 양방향에서 온라인 복제 중 쓰기, 전환, 신규 주문, 출발지 복귀를 확인했다. 250ms 간격 주문 3,600건은 Linux 발행기를 쓴 두 실행에서 시간 기준을 통과했고 Mac 재시험에서 1건이 초과했다. 125ms 시험에서도 모든 주문·영수증은 일치했으며 전송 기한을 초과한 사례가 있었다. [지속 부하 실측](../design/durable-order-intake.md#절대-예약-시각에-따른-250ms-전송-비교) | 250ms와 125ms의 반복 재현, 고객 진입점의 오류율·쓰기 정지·복귀 조건을 대조한다. |
 | 보안·거버넌스 | 이미 읽은 계획도 응답 직전에 권한·환경과 증거 채널을 다시 검사한다. 로컬 TLS PostgreSQL에서 같은 실행에 묶인 서명·보안 보류·취소·이전 단계 경계를 확인했다. 후속 감사 스냅샷에서 기준 기록 2건의 일치와 다른 계획·복사·누락 기록의 차단을 확인했다. | 고객 승인자·실행자·수집기·검증자의 독립 권한과 실제 원장 보존을 확인한다. |
 | 목적지 기능 재현 | 실제 로컬 HTTPS 보존 저장소에서 PostgreSQL의 지정 시점에 든 주문 두 건을 복구했다. 저장소를 재시작했고, 원본과 로컬 백업 입력을 제거했다. 미리 등록한 보관소 지문이 일치해야 보고서를 발행한다. 보호 API에서 다른 역할의 제출은 거부됐고 같은 보고서 재제출은 동일한 영수증을 반환했다. Azure Blob 목록·바이트 대조는 실제 로컬 TLS와 통제된 Azure 응답을 사용했다. [보존 백업 복구의 등록 범위](../restore-snapshot-consistency.md#승인-실행의-백업-복구-증거) | 고객과 동일한 보관소·키·업무량에서 복구와 원본 종속성 제거를 확인한다. Azure 실제 제공자 인수가 남아 있다. |
-| AI 리소스·데이터 위치 | 외부 연결을 차단한 실제 llama.cpp의 합성 응답 한 건을 검증해 서명한 영수증을 같은 이전 계획의 근거로 읽었다. HTTPS 전송과 취소 회귀 37개가 통과했다. 별도 vLLM은 첫 추론 시간 기준에서 미충족이었다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 각 고객 모델의 실제 처리·전송·보존 위치 및 업무별 품질과 지연을 확인한다. |
+| AI 리소스·데이터 위치 | 발신을 제한한 실제 로컬 Qwen의 합성 업무 시험 6건 중 5건이 일치했다. 최장 947ms의 추론 기록을 같은 이전 실행에 결속했다. 별도 vLLM은 시작 직후 시간 기준에 미달했고 준비 뒤 실제 요청을 처리했다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 각 고객 모델의 실제 처리·전송·보존 위치 및 업무별 품질과 지연을 확인한다. |
 | AI 에이전트·샌드박스 | 재검사한 주문 이미지의 패치를 로컬 모델이 선택했고, 실제 Harbor의 분리 검증기가 내보낸 파일을 확인했다. 별도 로컬 TLS PostgreSQL 시험에서는 더 최신의 검사가 `UNKNOWN`이면 이전 `PASS` 읽기와 새 제출을 거부했다. 통제된 이미지 관측을 사용한 통합 시험 12개가 통과했다. [Harbor 후보와 실행 이미지 대조](../design/sandbox.md#이전-계획에-등록한-harbor-후보와-실행-이미지-대조) | 고객 업무 변경의 실제 리허설과 별도 승인, 목적지 실행 이미지의 일치를 같은 계획에서 확인한다. |
 | 비용·횡단 관측 | 실제 mTLS Prometheus를 이전 활성화 조건과 연결했다. 실제 사설 TLS API·PostgreSQL에서 같은 계획의 합성 견적을 제출하고 재제출 영수증을 대조했다. 개인 AWS 읽기에서 비용 할당 태그가 활성 상태가 아니었고 개인 GCP에서는 청구 내보내기 데이터셋을 확인하지 못했다. [관측과 청구 확인](../design/observability-cost.md) | 같은 고객·앱·기간의 제공자별 실제 청구와 전력 계측, 외부 경보 전달·보존을 대조한다. |
 
@@ -261,3 +261,28 @@ GCP GCE가 출발지인 별도 실행도 단계 15개, DB·권한 검사 7개, �
 `9c357c70`에서 미리 등록한 합성 업무 시험의 해시·최소 정답 수·최장 응답 시간을 실제 추론 영수증과 대조했다. 콘솔에는 시험 건수·일치 건수·최장 응답 시간만 표시한다. 실제 로컬 Qwen은 6건 중 5건이 일치했고 가장 오래 걸린 요청은 947ms였다. 등록한 합성 시험의 기준을 통과했고 전용 모델 프로세스와 DB를 제거했다. 고객 품질과 데이터 레지던시 자격은 미검증이며 관리형 모델 호출은 없었다.
 
 전용 TLS DB 프로그램 시험 11개도 통과했다. 응답·요청 집합·서명 신뢰가 다르거나 응답 시간 기준을 초과하면 판정에서 증거를 거부했다. 시험 중 서명 신뢰를 철회하자 이미 기록된 단계의 재평가도 차단됐다. `ai-model-quality-same-run-retry/model/qualification/run.json`과 `ai-quality-native-program-retry/results/run.json`의 SHA-256은 각각 `7466c69eae995f91073eddab34c2b2c7f41e79b13718ea97e6a2751c469483bc`, `ac33bb7ae831fd0db4f650163eabbb0b3feaf7cc17d0d55932ebfc1b7129e697`다.
+
+## GCP GCE에서 AWS EC2로 온라인 복제 후 복귀
+
+동일한 `61366c0`의 별도 실행에서 GCP GCE로 시작했다. 전환과 복귀 중 확정된 주문을 상대의 독립 TLS PostgreSQL에서 확인했다. 전환 전후 단계 16개, DB·권한 검사 12개, HTTP 요청 5개를 통과했다. 쓰기 정지는 전환 17.70초, 복귀 13.61초였다. 등록된 두 시험의 임시 DB 복제 객체·클라우드 자원·접근 키를 정리했다. 계약에는 이 시간으로 업무 연속성 자격을 발급하지 않았다. `aws-gcp-online-round-trip/gcp-to-aws`의 `result.json`, `monitoring.json` SHA-256은 각각 `77e3ec19f30939976edc0ae6aa474ccdd89ea89c98e08a6cad32a07a7e81c5d0`, `e300075179cebcdbede664d3b7c89b909a6379e38c0acfb0be4766e503daf353`이다.
+
+| 온라인 복제 실행 | AWS 서울 공개 단가 추정 | GCP 서울 공개 단가 추정 |
+| --- | ---: | ---: |
+| EC2에서 시작 | USD 0.00667565 | USD 0.00587679 |
+| GCE에서 시작 | USD 0.00723570 | USD 0.00636983 |
+
+AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적용했다. GCP는 해당 실행에서 직접 읽은 VM·디스크·IPv4를 사용했다. 실행별 공개 단가 추정에 데이터 전송·할인·세금과 실제 청구액은 포함되지 않는다. `aws-online-compute-estimates`의 AWS 출발·GCP 출발 파일 SHA-256은 각각 `1be753378832049e3d6b109114688874326f10923a7b3644c4c425efc82bec53`, `8cfa099030954c013bfecd35ac109e3e93f82d03a44c341d0aa4cb09fda34c03`이다. `online-gcp-compute-estimates/gcp-to-aws.json`의 SHA-256은 `3f9a364a176aba52e84e40637ad1f51b2ed1339a362e0c7b1b9af5492ab04bd0`이다. [AWS 공개 단가](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html) · [GCP Compute Engine 단가](https://cloud.google.com/products/compute/pricing)
+
+## 같은 클라우드 시험의 관리 이력을 독립 원장에서 재조회
+
+`6d235e6`부터 EC2와 Compute Engine의 알려진 생성·삭제·시작·정지 작업을 자원 변경으로 기록한다. `6117a85`로 위 두 실행의 등록 VM만 조회해 CloudTrail의 5건과 7건, Google Cloud Admin Activity의 4건씩을 독립 TLS PostgreSQL 원장에 적재했다. 반환된 로그 수에는 재시도나 장기 작업 기록이 포함될 수 있다. 같은 수집을 재실행한 추가 기록은 양쪽 모두 0건이었다. 다른 테넌트·앱 조회와 수집 역할의 원장 직접 조회가 거부됐고, 완전성 기준·계획·승인·실행 효과는 생성되지 않았다. 클라우드 자원은 추가하지 않았으며 전용 DB를 제거했다. 첫 AWS 출발 인수는 시험 환경에서 Google 인증 의존성이 빠져 중단됐고 해당 의존성을 연결한 뒤 반복했다.
+
+`paired-compute-audit`의 AWS 출발 재시험과 GCP 출발 `report.json` SHA-256은 각각 `ed44cc30c4f8342a603f3b167be11e6b1ea9bf266cb60eff4c7d0d83b752eadd`, `1bf82dfd90b2e67ae266e424d2216622afdcecb19fd08b682389aab0ddbd4ca0`이다. 공급자 전체 로그의 완전성 및 고객의 감사 연속성은 미확인이다. [EC2 CloudTrail 이벤트](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitor-with-cloudtrail.html) · [Compute Engine 감사 이벤트](https://docs.cloud.google.com/compute/docs/logging/audit-logging)
+
+## 수집 만료와 인증된 콘솔의 표시
+
+`e534650`의 독립 HTTPS 서버 두 곳에서 상태 확인, 일시 장애, 수집기 재시작, 복구, 수집 중단을 재검증했다. 등록한 수집 기한이 일반 표본의 유효기간보다 먼저 끝나면 두 환경 모두 기한에 미확인 상태로 바뀌었다. `periodic-profile-expiry-live/results/scoped-expired.json`의 SHA-256은 `ed057e38dfb4801b3d235e7face316f8657d27f7ef7e9ea3d128d82c864a698e`다.
+
+`6117a85`의 두 통합 시험에서 실제 TLS PostgreSQL·mTLS Prometheus·Keycloak·Chromium으로 전환 영수증과 운영자용 HTTP 지표를 읽었다. 브라우저 벽시계를 고정한 상태에서 서버 관측 시각과 단조 시계로 수치를 만료시켰고, 적용에 사용한 이전 영수증은 조회할 수 있었다. 첫 브라우저 시험은 테스트 도구의 시계 재설정에서 중단됐고, 수정 후 두 시험을 통과했다. 전용 DB와 인증 환경을 회수했다. `operational-clock-browser-retry/results/run.json`, `gate-history-browser/browser.json`의 SHA-256은 각각 `956787caeacdc5f48ca26c7ff532075de66e88265f79c786e7e69effbe971c2e`, `0488eef3e69a1572edbb7a55afcda505f608dc8c4a51769c7d40c67351860cc2`다.
+
+`9c357c70` 전체 로컬 회귀는 3,232개 통과, 별도 인프라·자격 조건 시험 1,240개 제외였다. Starlette 테스트 전송 의존성 경고 1건이 있었다. `full-regression-after-model-quality/pytest.log`의 SHA-256은 `fbd69893716614fd4f7218376dda067764707e71fd9a084723f450a82f6f65d7`다.
