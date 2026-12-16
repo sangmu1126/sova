@@ -484,7 +484,7 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
         assert intake.status(UUID(hex=accepted["acceptance_id"]), "buyer") is not None
 
 
-def test_fenced_admission_reread_keeps_the_original_snapshot_during_concurrent_writes(intake_roles, postgres_database):
+def test_role_bound_durable_intake_rereads_the_fenced_snapshot_during_concurrent_writes(intake_roles, postgres_database):
     scope = "fenced-observer", uuid4().hex
     intake, _ = intake_roles(*scope)
     dispatcher, _ = intake_roles(*scope, dispatch=True)
