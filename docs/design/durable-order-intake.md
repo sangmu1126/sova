@@ -326,6 +326,12 @@ A에서 관측한 지연에는 발행 과정의 대기와 새 TCP·TLS 연결이
 
 원문은 `local-dev-records/sova-dec15-next.dGIJIc/qualified-release-250ms.wN0LuJ/results`에 있다. 실행·업무 보고서 SHA-256은 각각 `95746e9bde1fcfea0cd9e019a72e617264c26f7ed93388048af4b59eb76149d5`, `adf4d0737e5f45f5bb35fd6f3de6bcc0f375c2c7b84acc497a25a316f183a2bc`다.
 
+### 전용 Linux VM의 발행기 CPU 배치
+
+전용 Linux VM에서 `--suite intake --profile sustained-high --intake-clients 4 --reserve-intake-client-cpu`를 사용하면 검증기와 그 하위 서비스 프로세스는 마지막 CPU를 제외한 배치로 기동한다. 네 발행기는 제외한 CPU에서 실행한다. 운영체제가 보고한 배치를 확인해야 결과가 채택되며, 각 발행기는 시작과 종료에 자기 배치를 확인한다. 발행기별 스레드 대기 카운터와 해당 CPU 그룹의 사용·할당량 제한 카운터를 기록한다. CPU 그룹을 공유하는 발행기의 사용량은 합산할 수 없다.
+
+발행기 CPU를 구분한 4 vCPU VM에서 125ms 전송 기준을 넘긴 11건은 모두 기존 연결을 사용했다. 타이머가 실행되기까지 최대 247.78ms가 걸렸고, 다른 요청에서는 타이머 뒤 실제 발행 작업 시작 또는 기존 연결에 전송을 준비하는 구간에서 지연이 관측됐다. CPU 할당량 제한은 기록되지 않았다. 앱 접수·확정과 독립 DB 대조는 주문 3,600건에서 일치했다. 계약의 시간과 데이터 기준은 각각 확인한다. [VM·EC2 실행 근거](../development/six-theme-acceptance-2026-12-16.md#두-환경에서-같은-125ms-부하의-시간-기준-대조)
+
 ### 절대 예약 시각에 따른 250ms 전송 비교
 
 2026-12-16에 같은 Mac의 로컬 시험 경로에서 TLS PostgreSQL 세 대, HTTPS 접수 서버와 Linux 발행기 네 개를 사용해 15분 시험을 두 차례 실행했다. 두 실행 모두 3,600건이 최초 전송 기한을 지켰고 각각 접수·확정됐다. 독립 목적지 DB에서 금액과 영수증을 전부 대조했다.
