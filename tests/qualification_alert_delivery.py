@@ -1,7 +1,7 @@
 """Exercise native Prometheus and Alertmanager on a disposable internal network."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from datetime import UTC, datetime, timedelta
 import hashlib
 from importlib.util import find_spec
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -34,6 +35,16 @@ def docker(*args, check=True, stdin=None):
 
 def mount(source, path, *, readonly=True):
     return ["--mount", f"type=bind,src={source},dst={path}" + (",readonly" if readonly else "")]
+
+
+def delivery_attempts(path, alert):
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro")) as database:
+        database.row_factory = sqlite3.Row
+        return database.execute("""SELECT attempts.*, receipts.delivery_id IS NOT NULL AS stored
+            FROM attempts LEFT JOIN receipts USING (delivery_id)
+            WHERE alert=? AND environment='source' ORDER BY sequence""", (alert,)).fetchall()
 
 
 def otlp_payload(path, revision):
@@ -342,17 +353,24 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                 assert send("prometheus", 9443, ingest_path, "otlp", client="collector") == "200"
                 result["source_samples"] = "synthetic-otlp"
             deadline = time.monotonic() + (185 if capture_http else 125)
-            evidence = out / "notifications.jsonl"
+            evidence = out / "notifications.sqlite"
+            receiver_restarted_at = None
             labels = sampled_health_labels(source_scope, revision)
             saw_pending, saw_firing = False, False
             paired_lines = 0
             sampled_source = None
             sampled_at = 0.0
             while time.monotonic() < deadline:
-                try:
-                    records = [json.loads(line) for line in evidence.read_text().splitlines()]
-                except (FileNotFoundError, ValueError):
-                    records = []
+                notices = delivery_attempts(evidence, alert_name)
+                relevant = [(row["status"], row["http_status"]) for row in notices]
+                if notices and receiver_restarted_at is None:
+                    assert relevant == [("firing", 503)] and notices[0]["new_receipt"] and notices[0]["stored"]
+                    started_at = "{{.State.StartedAt}}"
+                    before = docker("inspect", "--format", started_at, receiver).stdout.strip()
+                    docker("restart", "--time", "1", receiver)
+                    after = docker("inspect", "--format", started_at, receiver).stdout.strip()
+                    assert before != after
+                    receiver_restarted_at = datetime.fromisoformat(after).timestamp()
                 if paired:
                     path = out / "paired-snapshots.jsonl"
                     if path.exists():
@@ -388,8 +406,6 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                     saw_firing |= selected == "firing"
                     if attachments:
                         assert all(item["name"] != HEALTH_ALERTS[0] for item in projected["active"])
-                notices = [row for row in records if row["alert"] == alert_name and row["environment"] == "source"]
-                relevant = [(row["status"], row["http_status"]) for row in notices]
                 if relevant[:3] != [("firing", 503), ("firing", 204), ("resolved", 204)] or not saw_firing:
                     time.sleep(2)
                     continue
@@ -401,7 +417,15 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                     after_resolution = (projected["evaluation"] == "observed" and selected is None
                                         and at >= notices[2]["observed_at"])
                 if after_resolution:
+                    first, retry, resolved = notices[:3]
+                    assert first["observed_at"] < receiver_restarted_at < retry["observed_at"]
+                    assert first["incident_id"] == retry["incident_id"] == resolved["incident_id"]
+                    assert first["delivery_id"] == retry["delivery_id"] != resolved["delivery_id"]
+                    assert [row["new_receipt"] for row in (first, retry, resolved)] == [1, 0, 1]
+                    assert all(row["stored"] for row in (first, retry, resolved))
                     result["delivery"] = relevant
+                    result["receiver_restart"] = {"firing_receipt_survived": True, "retry_added_receipt": False,
+                                                  "resolved_receipt_stored": True}
                     result["scoped_api_firing_seen"] = saw_firing
                     result["scoped_api_pending_seen"] = saw_pending
                     result["scoped_api_after_resolution"] = sampled_source if paired else projected

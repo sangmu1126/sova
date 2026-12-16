@@ -1,15 +1,47 @@
 """Receive only synthetic, authenticated notifications in the isolated alert qualification."""
 
+from contextlib import closing
+from datetime import datetime
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import re
+import sqlite3
 import ssl
 from time import time
 
 
-class Receiver(BaseHTTPRequestHandler):
-    lost_reply = False
+DATABASE = Path("/proof/notifications.sqlite")
+FAIL_FIRST_REPLY = ("SovaSampledHealthErrors", "SovaSampledAttachmentErrors")
 
+
+def initialize_receipts():
+    with closing(sqlite3.connect(DATABASE)) as database:
+        database.executescript("""
+            CREATE TABLE IF NOT EXISTS receipts (delivery_id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS attempts (
+                sequence INTEGER PRIMARY KEY, delivery_id TEXT NOT NULL, incident_id TEXT NOT NULL, status TEXT NOT NULL,
+                environment TEXT NOT NULL, alert TEXT NOT NULL, resource TEXT NOT NULL,
+                observed_at REAL NOT NULL, http_status INTEGER NOT NULL, new_receipt INTEGER NOT NULL
+            );
+        """)
+
+
+def commit_notification(row):
+    with closing(sqlite3.connect(DATABASE)) as database, database:
+        database.execute("PRAGMA synchronous=FULL")
+        addition = database.execute("INSERT INTO receipts VALUES (?) ON CONFLICT DO NOTHING", (row["delivery_id"],))
+        new_receipt = addition.rowcount == 1
+        lost_reply = new_receipt and row["status"] == "firing" and row["alert"] in FAIL_FIRST_REPLY
+        http_status = 503 if lost_reply else 204
+        database.execute("""INSERT INTO attempts (delivery_id,incident_id,status,environment,alert,resource,observed_at,http_status,new_receipt)
+            VALUES (:delivery_id,:incident_id,:status,:environment,:alert,:resource,:observed_at,:http_status,:new_receipt)""",
+            row | {"http_status": http_status, "new_receipt": new_receipt})
+    return http_status
+
+
+class Receiver(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
@@ -46,25 +78,29 @@ class Receiver(BaseHTTPRequestHandler):
             item, = body["alerts"]
             labels = item["labels"]
             status = item["status"]
-            assert body["truncatedAlerts"] == 0 and status in ("firing", "resolved")
+            assert body["truncatedAlerts"] == 0 and body["status"] == status and status in ("firing", "resolved")
             assert labels["sova_tenant_id"] == "tenant-qualification"
+            scope = [labels[name] for name in ("sova_tenant_id", "sova_application_id", "sova_environment_id",
+                                                "sova_resource_id", "sova_deployment_digest", "alertname")]
+            fingerprint, began = item["fingerprint"], item["startsAt"]
+            assert all(isinstance(value, str) and 0 < len(value) <= 128 for value in scope)
+            assert re.fullmatch(r"[0-9a-f]{16}", fingerprint) and len(began) <= 40
+            assert datetime.fromisoformat(began).tzinfo is not None
+            incident = sha256(json.dumps([*scope, fingerprint, began]).encode()).hexdigest()
+            identity = sha256(f"{incident}:{status}".encode()).hexdigest()
             row = {"status": status, "environment": labels["sova_environment_id"], "alert": labels["alertname"],
-                   "resource": labels["sova_resource_id"], "observed_at": time()}
+                   "resource": labels["sova_resource_id"], "observed_at": time(), "delivery_id": identity,
+                   "incident_id": incident}
         except (AssertionError, KeyError, TypeError, ValueError):
             self.send_error(400)
             return
-        failed = not type(self).lost_reply and status == "firing" and row["alert"] in (
-            "SovaSampledHealthErrors", "SovaSampledAttachmentErrors",
-        )
-        type(self).lost_reply |= failed
-        with Path("/proof/notifications.jsonl").open("a") as log:
-            log.write(json.dumps(row | {"http_status": 503 if failed else 204}) + "\n")
-        self.send_response(503 if failed else 204)
+        self.send_response(commit_notification(row))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
 
 if __name__ == "__main__":
+    initialize_receipts()
     server = HTTPServer(("0.0.0.0", 9443), Receiver)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2

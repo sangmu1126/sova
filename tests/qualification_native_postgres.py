@@ -1456,7 +1456,9 @@ def main(argv=None):
                     raw = evidence.read_bytes()
                     recorded = json.loads(raw)
                     if (recorded.get("network_removed") is True and recorded.get("containers_removed") is True
-                            and recorded.get("delivery") == [["firing", 503], ["firing", 204], ["resolved", 204]]):
+                            and recorded.get("delivery") == [["firing", 503], ["firing", 204], ["resolved", 204]]
+                            and recorded.get("receiver_restart") == {"firing_receipt_survived": True,
+                                    "retry_added_receipt": False, "resolved_receipt_stored": True}):
                         receipts[key] = sha256(raw).hexdigest()
             report["alert_receipts_sha256"] = receipts
             report["passed"] = report["passed"] and set(receipts) == {"database", "attachment"}
