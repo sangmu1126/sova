@@ -245,3 +245,19 @@ GCP GCE가 출발지인 별도 실행도 단계 15개, DB·권한 검사 7개, �
 | 40ms | 1,483.86ms | 561.47ms |
 
 두 시험에서 전용 DB와 파일을 제거했다. `postgres-batched-digest-core/results/run.json`, `postgres-digest-relay-comparison/results/result.json`의 SHA-256은 각각 `43679e296d73bd48ad3a5bed9b0ae93e2025b311bb77f0a45d64f7c18724b50c`, `ff742b980d20493863d38d3790319eb66fd735eb6e43442793b5b134d3ba7128`이다.
+
+## 실제 관측 구간의 비정상 HTTP 응답 차단
+
+`0ff63f1`부터 사전에 `require_success_only`를 등록한 관측 구간은 경보가 없어도 2xx 외의 HTTP 응답이 하나라도 있으면 실행 근거를 발행하지 않는다. 실제 mTLS Prometheus와 TLS PostgreSQL 시험에서 2xx와 401이 함께 집계된 구간은 차단됐고, 2xx만 관측한 다음 구간은 통과했다. Chromium·Keycloak에서 PKCE 인증 후 계획에 결속된 이전 영수증을 확인했고, 현재 관측이 만료되면 현재 상태에서 제거됐다. 두 통합 시험을 통과했고 전용 DB를 회수했다. `telemetry-success-only-live/results/run.json`의 SHA-256은 `1c5b7c1a8568e0397e0f4ac8785806a5e483ec34940e7e01044ddaadb5dab01a`다.
+
+## 개인 AWS EC2에서 GCP GCE로 온라인 복제 후 복귀
+
+`61366c0`에서 AWS EC2의 주문 앱과 TLS PostgreSQL을 GCP GCE로 이전한 뒤 AWS로 복귀했다. 양쪽 DB는 격리된 중계를 통해 피어 이름과 인증서를 검증했다. 두 방향 모두 쓰기를 막기 전에 원본에서 추가한 주문이 목적지에 반영됐고, GCP에서 확정한 주문을 복귀한 AWS 앱과 DB에서 읽었다. 단계 16개, DB·권한 검사 12개, 실제 HTTP 업무 검사 5개를 통과했다. 복제 슬롯·발행·구독을 회수했고 양쪽 시험 자원과 임시 키의 부재를 확인했다.
+
+관측된 쓰기 정지는 전환 13.72초, 복귀 17.76초였다. 업무 연속성 자격은 발급하지 않았다. 서울 리전의 GCP VM·균형 영구 디스크·공용 IPv4 사용료를 관측 구간으로 추정하면 `USD 0.00587679`다. 전송료·할인·세금과 실제 청구액은 이 추정에 포함되지 않는다. `aws-gcp-online-round-trip/aws-to-gcp`의 `result.json`, `monitoring.json` SHA-256은 각각 `edb86df3a01670f660a95c98ae80f89ffb5115274023fa9a45838395bcff0ed0`, `a00f36b1e1cd50ab4c6f041e61ebb3255f006170616dd9ffeb100a45673dec19`다. `online-gcp-compute-estimates/aws-to-gcp.json`의 SHA-256은 `db574df3510fcd42c79ac1cf3e87efeeffa44d88652bbeb3202bee9a133d05c2`다.
+
+## 같은 AI 실행의 품질 증거로 이전 판정
+
+`9c357c70`에서 미리 등록한 합성 업무 시험의 해시·최소 정답 수·최장 응답 시간을 실제 추론 영수증과 대조했다. 콘솔에는 시험 건수·일치 건수·최장 응답 시간만 표시한다. 실제 로컬 Qwen은 6건 중 5건이 일치했고 가장 오래 걸린 요청은 947ms였다. 등록한 합성 시험의 기준을 통과했고 전용 모델 프로세스와 DB를 제거했다. 고객 품질과 데이터 레지던시 자격은 미검증이며 관리형 모델 호출은 없었다.
+
+전용 TLS DB 프로그램 시험 11개도 통과했다. 응답·요청 집합·서명 신뢰가 다르거나 응답 시간 기준을 초과하면 판정에서 증거를 거부했다. 시험 중 서명 신뢰를 철회하자 이미 기록된 단계의 재평가도 차단됐다. `ai-model-quality-same-run-retry/model/qualification/run.json`과 `ai-quality-native-program-retry/results/run.json`의 SHA-256은 각각 `7466c69eae995f91073eddab34c2b2c7f41e79b13718ea97e6a2751c469483bc`, `ac33bb7ae831fd0db4f650163eabbb0b3feaf7cc17d0d55932ebfc1b7129e697`다.
