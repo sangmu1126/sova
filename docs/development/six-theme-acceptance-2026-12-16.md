@@ -176,7 +176,11 @@ Linux 첫 실행의 가장 늦은 요청 하나에서 새 TCP 접속에 307.14ms
 
 `5a838f6`에서 Mac 네이티브 발행기 네 개와 TLS PostgreSQL 세 프로세스로 250ms를 다시 시험했다. 3,600건을 처음에 접수·확정했고 독립 목적지 DB 3,600행의 금액과 영수증이 맞았다. 기한 안에는 3,599건을 보냈다. 가장 늦은 첫 전송은 377.02ms였다. 이 표본에서는 새 TCP나 TLS 연결 없이 타이머 실행까지 178.78ms, 발행 작업 시작 후 전송 처리까지 183.60ms가 걸렸다. 쓰기 정지 관측 상한은 796ms였다. 기능 시험 15개를 통과했고 시험 DB와 프로세스를 회수했다. 전송 기준을 충족하지 않아 이 실행은 자격을 발급하지 않았다. `latency-requalified-native-order/sustained/run.json`의 SHA-256은 `840d64189794174a8aec972e96d8b862ae7a0b562bba9e1ff7230693f7968647`다.
 
+같은 소스로 125ms도 다시 시험했다. 첫 시도 접수·확정·독립 DB의 주문 수는 각각 3,600건이었다. 전송 기한 안에는 3,593건을 보냈으며, 최장 첫 전송은 253.65ms, 쓰기 정지 상한은 808ms였다. 새 접속 없이 늦은 표본에서 예약 작업 기동과 실제 전송 처리 지연을 모두 관측했다. 시간 기준을 충족하지 않아 자격은 발급하지 않았다. 시험 DB와 프로세스를 회수했다. `latency-requalified-native-order/sustained-high/run.json`의 SHA-256은 `0b2c79d84ab54dc6fd0d5e98015b405ae5713b76e52a15eb33c46cd97f0a4196`이다.
+
 ## 공급자 진입점의 전후 대조
+
+네이티브 AMD64 EC2에서 `d94b3ad`의 주문 부하를 시작하려던 첫 실행은 Python 3.13의 인증서 검사에서 중단됐다. 시험 CA에 서명 용도가 빠져 첫 주문을 보내기 전 HTTPS 연결에 실패했다. 전용 AWS 자원과 SSH 키, 시험 서버의 DB 파일을 회수했다. `0738c4c`는 새 시험 CA의 서명 용도와 서버·클라이언트의 발급자 식별자를 명시한다. 로컬에서 엄격한 검증을 켠 상호 TLS 핸드셰이크를 통과했고 OpenSSL로 서버·클라이언트 및 두 클라우드의 앱·DB 인증서 6개를 각각 검증했다. `aws-native-intake/result.json`, `strict-x509-fixtures/verified.log`의 SHA-256은 각각 `b54516231a5e216d2c2ec91ce18643df2a662c2a5bb52c3481c93e4058c62db9`, `0b0738a3cba26fdd99e63bdd4ca7e4a5c6951d295855f35f58d89e082e016575`다. [Python 3.13 TLS 검증 기본값](https://docs.python.org/3.13/library/ssl.html#ssl.create_default_context)
 
 AWS ALB는 같은 계정·리전의 대상 그룹과 필터 없는 단일 기본 규칙을 읽는다. HTTP를 확인한 뒤 같은 설정인지 다시 읽고, 규칙이나 공급자 응답이 일치하지 않으면 전환을 확인하지 않는다. AWS의 리스너 변경 인터페이스에는 이전 규칙 버전을 조건으로 전달하는 필드가 없으므로 운영 배치에서 변경 권한을 한 주체로 제한해야 한다. [AWS 리스너 수정](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ModifyListener.html) · [AWS 리스너 규칙 조회](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeRules.html)
 
@@ -210,6 +214,8 @@ GCP GCE가 출발지인 별도 실행도 단계 15개, DB·권한 검사 7개, �
 
 ## 인증된 콘솔에서 현재 근거 만료와 이전 기록 보존
 
+`3d15e70`은 최종 영수증 재조회 후 서비스 계약·검증자 신뢰·보안 보류·최신 서명 관측을 하나의 PostgreSQL 스냅샷에서 대조한다. 두 번째 영수증을 읽을 때 새 `FAIL`이 들어오자 통합 API가 이전 `PASS`를 반환하지 않았다. 프로그램 TLS 시험 11개와 Harbor 후보의 최신 근거·회수 관련 시험 12개가 통과했고 두 전용 DB를 회수했다. `program-final-snapshot/results/run.json`, `harbor-evidence-final-snapshot/results/run.json`의 SHA-256은 각각 `998a43ea59fbc5f366c0a12da8b17d5d33cf19c169a368d1b342b4291ba1f33f`, `7ecc70eff0a747ed13fc965e11a112a978d850f20771400b7c517004c4e04396`다.
+
 `4bd055f`의 실제 Chromium·Keycloak·Prometheus·TLS PostgreSQL 시험에서 선택한 계획의 프로그램과 실행 ID를 대조했다. 화면 시험에서 브라우저 벽시계를 고정하고 단조 시계만 진행시키자 현재 근거가 숨겨졌고 이전에 사용한 영수증은 조회할 수 있었다. 인증은 PKCE를 사용했고 응답은 실행 권한을 부여하지 않았다. 두 통합 시험과 콘솔 시험 178개, 빌드·포맷을 통과했다. 시험 DB와 인증 컨테이너를 제거했다. `readiness-clock-browser/results/run.json`의 SHA-256은 `00481915f41e5d0c7550ea1caaf0160883896ab614cb8c1714264d19a6566118`이며 브라우저 보고서의 SHA-256은 `61cbf62b47a6b309f66b0a16c396d67508943c917bcde934deec0c95f51b5119`다.
 
 별도로 `d94b3ad`의 핵심 TLS PostgreSQL 시험 323개가 통과했다. 별도 조건이 필요한 5개는 제외했고 전용 DB를 제거했다. `core-native-current/results/run.json`의 SHA-256은 `98d82c47ebc111fe0c291ef656916c46792725d58be38e566b55c445c106aec4`다.
@@ -219,6 +225,8 @@ GCP GCE가 출발지인 별도 실행도 단계 15개, DB·권한 검사 7개, �
 `4bd055f`의 실제 kind·Envoy에서 HTTPRoute가 등록한 부모·포트를 수락했는지, 대상 응답이 있는지, 관측 전후 동일한 UID와 리소스 버전이 유지됐는지 확인했다. 기존 WebSocket 세션의 동작을 포함해 실제 시험 5개가 통과했다. `e58b6d4`의 별도 kind 시험에서는 등록한 Service와 관리되는 EndpointSlice의 소유 UID, Pod의 UID·주소·준비 상태를 대조했다. 7개가 통과했고 별도 PostgreSQL이 필요한 시험 1개는 업무 시험에서 제외했다. 두 전용 클러스터의 삭제를 확인했다. `gateway-readback-latest/results.xml`, `service-uid-live/results.xml`의 SHA-256은 각각 `df7b8fce3ea5bdaede555a7d12119faca243c6fcec3541795e33579cd4c617b5`, `e9db6faa4a0369e809e859341e45c2a0403478479257f2566d07028125de1b45`다.
 
 ## Azure 읽기 전후의 보호 설정 대조
+
+`fcb4973`은 리비전을 읽는 동안 Container Apps의 TLS 클라이언트 인증, IP 제한, 도메인 및 관리 환경이 바뀌면 관측을 거부한다. Azure 공급자 응답을 통제한 단위 시험과 AWS·GCP 경로 어댑터 시험 210개가 통과했다. Azure 계정이나 자원은 사용하지 않았다. `azure-aca-protection-recheck/validated.xml`의 SHA-256은 `854c1724fab33e43b67a4f9fc52fcdffc23d900a3702aa6c1db03288a8d2c21b`다. [Container Apps ingress 계약](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/get?view=rest-resource-manager-containerapps-2025-07-01)
 
 `f74425e`부터 Blob과 Key Vault에서 등록한 자료를 읽은 후 사설 연결과 공개 접근 설정을 다시 조회한다. Blob 바이트나 Key Vault 값이 일치했더라도 관측 도중 공개 접근이나 보호 설정이 달라지면 해당 증거를 거부한다. 실제 로컬 TLS PostgreSQL과 통제된 Azure 응답을 사용한 프로그램 시험 11개가 통과했고 시험 DB를 제거했다. `azure-protection-program/results/run.json`의 SHA-256은 `80eb7341fd4db9706f004125194974a347ea3b8e030893d9eced8d15fee96c9c`다. [Azure Storage 사설 접속](https://learn.microsoft.com/en-us/troubleshoot/azure/azure-storage/blobs/networking/storage-network-security-faq) · [Azure Key Vault 사설 접속](https://learn.microsoft.com/en-us/azure/key-vault/general/how-to-azure-key-vault-network-security)
 
