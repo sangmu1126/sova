@@ -570,6 +570,14 @@ def require_program_policy_observation(record, program, spec, observation, *, ca
             observed_at=record.observed_at, valid_until=record.valid_until, captured_after=captured_after)
 
 
+def reported_ai_dispatch(record, operations, observation):
+    if ai_dispatch_evidence.applies(record, operations):
+        return observation
+    if ai_quality_evidence.applies(record, operations):
+        return observation["dispatch"]
+    return None
+
+
 def require_program_publication_summary(record, spec, observation):
     availability, operations = spec["availability"], spec["operations"]
     if (post_change_slo.applies(record, availability) or telemetry_window.applies(record, availability)

@@ -809,6 +809,7 @@ def test_native_readiness_binds_cost_quotes_at_publish_read_and_stored_phase(ser
 
 def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts(service, tmp_path, capsys):
     from test_hosted_ai_text import route_document
+    from sova_security.adapters.signed_evidence_codec import decode_envelope
 
     from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
     from sova.domain.service_contracts import ServiceContract
@@ -942,6 +943,14 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
         assert api.post(publish, headers=authorization, json={"envelope": quality_signer.sign(evidence, issued_at=stamp).document,
                                                             "artifact": invalid}).status_code == 422
         assert api.post(publish, headers=authorization, json=assessed).status_code == 201
+        step = PlanStep("switch", target, "test-inference", "verify", "{}", "readback")
+        actions = (PhaseAction(step.adapter_id, step.action, MigrationPhase.CUTOVER),)
+        phase = compile_migration_phase(program, MigrationPhase.CUTOVER, plan_id="model-quality-cutover", created_by="planner",
+                                        steps=(step,), action_registry=actions, valid_until=expires)
+        assert programs.require_evidence(phase, (decode_envelope(assessed["envelope"]).evidence,)) == program_run_digest(run)
+        PostgresEvidenceObservations(service["connect"], tenant_id=tenant).record(app, quality.obligation_id, invalid)
+        with pytest.raises(ContractError, match="recorded provider attempts"):
+            programs.require_evidence(phase, (evidence,))
 
         def current_quality():
             result = api.get(url + "/migration-readiness", headers=oidc.token(tenant, "auditor")).json()["report"]

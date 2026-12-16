@@ -30,7 +30,7 @@ from sova.domain import (
 )
 from sova.domain.migration_program import (
     AREA_TITLES, CLIENT_COMPLETION_VERIFIER, MigrationArea, check_program_run, matches_program_observation, program_run_digest,
-    require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
+    reported_ai_dispatch, require_program_policy_channels, require_program_policy_observation, require_program_publication_summary,
     six_area_catalog, write_admission_pause_bound_ms,
 )
 from sova.ports.plans import RecordNotFound
@@ -136,14 +136,6 @@ def _completion_matches_window(conn, plan, completions):
     return False
 
 
-def _reported_ai_dispatch(record, operations, observation):
-    if ai_dispatch_evidence.applies(record, operations):
-        return observation
-    if ai_quality_evidence.applies(record, operations):
-        return observation["dispatch"]
-    return None
-
-
 def publish_program_observation(lifecycle, registrations, application, spec, envelope, artifact, actor):
     issuers = check_program_observation_registration(spec)
     record = envelope.evidence
@@ -184,7 +176,7 @@ def publish_program_observation(lifecycle, registrations, application, spec, env
         if persisted is None:
             raise ContractError("The signed artifact does not match the registered program")
         require_program_publication_summary(record, contract, persisted["observation"])
-        expected_dispatch = _reported_ai_dispatch(record, contract["operations"], persisted["observation"])
+        expected_dispatch = reported_ai_dispatch(record, contract["operations"], persisted["observation"])
         if expected_dispatch is not None and read_program_ai_dispatch(
             conn, program, contract["operations"][ai_dispatch_evidence.POLICY_FIELD],
         ) != expected_dispatch:
@@ -253,7 +245,7 @@ def _envelopes(lifecycle, application, channels, spec, program, contract, *, con
             if document is None:
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
-            expected_dispatch = _reported_ai_dispatch(record, contract["operations"], document["observation"])
+            expected_dispatch = reported_ai_dispatch(record, contract["operations"], document["observation"])
             if expected_dispatch is not None and ai_dispatch != expected_dispatch:
                 issues[obligation_id] = "unverified_evidence_binding"
                 continue
