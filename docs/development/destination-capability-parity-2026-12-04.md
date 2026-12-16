@@ -55,3 +55,9 @@ PYTHONPATH=src python infra/personal-journey/qualify_destination_secrets.py \
 시크릿 회전 시험은 시크릿 저장소의 값 변경과 버전별 읽기만 다룬다. DB 비밀번호 자체의 발급·회수와 기존 업무 연결 종료는 별도 운영 시험이 필요하다.
 
 커밋된 실행기로 재현하던 중 GCP 요청이 시간 초과됐다. 이 실행은 GCP 통과로 계산하지 않았다. 이어 AWS 삭제 응답 연결이 끊긴 시크릿은 실행 태그와 전체 ARN을 대조하고 제한 횟수로 재시도했다. 그 실행에 사용한 두 공급자의 임시 자원이 모두 사라졌음을 별도로 확인했다. [AWS DeleteSecret API](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DeleteSecret.html)
+
+## 2026-12-16 서울 저장 위치 재검증
+
+`ef02ee7`에서 두 공급자의 실제 시험 저장소를 각각 서울로 지정했다. AWS 서울 ARN과 타 리전 복제 항목 부재를 대조했다. GCP는 사용자 관리 복제본 한 개의 저장 위치를 `asia-northeast3`으로 확인했다. 회전과 이전 버전 차단 뒤 위치를 다시 대조했다. AWS 앱 세션은 전체 시크릿 ARN의 현재 버전을 읽었고, GCP 앱 세션은 지정된 한 시크릿만 읽었다. 두 공급자에서 현재 값, 회전된 값, 다른 시크릿 접근 거부, 이전 버전 접근 거부가 모두 확인됐다. 임시 시크릿 4개와 서비스 계정 1개를 회수했다. 이 관측은 시험값의 저장 정책과 앱 접근을 확인했다. 모든 처리·전송·운영 로그의 위치는 확인 범위 밖이다. [AWS 비밀 위치 및 복제 정보](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html) · [GCP 비밀 저장 위치 정책](https://docs.cloud.google.com/secret-manager/docs/choosing-replication)
+
+`local-dev-records/sova-dec16.2lR2SZ/owned-regional-secret-parity/parity.json`의 SHA-256은 `58e77c50dc082fb92c0be3e034fd027e80893ac9248c6396938470a65edded7f`다.
