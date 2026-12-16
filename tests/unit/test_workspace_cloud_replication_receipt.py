@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,50 @@ def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, sourc
     assert results["gcp"] == expected_gcp
     assert sorted(observed) == ["aws-image", "gcp-project"]
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("readback_ready", "preflight_only", "exit_code"), [(False, False, 1), (True, True, 0)])
+def test_cloud_intake_stops_before_provisioning(tmp_path, monkeypatch, readback_ready, preflight_only, exit_code):
+    import qualification_native_postgres as runner
+    import qualification_workspace_cloud as cloud
+
+    postgres = tmp_path / "postgres"
+    postgres.write_text("#!/bin/sh\nprintf 'fixture PostgreSQL\n'\n")
+    postgres.chmod(0o700)
+    monkeypatch.setattr(runner, "checked_inputs", lambda _args: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(runner, "record_sources", lambda *_args: {
+        "sources_sha256": {}, "source_links_sha256": {}, "source_checkout_mismatches": [],
+    })
+
+    def read_peers(output, providers, *, allow_temporary_aws_role):
+        assert output == tmp_path / "results" and not allow_temporary_aws_role
+        assert providers == {"source": "aws", "target": "gcp"}
+        return {side: {"provider": provider, "readback_passed": True, "ready_to_attempt": readback_ready}
+                for side, provider in providers.items()}
+
+    def started(*_args, **_kwargs):
+        pytest.fail("The preflight result must stop both local startup and cloud allocation")
+
+    monkeypatch.setattr(cloud, "preflight_workspace_cloud_pair", read_peers)
+    monkeypatch.setattr(cloud, "start_workspace_cloud_peer", started)
+    monkeypatch.setattr(runner, "start", started)
+    args = [
+        "--suite", "intake", "--capture-intake-client-evidence", "--intake-program-gate", "--intake-cloud-pair",
+        "--postgres-bin", str(tmp_path), "--postgres-sha256", "0" * 64, "--initdb-sha256", "0" * 64,
+        "--security-source", str(tmp_path), "--artifacts", str(tmp_path / "results"),
+        "--journey-aws-artifacts", str(tmp_path / "aws"), "--journey-target-gcp-artifacts", str(tmp_path / "gcp"),
+    ]
+    if preflight_only:
+        args.append("--intake-cloud-preflight-only")
+    previous_umask = os.umask(0o077)
+    try:
+        assert runner.main(args) == exit_code
+    finally:
+        os.umask(previous_umask)
+    receipt = json.loads((tmp_path / "results/run.json").read_text())
+    assert receipt["cloud_preflight_ready"] is readback_ready
+    assert receipt["passed"] is receipt["cloud_resources_created"] is receipt["qualification_issued"] is False
+    assert not (tmp_path / "aws").exists() and not (tmp_path / "gcp").exists()
 
 
 @pytest.mark.parametrize("provider", ["aws", "gcp"])
