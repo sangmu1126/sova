@@ -7,7 +7,10 @@ import pytest
 from sova.application.migration_readiness import MigrationReadinessService
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationResult
-from sova.domain.migration_program import MigrationArea, six_area_program
+from sova.domain.migration_program import (
+    CLIENT_COMPLETION_METHOD, MigrationArea, bind_program_observation, matches_program_observation, six_area_program,
+)
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
 
 
 @pytest.fixture
@@ -46,6 +49,24 @@ def test_empty_evidence_blocks_all_six_areas(program, now):
     assert not report["gate_accepted"] and not report["all_areas_verified"]
     assert not report["execution_authorized"]
     assert len(report["carry_forward"]) == 2
+
+
+@pytest.mark.parametrize(("count", "accepted"), [
+    (MAX_CLIENT_WORKLOAD_REQUESTS, True),
+    (MAX_CLIENT_WORKLOAD_REQUESTS + 1, False),
+])
+def test_client_completion_evidence_uses_the_registered_sample_bound(program, count, accepted):
+    obligation = program.requirements[0].obligation.obligation_id
+    contract = "b" * 64
+    availability = {"latency_budget_ref": "client-orders", "max_client_completion_wait_ms": 15000,
+                    "max_write_admission_pause_ms": 5000}
+    observed = {"method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": "client-orders",
+                "report_sha256": "e" * 64, "scheduled": count, "first_attempt_accepted": count,
+                "client_confirmed": count, "database_reconciled": count,
+                "maximum_completion_ms": 1000, "write_admission_pause_ms": 500}
+    artifact = bind_program_observation(program, contract, obligation, observed)
+    assert matches_program_observation(artifact, program.fingerprint, contract, obligation,
+                                       require_client_receipts=True, availability=availability) is accepted
 
 
 def test_early_gate_does_not_claim_full_migration(program, now):

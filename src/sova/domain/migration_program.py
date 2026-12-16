@@ -39,6 +39,7 @@ from sova.domain.evidence import (
     VerificationResult,
     evaluate_gate,
 )
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
 
 
 CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
@@ -687,7 +688,7 @@ def _within_client_completion_budget(observation, availability):
         return False
     total = observation["scheduled"]
     counts = (observation[key] for key in ("first_attempt_accepted", "client_confirmed", "database_reconciled"))
-    if type(total) is not int or not 1 <= total <= 1_000_000:
+    if type(total) is not int or not 1 <= total <= MAX_CLIENT_WORKLOAD_REQUESTS:
         return False
     if profile is not None and (observation["workload_profile_sha256"], total) != (
         profile["sha256"], profile["scheduled_requests"],
