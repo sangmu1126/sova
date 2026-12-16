@@ -351,7 +351,8 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                 input=json.dumps(config), capture_output=True, text=True, timeout=120)
             if result.returncode:
                 # Never persist private stdin, passwords, bearer tokens or arbitrary JS diagnostics.
-                (visible / "failure.json").write_text(json.dumps({"returncode": result.returncode}))
+                if not (visible / "failure.json").exists():
+                    (visible / "failure.json").write_text(json.dumps({"returncode": result.returncode}))
                 raise AssertionError("History browser failed; see safe phase/result artifact")
             report = json.loads(result.stdout)
             assert report["pkce"] >= 1 and report["token_exchanges"] >= 1
