@@ -420,6 +420,8 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 
 `72fedf1`의 비용 산정은 요청한 인스턴스와 실제 조회한 인스턴스 유형을 비교한 뒤 해당 서울 요율을 사용한다. `c7i.large` 실행의 준비부터 정리까지 938초에 `USD 0.02796283`으로 추정됐다. 시간당 `USD 0.1008`의 Linux Shared EC2와 12GiB `gp3`, 공용 IPv4 한 개를 포함한다. 실제 청구 시간·데이터 전송료·할인·세금은 미확인이다. 두 공급자 비용 관련 단위 시험 15개를 통과했다. `c7-qualified-trial-estimate/estimate.json` SHA-256은 `e66beb725cd56921c37df43d2c8505de7d1e37d3ca7fec97ea8c095775811208`이다. [AWS Price List Query API](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html)
 
+`c469948`은 Linux 발행기에 속한 CPU 그룹과 발행 스레드의 실행·대기 시간을 남긴다. 같은 코드와 입력률을 이전과 동일한 2 vCPU·2GiB VM에서 다시 실행한 뒤 4 vCPU·4GiB VM으로 비교했다. 2 vCPU는 첫 전송 93건과 최종 확인 65건이 각각의 기준을 넘겼다. 4 vCPU에서는 첫 전송 24건이 기준을 넘겼고 최종 확인 기한 초과는 없었다. 쓰기 정지 상한은 각각 5,021ms와 1,067ms였다. 두 경우 모두 주문 3,600건과 금액·영수증이 일치했다. 스레드별 누적 실행 대기는 각각 35.07~38.37초와 2.11~3.98초였으며 CPU 그룹에 할당량 제한 구간은 기록되지 않았다. 각 VM에서 기능 시험 17개를 통과했지만 125ms 시간 기준은 미충족이었다. VM 두 대와 디스크를 모두 제거했다. `standalone-lima-tuning/{2cpu,4cpu}/run.json` SHA-256은 각각 `8c65c1447e44f74a79f740a42d1bf8755014600f55d0c66d9b2dc7d860c8ec09`, `97ea45a45c13d8762f64a64d71ebfba00b66d34ab4d47e57a2ef73d54ae1bac2`다.
+
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
@@ -429,3 +431,9 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 `c469948`의 별도 로컬 브라우저 시험에서는 쓰기를 받는 중 주문 세 개를 목적지에서 먼저 읽었다. 이후 전환과 별도 승인 복귀를 진행해 쓰기 정지 중 접수한 주문을 각 활성 DB에서 확인했다. 전환과 복귀 뒤 HAProxy를 각각 재시작해 같은 HTTPS 주소에서 활성 앱의 응답을 확인했고 복제 객체와 전용 DB를 회수했다. 이 시험의 전환은 안정화 완료 전에 복귀하는 분기를 실행했다. `browser-online-cdc-failback-local/results/run.json` SHA-256은 `d97afedf0c52cd3c77878f25249b22810e9ef37e842afb3f7342e7e85e1bafd8`이다.
 
 `bf751e9`의 실제 AWS EC2→GCE 브라우저 시험은 온라인 복제 중 주문 세 개의 목적지 반영, 사설 TLS 구독, 제한된 AWS 복제 역할, 전환·안정화와 주문 여섯 건의 최종 확정을 확인했다. 독립 경로 확인까지의 쓰기 정지 상한은 30.714초였으며 시험 중간의 확인 대기를 포함한다. HTTP 오류 응답은 한 건, 전송 실패와 미확정 주문은 각각 0건이었다. 시험 자원과 전용 접속 키를 회수했다. [실행별 원문과 지문](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인)
+
+## 릴리스 이미지 검사와 콘솔 회귀
+
+`72f7225`의 앱·PostgreSQL·HAProxy 빌드 입력이 기존 AMD64·ARM64 OCI 아카이브 여섯 개의 고정 입력과 일치했다. 각 아카이브를 새로 검사해 이미지 설정과 레이어를 다시 대조했다. 고정한 Trivy DB에서 미분류를 포함한 발견은 0건이었고 예외는 사용하지 않았다. 전용으로 적재한 로컬 이미지를 회수했다. `release-image-rescan/source-compatibility.json` SHA-256은 `5683e7cf2d0aa6186da7837cc30248e5357e91ed15394ed015c2c9589580299f`다.
+
+`344df77` 전체 기본 회귀는 3,273개 통과, 별도 실행 조건 시험 1,247개 제외였고 Starlette 테스트 전송 경고 한 건이 남았다. 콘솔 빌드와 시험 183개가 통과했다. `89c4fa9`에서는 인증 브라우저에 실제 비용 기록과 합성 비용을 각각 연결해 시험 두 개씩을 통과했다. 앞선 기본 브라우저 시험에서는 Harbor 후보 조회 단계가 한 번 실패했다. 원인은 미확정이며 후속 실행에서는 통과했다. `latest-regression/pytest.log`, `measured-cost-browser-diagnostics/{results,default-results}/run.json` SHA-256은 각각 `34b13b2ec159a08abdf1c8f537a858048828dbd5a2c76a3edfa92724d49841ce`, `ae1eb7e6415038bd529d0506e3a6128388bb279679ece9709e46d4fc6445be96`, `848fbe1cfc2a5eac990a8d0e4a19405575157fdc14065661008e4e05e1e0dc`다.
