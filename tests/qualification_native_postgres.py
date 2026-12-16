@@ -280,6 +280,8 @@ def main(argv=None):
                         help="Run the deployed intake CLI in its own local HTTPS process")
     parser.add_argument("--capture-intake-client-evidence", action="store_true",
                         help="Preserve private per-order journal and independent database evidence for this intake run")
+    parser.add_argument("--intake-program-gate", action="store_true",
+                        help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-linux-client-image",
                         help="Use an immutable local Linux image for the isolated order generators")
     clients = parser.add_mutually_exclusive_group()
@@ -358,6 +360,8 @@ def main(argv=None):
         parser.error("Writer prewarming and the independent intake gateway require the intake suite")
     if args.capture_intake_client_evidence and (args.suite != "intake" or args.intake_linux_client_image):
         parser.error("Client evidence capture requires the intake suite with native client processes")
+    if args.intake_program_gate and not args.capture_intake_client_evidence:
+        parser.error("The intake program gate requires per-order client evidence")
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
@@ -1044,6 +1048,7 @@ def main(argv=None):
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
+                             SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
                 if client_cpus:
@@ -1563,6 +1568,25 @@ def main(argv=None):
                     and client_evidence["write_admission_pause_events"] == pause_events
                     and client_evidence["plan_sha256"] == proof["client_evidence"]["plan_sha256"]
                 )
+            if args.intake_program_gate:
+                receipt = (output / "intake-program-signed-receipt.json").read_bytes()
+                private_report = (output / "intake-program-client-report.json").read_bytes()
+                signed = json.loads(receipt)
+                raw_program = json.loads(private_report)
+                report["intake_program_receipt_sha256"] = sha256(receipt).hexdigest()
+                report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
+                report["intake_program_run_verified"] = (
+                    signed["status"] == proof["program_run_verification"] == "verified"
+                    and signed["plan_sha256"] == raw_program["plan_sha256"] == client_evidence["plan_sha256"]
+                    and signed["run"] == raw_program["reference"]["run"]
+                    and signed["published_http_status"] == 201 and signed["different_run_rejected"] is True
+                    and len(set(signed["phase_receipts"].values())) == 2
+                    and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
+                    and signed["summary"]["database_reconciled"] == count
+                    and raw_program["journal"] == client_evidence["journal"]
+                    and raw_program["database_readback"] == client_evidence["database_readback"]
+                )
+                report["passed"] = report["passed"] and report["intake_program_run_verified"]
             if linux_intake_owner:
                 bounds = proof["linux_client_clock_boundaries"]
                 report["linux_client_runtime_verified"] = (

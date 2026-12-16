@@ -45,9 +45,11 @@ from test_order_http_handoff import http_business as http_business, migrate, pre
 
 from sova.adapters.postgres_connections import ReusedConnections
 from sova.adapters.postgres_effects import read_handoff_admission_window, read_handoff_source_fence
+from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.sql_resources import migration_sql
 from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError
+from sova.domain.handoff_authority import HandoffState
 from sova.domain.migration_program import write_admission_pause_bound_ms
 from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake import (
@@ -828,7 +830,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         postgres_database, intake_roles, tmp_path, request, independent):
     b = independent_business(postgres_database[0]) if independent else request.getfixturevalue("http_business")
     strategy = "snapshot-cdc" if independent else "offline-copy"
-    use_control_pool = independent and os.environ.get("SOVA_TEST_INTAKE_CONTROL_POOL") == "1"
+    program_gate = os.environ.get("SOVA_TEST_INTAKE_PROGRAM_GATE") == "1"
+    use_control_pool = independent and not program_gate and os.environ.get("SOVA_TEST_INTAKE_CONTROL_POOL") == "1"
     connect = None
     if use_control_pool:
         control_dsn, control_role = postgres_database
@@ -836,18 +839,32 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         request.addfinalizer(control.close)
         def connect():
             return control("control")
-    handoff = admitted_handoff(postgres_database, datetime.now(UTC) - timedelta(seconds=1),
-                               adjust=local_budgets, strategy=strategy, connection_factory=connect)
-    operation = "fixed-rate-order-handoff"
-    route = Route(b["names"]["src"])
-    tenant, run = handoff["tenant"], uuid4().hex
-    scope = {"tenant_id": tenant, "run_id": run}
     profile = os.environ.get("SOVA_TEST_INTAKE_LOAD_PROFILE", "baseline")
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
                 "customer": "load-test", "amount": "12.34"}
     workload_digest = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    budgets = example_service_contract().document["spec"]["availability"]
+    if program_gate:
+        from qualification_intake_program import prepare_intake_program
+
+        assert capture_client and independent
+        contract_profile = {"sha256": workload_digest, "scheduled_requests": count,
+                            "max_first_upload_delay_ms": ceil(interval * 1000)}
+        handoff = prepare_intake_program(postgres_database, b, tmp_path, contract_profile, budgets)
+        operation, route = handoff["plan"].plan_id, handoff["route"]
+        reference = handoff["program_gate"][2]
+        run = reference.run_id
+        lifecycle = PostgresLifecycleRepository(handoff["connect"], tenant_id=handoff["tenant"])
+    else:
+        handoff = admitted_handoff(postgres_database, datetime.now(UTC) - timedelta(seconds=1),
+                                   adjust=local_budgets, strategy=strategy, connection_factory=connect)
+        operation, route = "fixed-rate-order-handoff", Route(b["names"]["src"])
+        run = uuid4().hex
+        lifecycle = handoff["lifecycle"]
+    tenant = handoff["tenant"]
+    scope = {"tenant_id": tenant, "run_id": run}
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
     capacity, completion_window = count + 40, 240
@@ -859,6 +876,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                             pool_connections=writer_connections if use_intake_pool and not separate_gateway else 0,
                             status_pool_connections=4 if split_status and not separate_gateway else 0)
     dispatch, dispatch_role = intake_roles(tenant, run, dispatch=True, capacity=capacity, window=completion_window)
+    if program_gate:
+        from qualification_intake_program import allow_intake_witness
+
+        observer, role = intake_roles(tenant, run, observe_only=True, capacity=capacity, window=completion_window)
+        allow_intake_witness(postgres_database[0], role)
     separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
@@ -897,15 +919,22 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         native_cpus = [int(cpu) for cpu in reserved_cpus.split(",")]
         assert native_cpus == sorted(set(native_cpus)) and 1 <= len(native_cpus) <= client_count
 
+    def wait_for_fenced_order():
+        fenced.set()
+        if separate_client:
+            (events_dir / "fenced").touch()
+        assert accepted_under_fence.wait(12), "No independent durable receipt while the old writer was fenced"
+
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
-            fenced.set()
-            if separate_client:
-                (events_dir / "fenced").touch()
-            assert accepted_under_fence.wait(12), "No independent durable receipt while the old writer was fenced"
+            wait_for_fenced_order()
 
     def cutover():
         assert before_cutover.wait(20), "No source order completed before the cutover"
+        if program_gate:
+            from qualification_intake_program import route_intake_program
+
+            return route_intake_program(handoff, observer, wait_for_fenced_order=wait_for_fenced_order)
         if not use_admin_pool:
             return migrate(postgres_database, handoff, b, route, before=while_fenced, cdc=independent,
                            operation=operation)
@@ -1076,18 +1105,22 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 timings, final = observe_independent_client(entry)
             else:
                 timings, final = asyncio.run(observe_users(entry, origin))
-            final_state, observed = changed.result(timeout=20)
+            cutover_result = changed.result(timeout=20)
         assert all(proc.poll() is None for proc in processes)
         assert gateway_process is None or gateway_process.poll() is None
     assert all(proc.poll() is not None for proc in processes)
     assert gateway_process is None or gateway_process.poll() is not None
     rows = committed_orders(b, "load-test")
     settled = {key: item["receipt"]["order_id"] for key, item in final.items() if item["state"] == "confirmed"}
-    budgets = example_service_contract().document["spec"]["availability"]
+    if program_gate:
+        final_state, observed = None, {}
+        assert route.get() == b["names"]["tgt"]
+    else:
+        final_state, observed = cutover_result
     actual_activation = observed.get("activate_target")
     paused = observed.get("pause_admission")
     adapter_pause_ms = (actual_activation - paused).total_seconds() * 1000 if actual_activation and paused else None
-    with handoff["lifecycle"].transaction() as conn:
+    with lifecycle.transaction() as conn:
         assert conn.execute("SELECT current_user").fetchone() == (postgres_database[1],)
         with pytest.raises(ContractError, match="timestamps are incomplete"):
             read_handoff_admission_window(conn, handoff["plan"], operation_id="other-order-handoff")
@@ -1178,7 +1211,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "handoff_admin_pool": use_admin_pool, "handoff_control_pool": use_control_pool,
                "independent_dispatch_processes": len(processes), "dispatcher_processes_cleaned_up": bool(processes),
                "both_sides": sorted({item.get("served_by", "unverified") for item in final.values()}),
-               "accepted_while_old_writer_fenced": accepted_under_fence.is_set(), "handoff_state": str(final_state.state),
+               "accepted_while_old_writer_fenced": accepted_under_fence.is_set(),
+               "handoff_state": str(final_state.state) if final_state is not None else None,
                "handoff_steps": {name: stamp.isoformat() for name, stamp in observed.items() if isinstance(stamp, datetime)},
                "acknowledgment_latency_ms": [item["elapsed_ms"] for item in timings.values() if item["accepted"]],
                "first_attempt_accepted": first_valid,
@@ -1217,7 +1251,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         summary["client_evidence"] = {"sha256": sha256(raw.encode()).hexdigest(),
                                       "plan_sha256": handoff["plan"].fingerprint,
                                       "profile_sha256": workload_digest, "receipts_reconciled": count}
-        private_file(Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "intake-client-evidence.json", raw)
+        artifact_dir = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
+        private_file(artifact_dir / "intake-client-evidence.json", raw)
+        if program_gate:
+            from qualification_intake_program import sign_intake_program
+
+            signed = sign_intake_program(handoff, cutover_result, journal=journal, database=database, directory=artifact_dir)
+            summary["program_run_verification"] = signed["status"]
+            summary["handoff_state"] = str(HandoffState.HANDOFF_COMPLETE)
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         filename = "durable-order-independent-arrivals.json" if independent else "durable-order-arrivals.json"
         path = Path(directory) / filename

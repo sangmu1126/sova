@@ -93,7 +93,8 @@ def protection_for(tenant, app, now):
 
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
              program_gate=False, service_level_policy=None, telemetry_window_policy=None,
-             independent_placement=False, client_workload_profile=None):
+             independent_placement=False, client_workload_profile=None, client_completion_budget_ms=None,
+             strategy="offline-copy", valid_for=timedelta(minutes=4)):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = "tenant-" + uuid4().hex
@@ -109,6 +110,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["availability"]["max_write_admission_pause_ms"] = pause_budget_ms
     if client_workload_profile is not None:
         data["spec"]["availability"]["client_workload_profile"] = client_workload_profile
+    if client_completion_budget_ms is not None:
+        data["spec"]["availability"]["max_client_completion_wait_ms"] = client_completion_budget_ms
     if service_level_policy is not None:
         data["spec"]["availability"]["post_change_slo"] = service_level_policy
     if telemetry_window_policy is not None:
@@ -122,7 +125,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
             "source_environment": source.profile_id, "target_environment": target.profile_id,
             "policy_sha256": policy.fingerprint,
         }]
-    world = build_world(now, contract=ServiceContract.from_document(data))
+    world = build_world(now, contract=ServiceContract.from_document(data), strategy=strategy, valid_for=valid_for)
 
     def connect():
         return psycopg.connect(dsn, user=role)
@@ -152,7 +155,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         plane.publish_protection_policy(people[Role.PROTECTION_PUBLISHER], app,
                                         policy.document, expected_revision=0)
     request = request_of(world)
-    programs = prepare_program(s, registry, request, now) if program_gate else None
+    deadline = now + max(valid_for, timedelta(minutes=6))
+    programs = prepare_program(s, registry, request, now, deadline=deadline) if program_gate else None
     if programs:
         request = replace(request, program_reference=programs[2])
     compiled = plane.compile(people[Role.PLANNER], request)
@@ -178,22 +182,25 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
     route = Route(names["src"])
 
     def resolve(tenant_id, application_id):
-        return {"connect": business["connect"], "connect_as": business["connect_as"],
+        resources = {"connect": business["connect"], "connect_as": business["connect_as"],
                 "source_db": names["src"], "target_db": names["tgt"],
                 "scratch_db": names["scratch"], "other_db": names["other"],
                 "app_role": business["app"], "writer_roles": (business["app"],
                                                               business["batch"]),
                 "tables": TABLES, "schema_sql": SCHEMA, "probe_insert": PROBE_INSERT,
                 "route": route, "placement": FixturePlacement(tenant_id, application_id, control_connect=connect)}
+        if strategy == "snapshot-cdc":
+            resources["source_conninfo"] = business["subscription_conninfo"](names["src"])
+        return resources
 
     adapter_id = world["manifest"].adapter_id
-    catalog = AdapterCatalog({adapter_id: postgres_factory(adapter_id, resolve)})
+    catalog = AdapterCatalog({adapter_id: postgres_factory(adapter_id, resolve, cdc=strategy == "snapshot-cdc")})
     return {**s, "settings": settings, "catalog": catalog, "signer": signer, "key": key,
             "unit": unit, "plan": plan, "route": route, "clock": clock, "dsn": dsn,
-            "role": role, "policy": policy, "program_gate": programs}
+            "role": role, "policy": policy, "program_gate": programs, "compiled": compiled}
 
 
-def prepare_program(service, registry, request, now):
+def prepare_program(service, registry, request, now, *, deadline):
     plane, people, world = service["plane"], service["people"], service["world"]
     blocked = plane.compile(people[Role.PLANNER], request)
     assert blocked["status"] == "NEEDS_EVIDENCE"
@@ -202,7 +209,6 @@ def prepare_program(service, registry, request, now):
     source = ResourceScope(service["tenant"], service["app"], world["source"].profile_id, "orders")
     target = replace(source, environment_id=world["target"].profile_id)
     revisions = RevisionSet(*(world[key].fingerprint for key in ("contract", "manifest", "qualification", "snapshot")))
-    deadline = now + timedelta(minutes=6)
     program = six_area_program(source, target, revisions, issued_at=now - timedelta(seconds=1), valid_until=deadline)
     client_evidence = VerificationObligation("migration:client-receipts", target, Gate.POSTFLIGHT, CLIENT_COMPLETION_VERIFIER)
     requirements = program.requirements + (ProgramRequirement(MigrationArea.MIGRATION, client_evidence, "Independent client receipts"),)
