@@ -35,11 +35,27 @@ def read_fenced_intake_witness(connect, *, reference, plan):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout='2500ms'")
         conn.execute("SELECT set_config('sova.tenant_id',%s,true)", (plan.tenant_id,))
-        grants = conn.execute("""SELECT current_user=session_user AND NOT rolbypassrls AND NOT rolsuper
-                AND NOT has_any_column_privilege(current_user,'sova_order_intake.orders','INSERT,UPDATE')
-                AND NOT has_table_privilege(current_user,'sova_order_intake.orders','DELETE,TRUNCATE')
-                FROM pg_roles WHERE rolname=current_user""").fetchone()
-        if grants != (True,) or conn.execute("SELECT * FROM sova_order_intake.admitted_scope(false)").fetchall() != [scope]:
+        # Scope admission already rejects privileged logins, memberships and intake schema ownership.
+        admitted = conn.execute("""SELECT tenant_id,run_id FROM sova_order_intake.admitted_scope(false)
+            WHERE current_user=session_user AND has_schema_privilege(current_user,'sova_control','USAGE')""").fetchall()
+        if admitted != [scope]:
+            raise ContractError("An independent read-only intake role for this run is required")
+        grants = conn.execute("""SELECT NOT has_schema_privilege(current_user,'sova_order_intake','CREATE')
+                AND NOT has_schema_privilege(current_user,'sova_control','CREATE')
+                AND NOT EXISTS (
+                    SELECT 1 FROM (VALUES
+                        ('sova_order_intake.orders'::regclass),
+                        ('sova_order_intake.run_roles'::regclass),
+                        ('sova_control.handoff_authority'::regclass),
+                        ('sova_control.effects'::regclass),
+                        ('sova_control.effect_events'::regclass)
+                    ) AS protected(relation)
+                    JOIN pg_class AS relation ON relation.oid=protected.relation
+                    WHERE relation.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+                        OR has_any_column_privilege(current_user,relation.oid,'INSERT,UPDATE')
+                        OR has_table_privilege(current_user,relation.oid,'DELETE,TRUNCATE,TRIGGER')
+                )""").fetchone()
+        if grants != (True,):
             raise ContractError("An independent read-only intake role for this run is required")
         authority = conn.execute("""SELECT document,statement_timestamp() FROM sova_control.handoff_authority
             WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s LIMIT 2""",

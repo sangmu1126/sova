@@ -537,6 +537,21 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert client_journal.snapshot()["outcomes"][-1]["receipt"]["state"] == "accepted"
     with pytest.raises(ContractError, match="independent read-only intake role"):
         read_fenced_intake_witness(intake.connect, reference=reference, plan=h["plan"])
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        for privilege in (
+            "UPDATE(can_dispatch) ON sova_order_intake.run_roles",
+            "UPDATE(document) ON sova_control.handoff_authority",
+            "DELETE ON sova_control.effects",
+            "TRUNCATE ON sova_control.effect_events",
+            "CREATE ON SCHEMA sova_control",
+        ):
+            acl = sql.SQL(privilege)
+            admin.execute(sql.SQL("GRANT {} TO {}").format(acl, who))
+            try:
+                with pytest.raises(ContractError, match="independent read-only intake role"):
+                    read_fenced_intake_witness(observer.connect, reference=reference, plan=h["plan"])
+            finally:
+                admin.execute(sql.SQL("REVOKE {} FROM {}").format(acl, who))
     fenced_intake = read_fenced_intake_witness(observer.connect, reference=reference, plan=h["plan"])
     assert len(fenced_intake["admissions"]) == 1
     assert fenced_intake["admissions"][0]["idempotency_key"] == during.idempotency_key
