@@ -51,6 +51,7 @@ from sova.application.service_contracts import example_service_contract
 from sova.domain.contracts import ContractError
 from sova.domain.handoff_authority import HandoffState
 from sova.domain.migration_program import write_admission_pause_bound_ms
+from sova.qualification.client_completion import read_fenced_admissions
 from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake import (
     IntakeLeaseLost, bind_order_intake_role, install_order_intake, open_intake,
@@ -441,6 +442,7 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
                 admin.execute(sql.SQL("DROP POLICY {} ON sova_order_intake.orders").format(sql.Identifier(policy)))
             admin.execute("DROP TRIGGER order_intake_count_rows ON sova_order_intake.orders")
             admin.execute(migration_sql("postgres_order_intake_v1.sql"))
+            admin.execute("ALTER TABLE sova_order_intake.orders ALTER COLUMN admission_xid DROP DEFAULT")
             for login in (writer, worker, other):
                 admin.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) FROM {}")
                               .format(sql.Identifier(login)))
@@ -463,6 +465,10 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
                              (tenant, run)).fetchone() == (1,)
         assert foreign.status(UUID(hex=accepted["acceptance_id"]), "buyer") is None
         assert intake.accept(OrderIntent("upgrade", "buyer", "after", "13.00"))["state"] == "accepted"
+        assert admin.execute("""SELECT idempotency_key,admission_xid IS NOT NULL FROM sova_order_intake.orders
+            WHERE tenant_id=%s AND run_id=%s ORDER BY idempotency_key""", (tenant, run)).fetchall() == [
+                ("after", True), ("before", False),
+            ]
         assert dispatch.claim().acceptance_id == UUID(hex=accepted["acceptance_id"])
 
         with intake.connect() as conn:
@@ -476,6 +482,43 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
         admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (worker,))
         assert dispatch.claim() is None
         assert intake.status(UUID(hex=accepted["acceptance_id"]), "buyer") is not None
+
+
+def test_fenced_admission_reread_keeps_the_original_snapshot_during_concurrent_writes(intake_roles, postgres_database):
+    scope = "fenced-observer", uuid4().hex
+    intake, _ = intake_roles(*scope)
+    dispatcher, _ = intake_roles(*scope, dispatch=True)
+    observer, _ = intake_roles(*scope, observe_only=True)
+    with observer.connect() as conn:
+        fenced_at = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    visible = intake.accept(OrderIntent("early", "buyer", "early", "12.34"))["acceptance_id"]
+
+    with observer.connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        snapshot = conn.execute("SELECT pg_current_snapshot()::text").fetchone()[0]
+        late = intake.accept(OrderIntent("late", "buyer", "late", "34.56"))["acceptance_id"]
+        observed_at = conn.execute("SELECT statement_timestamp()").fetchone()[0]
+        observed = read_fenced_admissions(conn, scope, fenced_at, observed_at, snapshot=snapshot)
+    assert [row["acceptance_id"] for row in observed] == [visible]
+
+    assert dispatcher.claim().acceptance_id.hex == visible
+    with observer.connect() as conn:
+        assert read_fenced_admissions(conn, scope, fenced_at, observed_at, snapshot=snapshot) == observed
+        legacy = read_fenced_admissions(conn, scope, fenced_at, observed_at)
+        assert [row["acceptance_id"] for row in legacy] == [visible, late]
+    for store, privilege in ((intake, "INSERT"), (dispatcher, "UPDATE")):
+        with store.connect() as conn:
+            assert conn.execute("SELECT has_column_privilege('sova_order_intake.orders','admission_xid',%s)",
+                                (privilege,)).fetchone() == (False,)
+
+    with psycopg.connect(postgres_database[0]) as admin:
+        admin.execute("""UPDATE sova_order_intake.orders SET admission_xid=NULL
+            WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s""", (*scope, UUID(hex=visible)))
+    with observer.connect() as conn:
+        with pytest.raises(ContractError, match="recorded transaction identity"):
+            read_fenced_admissions(conn, scope, fenced_at, observed_at, snapshot=snapshot)
+    with observer.connect() as conn:
+        assert read_fenced_admissions(conn, scope, fenced_at, observed_at) == legacy
 
 
 def test_role_bound_durable_intake_is_idempotent_and_capacity_limited(intake_roles, postgres_database):

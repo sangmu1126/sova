@@ -118,6 +118,7 @@ def install_order_intake(conn):
         conn.execute(migration_sql("postgres_order_intake_v2.sql"))
         conn.execute(migration_sql("postgres_order_intake_v3.sql"))
         conn.execute(migration_sql("postgres_order_intake_v4.sql"))
+        conn.execute(migration_sql("postgres_order_intake_v5.sql"))
 
 
 def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):

@@ -174,9 +174,11 @@ def _check_fenced_witness(conn, witness, plan, reference):
         raise ContractError("The registered intake reader is not scoped to this run")
     fenced = utc(datetime.fromisoformat(witness["fenced_at"]))
     observed = utc(datetime.fromisoformat(witness["observed_at"]))
+    snapshot = witness.get("postgres_snapshot")
     if (fenced != read_handoff_source_fence(conn, plan)
             or not fenced < observed <= read_handoff_activation_start(conn, plan)
-            or read_fenced_admissions(conn, scope, fenced, observed) != witness["admissions"]):
+            or ("postgres_snapshot" in witness and snapshot is None)
+            or read_fenced_admissions(conn, scope, fenced, observed, snapshot=snapshot) != witness["admissions"]):
         raise IntakeEvidenceRefusal("fenced_witness_changed", "The retained intake witness differs from the durable source fence")
 
 

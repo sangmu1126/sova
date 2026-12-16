@@ -4,6 +4,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from math import ceil
+import re
 
 from sova.adapters.postgres_effects import read_handoff_source_fence
 from sova.domain.contracts import ContractError, EffectRecord, EffectStatus, digest, utc
@@ -22,6 +23,8 @@ from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS
 from sova.qualification.requests import measured_receipt, reconcile
 
 _MAX_FENCED_ROWS = 10000
+_MAX_SNAPSHOT_CHARS = 65536
+_SNAPSHOT = re.compile(r"[0-9]{1,20}:[0-9]{1,20}:(?:[0-9]{1,20}(?:,[0-9]{1,20})*)?")
 
 
 def read_fenced_intake_witness(connect, *, reference, plan):
@@ -62,12 +65,13 @@ def read_fenced_intake_snapshot(conn, *, reference, plan):
             )""").fetchone()
     if grants != (True,):
         raise ContractError("An independent read-only intake role for this run is required")
-    authority = conn.execute("""SELECT document,statement_timestamp() FROM sova_control.handoff_authority
+    authority = conn.execute("""SELECT document,statement_timestamp(),pg_current_snapshot()::text
+        FROM sova_control.handoff_authority
         WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s LIMIT 2""",
         (plan.tenant_id, plan.application_id, plan.fingerprint)).fetchall()
     if len(authority) != 1:
         raise ContractError("The intake witness needs one current handoff")
-    document, observed_at = authority[0]
+    document, observed_at, snapshot = authority[0]
     record = record_from_document(document)
     if ((record.tenant_id, record.application_id, record.plan_digest) != (plan.tenant_id, plan.application_id, plan.fingerprint)
             or record.state not in {HandoffState.SOURCE_FENCED, HandoffState.FINAL_STATE_VERIFIED}
@@ -78,14 +82,27 @@ def read_fenced_intake_snapshot(conn, *, reference, plan):
         raise ContractError("The source fence must precede the intake snapshot")
     return {"reference": reference.document, "tenant_id": plan.tenant_id, "plan_sha256": plan.fingerprint,
             "fenced_at": fenced_at.isoformat(), "observed_at": observed_at.isoformat(),
-            "admissions": read_fenced_admissions(conn, scope, fenced_at, observed_at)}
+            "postgres_snapshot": snapshot,
+            "admissions": read_fenced_admissions(conn, scope, fenced_at, observed_at, snapshot=snapshot)}
 
 
-def read_fenced_admissions(conn, scope, fenced_at, observed_at):
-    rows = conn.execute("""SELECT acceptance_id,customer,idempotency_key,amount,accepted_at
-        FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND accepted_at >= %s AND accepted_at < %s
-        ORDER BY accepted_at,acceptance_id LIMIT %s""",
-        (*scope, fenced_at, observed_at, _MAX_FENCED_ROWS + 1)).fetchall()
+def read_fenced_admissions(conn, scope, fenced_at, observed_at, *, snapshot=None):
+    bounds = (*scope, fenced_at, observed_at)
+    # Legacy witnesses used the full timestamp range. Continue to verify them exactly.
+    if snapshot is None:
+        rows = conn.execute("""SELECT acceptance_id,customer,idempotency_key,amount,accepted_at
+            FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND accepted_at >= %s AND accepted_at < %s
+            ORDER BY accepted_at,acceptance_id LIMIT %s""", (*bounds, _MAX_FENCED_ROWS + 1)).fetchall()
+    else:
+        if type(snapshot) is not str or len(snapshot) > _MAX_SNAPSHOT_CHARS or _SNAPSHOT.fullmatch(snapshot) is None:
+            raise ContractError("A bounded PostgreSQL admission snapshot is required")
+        retained = conn.execute("""SELECT acceptance_id,customer,idempotency_key,amount,accepted_at,admission_xid IS NOT NULL
+            FROM sova_order_intake.orders WHERE tenant_id=%s AND run_id=%s AND accepted_at >= %s AND accepted_at < %s
+              AND (admission_xid IS NULL OR pg_visible_in_snapshot(admission_xid,%s::pg_snapshot))
+            ORDER BY accepted_at,acceptance_id LIMIT %s""", (*bounds, snapshot, _MAX_FENCED_ROWS + 1)).fetchall()
+        if not all(row[-1] for row in retained):
+            raise ContractError("Fenced admissions lack their recorded transaction identity")
+        rows = [row[:-1] for row in retained]
     if len(rows) > _MAX_FENCED_ROWS:
         raise ContractError("The fenced intake evidence exceeds the registered sample limit")
     return [{"acceptance_id": key.hex, "customer": customer, "idempotency_key": identity,
