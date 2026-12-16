@@ -4,7 +4,7 @@
 
 | 테마 | 확인한 범위 | 운영에서 확인할 사항 |
 | --- | --- | --- |
-| 무중단 이전 | EC2↔GCE 양방향에서 브라우저 승인, 온라인 복제와 안정화를 검증했다. 별도 AWS→GCE→AWS와 AWS→독립 Linux VM→AWS에서 목적지의 신규 주문이 복귀한 AWS에 보존됐다. 서울 `c7i.large`와 별도 온프렘 ARM64 Debian 6 vCPU가 각각 125ms 간격 주문 3,600건의 시간·데이터 기준을 충족했다. [양방향 실행 기록](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인) | 고객 진입점과 실제 부하의 재접속·쓰기 정지·오류율·복구 시간을 반복 측정한다. |
+| 무중단 이전 | EC2↔GCE 양방향에서 브라우저 승인, 온라인 복제와 안정화를 검증했다. 별도 AWS→GCE→AWS와 AWS→독립 Linux VM→AWS에서 목적지의 신규 주문이 복귀한 AWS에 보존됐다. 서울 `c7i.large`와 온프렘 ARM64 Debian 6 vCPU에서 각각 125ms 간격 주문 3,600건의 기준을 충족했다. 추가 온프렘 시험은 발행기를 두 CPU에 나눠 62.5ms 간격 주문 3,600건의 기준을 충족했다. [양방향 실행 기록](aws-gcp-direct-qualification.md#aws에서-gcp로-옮기는-동안-주문과-승인-확인) | 고객 진입점과 실제 부하의 재접속·쓰기 정지·오류율·복구 시간을 반복 측정한다. |
 | 보안·거버넌스 | 두 브라우저 실행의 실제 AWS·GCP 관리 이벤트를 같은 실행에 묶고, 재전송 중복과 다른 고객의 조회를 차단했다. 별도 TLS 시험에서 보안 보류·신뢰 회수와 실행 직전 재평가를 확인했다. [격리·감사 근거](../design/security-governance.md) | 고객 승인자·실행자·수집기·검증자의 권한 분리와 감사 수집 범위·장기 보존을 확인한다. |
 | 목적지 기능 재현 | 전용 HTTPS 보존 저장소를 재시작한 뒤 30,000건 중 지정 시점의 주문 20,000건을 복구했다. 상담 첨부파일 암호화와 WebSocket 재접속, 동기 DB 장애 뒤 승인된 주문 32건 보존도 확인했다. Azure Blob과 Key Vault는 통제된 응답을 실제 로컬 TLS에서 검증했다. [보존 백업 복구의 등록 범위](../restore-snapshot-consistency.md#승인-실행의-백업-복구-증거) | 고객의 저장소·키·업무량으로 복구와 원본 종속성 제거를 검증한다. Azure 실제 제공자 인수는 남아 있다. |
 | AI 리소스·데이터 위치 | 발신을 제한한 실제 로컬 Qwen에서 새 분류 지침으로 기존 합성 문항 53/54개, 별도 문항 27/27개, 추가 문항 17/18개를 맞혔다. 전 문항 정답 기준을 충족한 묶음에만 해당 이전 실행의 `PASS`가 기록됐다. [실제 모델 응답](../design/ai-residency.md#이전-계획에-묶인-실제-모델-응답) | 고객 모델의 처리·전송·보존 위치와 업무별 품질·지연을 확인한다. |
@@ -461,6 +461,8 @@ EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%
 `b2f8f98`의 6 vCPU VM에서 서비스와 DB에 네 CPU를 두고, 발행기 네 개를 나머지 두 CPU에 두 개씩 고정했다. 62.5ms 첫 실행은 주문 1,440건의 확정·금액·영수증을 대조했고 1,403건이 첫 전송 기한을 지켰다. 호스트가 13:02:51부터 13:19:18 KST까지 절전에 들어간 기록이 있어 이 실행의 지연은 CPU 구성 비교에서 제외했다. DB·VM·디스크를 회수했다. `sova-dec16-continuation.gwu3vplg/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `eaefe2cfa3361d54c32521e5ac5ad8aefbeec8d31526a2e850ae77cf9f840f82`, `061f3645fb4a9682988eac3ab962a1c479127d53f5a6f5b1272c55ccb672cfd6`, `9ea36fbcf13ed17076e45e82b9fc74c6067f569a57b560c5ac4c5a4c09845c4e`다.
 
 같은 소스·CPU 배치에서 시험 동안 호스트 절전을 방지하고 재실행했다. 주문 1,440건 모두 62.5ms 첫 전송 기한을 지켰고 최장 첫 전송은 13.27ms였다. 전부 접수·확정했고 목적지 DB의 금액과 영수증이 일치했다. 예약부터 확정까지 p95는 1,114.41ms, 쓰기 정지 상한은 410ms였다. 기능 시험 17개와 부하의 예시 시간·업무 기준을 충족했으며 전용 DB·VM·디스크를 회수했다. 이 결과의 검증 범위는 합성 주문 1,440건의 단일 90초 부하다. `sova-dec16-continuation-awake.mrTGRTkb/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `05743c3b86d3a48b7892f08d192f0695c51df648a34db6dc7429829d8d981bcc`, `7d5d8f381d28adbe984cf24dc9ff8f540d7a21c0b2e00c0ea94f9f8d0de10c45`, `00d35312ad978fa0962c7cebfbed6be4f42f43c93486afa9e56eff61c1f9d99b`다.
+
+`3e63161`은 같은 6 vCPU 배치와 첫 상태 조회 지연 62ms를 사용해 62.5ms 간격 주문 3,600건을 225초 동안 보냈다. 3,600건 모두 첫 전송 기한을 지켰고, 최장 첫 전송 지연은 32.35ms였다. 원본 쓰기 정지 중에도 접수했고 목적지 DB에서 3,600건의 확정·금액·영수증이 일치했다. 쓰기 정지 관측 상한은 577ms, 예약부터 확정까지 p95는 1,118.77ms, 최장은 2,291.25ms였다. 기능 시험 17개와 부하 시간·업무 기준을 통과했다. 전용 VM·디스크·DB를 회수했다. 검증 범위는 해당 온프렘 환경의 합성 부하 한 회다. `sova-sustained-62ms.JmTzVSDU/results`의 `run.json`, `durable-order-independent-arrivals.json`, `result.json` SHA-256은 각각 `ef8aa0ecc7e9be3e41756fbed1e22f5448062ab18fed6a2739aa7b9be615eaf0`, `9ca38c401c8c21c8a1d634f041cbb6a4ce55e39ac5a9dae38b0f0bec9ec98884`, `81a68fd1b62c116df3ce0bfca3d43189104e4b1020adf7d488ee6ee3913480ee`다.
 
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
