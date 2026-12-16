@@ -26,6 +26,7 @@ def initialize_receipts():
                 observed_at REAL NOT NULL, http_status INTEGER NOT NULL, new_receipt INTEGER NOT NULL
             );
         """)
+    DATABASE.chmod(0o600)
 
 
 def commit_notification(row):

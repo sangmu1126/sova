@@ -40,7 +40,7 @@ def mount(source, path, *, readonly=True):
 def delivery_attempts(path, alert):
     if not path.exists():
         return []
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro")) as database:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
         database.row_factory = sqlite3.Row
         return database.execute("""SELECT attempts.*, receipts.delivery_id IS NOT NULL AS stored
             FROM attempts LEFT JOIN receipts USING (delivery_id)
