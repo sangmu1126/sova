@@ -1355,7 +1355,7 @@ def main(argv=None):
                                        "wrong_dispatch_refused": True, "revoked_signer_hidden": True, "authorizes_execution": False}:
                     quality_results[label] = sha256(raw).hexdigest()
             report["program_model_quality_results"] = quality_results
-            report["passed"] = (counts["tests"] == 13 and counts["skipped"] == 0 and len(quality_results) == 3
+            report["passed"] = (report["passed"] and counts["tests"] == 14 and counts["skipped"] == 0 and len(quality_results) == 3
                                 and json.loads(command_result) == {"registered_database_and_run": True, "http_status": 201,
                                     "receipts": 2, "fenced_receipts": 1, "wrong_database_denied": True,
                                     "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,
