@@ -1216,7 +1216,7 @@ def main(argv=None):
                                     and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True
                                     and history["same_run_trial_cost_visible"] is True
                                     and history["fixture_trial_costs"] is (not bool(measured_cost))
-                                    and failed_history["fixture_trial_costs"] is (not bool(measured_cost))
+                                    and failed_history["fixture_trial_costs"] is True
                                     and history["trial_cost_screenshot_sha256"] == cost_screenshot_sha256
                                     and history["bounded_client_completion_visible"] is True
                                     and failed_history["signed_first_upload_failure_visible"] is True

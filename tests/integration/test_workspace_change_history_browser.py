@@ -178,7 +178,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.service.control_plane import Principal, Role
     from sova.service.direct_cloud_reads import RATE_PROFILES
 
-    measured = os.environ.get("SOVA_TEST_HISTORY_MEASURED_COST_FILE")
+    measured = None if first_upload_overage else os.environ.get("SOVA_TEST_HISTORY_MEASURED_COST_FILE")
     scope, cross_cloud, trial_expected = (measured_trial_cost(
         measured, os.environ["SOVA_TEST_HISTORY_MEASURED_COST_SHA256"], datetime.now(UTC),
     ) if measured else ((None, None), None, {"window_seconds": 55, "providers": {
