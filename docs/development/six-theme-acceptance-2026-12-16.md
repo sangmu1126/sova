@@ -343,7 +343,7 @@ AWS는 EC2·gp3·IPv4 구성에 시험 시작부터 정리 완료까지를 적�
 
 같은 실행의 CloudTrail에서 등록한 EC2의 생성과 종료 상태를 대조했다. 인스턴스 생성 요청에서 종료 확인까지 125초였으며, 부속 자원 정리 확인까지는 147.84초였다. 그 구간과 공개 단가로 `t3.small` Standard, 12GiB `gp3`, 공용 IPv4 한 개의 소계를 `USD 0.00116968`로 추정했다. 전송료·할인·세금·온프레미스 전력·실제 청구액은 포함하지 않았다. `native-lima-vm-audit/aws-resource-cost.json`의 SHA-256은 `826ed2f4aed8f53f03958bef64b96f6a53f994fc939e808ffa2f0369c2fad98f`다.
 
-`850782e`의 별도 AWS→독립 Linux VM→AWS 실행에서 쓰기 정지 동안 양방향 주문을 별도 TLS PostgreSQL에 각각 접수했다. 34.25ms와 41.23ms에 접수했고, 경로가 바뀐 뒤 영수증 확인까지 각각 4.75초와 3.94초가 걸렸다. 정지 관측 구간은 4.30초와 2.67초였다. 실제 쓰기 대상에서 접수 건을 읽었고 전환 중 접수한 주문이 AWS 복귀 뒤에도 남았다. 별도 접수 서버를 재시작하고 영수증을 다시 읽었다. 실제 HTTP 관측에서 전송 실패와 미확정은 없었고, 쓰기 차단을 확인하기 위한 시험 요청은 두 차례 `5xx`를 반환했다. 시험에 사용한 AWS 자원과 키, 독립 VM, 접수 DB를 회수했다. `independent-lima-aws-durable-retry/results`의 `result.json`, `monitoring.json` SHA-256은 각각 `4996f33d120ceb044c23961e4cd884a8ba226cc5ff7ce3a52a6ba3c30744f307`, `cd9d43452f7a10978a41b5e93433259b6eac2ac8d37468d8d822cf207a29cb2b`다.
+`850782e`의 별도 AWS→독립 Linux VM→AWS 실행에서 쓰기 정지 동안 양방향 주문을 별도 TLS PostgreSQL에 각각 접수했다. 34.25ms와 41.23ms에 접수했고, 경로가 바뀐 뒤 영수증 확인까지 각각 4.75초와 3.94초가 걸렸다. 정지 관측 구간은 4.30초와 2.67초였다. 실제 쓰기 대상에서 접수 건을 읽었고 전환 중 접수한 주문이 AWS 복귀 뒤에도 남았다. 별도 접수 서버를 재시작하고 영수증을 다시 읽었다. 실제 HTTP 관측에서 `5xx` 응답은 2건, 전송 실패와 미확정은 각각 0건이었다. 시험에 사용한 AWS 자원과 키, 독립 VM, 접수 DB를 회수했다. `independent-lima-aws-durable-retry/results`의 `result.json`, `monitoring.json` SHA-256은 각각 `4996f33d120ceb044c23961e4cd884a8ba226cc5ff7ce3a52a6ba3c30744f307`, `cd9d43452f7a10978a41b5e93433259b6eac2ac8d37468d8d822cf207a29cb2b`다.
 
 ## 실제 GCP 글로벌 HTTPS 진입점 전환
 
@@ -382,3 +382,15 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 `e358aef`에서 검증기와 하위 시험이 같은 고정 소스를 읽도록 바꿨다. 셸의 `PYTHONPATH`를 비운 독립 Mac TLS PostgreSQL에서 250ms 간격 주문 360건의 업무와 최종 근거 검사를 완료했다. 예제 부하 조건을 통과했고 전용 DB를 제거했다. `standalone-native-supervisor/results/run.json` SHA-256은 `1872394fd8f5c1c97d909bdf8ac374839d2dc07ea054d0b52b3c4b9fe69184a6`다.
 
 `bf751e9`의 독립 로컬 TLS PostgreSQL에서 브라우저 승인부터 온라인 복제, 목적지 활성화와 안정화까지 다시 확인했다. 출발지가 쓰기를 받을 때 발생한 주문 세 건이 목적지에서 읽혔고 전용 발행·슬롯·구독을 제거했다. 인증과 시험 DB를 회수했다. `browser-online-cdc-current-local/results/run.json` SHA-256은 `0bcf7be316f69532bb608045aa316cd8e6b982a6c5d371cb5e24638326b876ca`다.
+
+## 실제 모델의 합격과 기준 미달을 같은 계약 구조로 검증
+
+`fb8ae68`에서 발신이 제한된 로컬 Qwen에 한글·영어·일본어 합성 문의를 각각 두 실행으로 평가했다. 양쪽 모두 54건 중 47건이 일치했다. 등록 한도 10,000ms를 사용한 실행은 최장 1,354ms였고 서명 근거가 `PASS`였다. 차단 인수용으로 1ms를 등록한 실행은 최장 1,158ms였고 같은 실행의 실제 검증 영수증을 결속한 `FAIL`을 남겼다. 두 실행이 사용한 모델 프로세스·TLS DB·임시 키를 회수했다. 운영 모델 품질이나 데이터 위치 자격은 부여하지 않았다.
+
+단독 이전 프로그램 시험에서는 실제 TLS PostgreSQL에 정상, 오분류, 응답 지연 세 경우의 독립 검증 기록을 각각 등록했다. 정확한 실패 평가만 제한된 통계를 표시했고 다른 공급자 기록의 제출을 거부했다. 검증자 신뢰를 철회하면 현재 판정이 `UNKNOWN`으로 바뀌었다. 검사 13개가 통과했다. 핵심 TLS 회귀는 324개 통과, 별도 실행 조건이 필요한 6개 제외였다. `final-quality-program-4cf873e/program/run.json`, `local-ai-quality-signed-negative/core/run.json` SHA-256은 각각 `157d2aef2c759316609e38bfdb52bccd06b269c978d54a75435505f5c02e9d02`, `53cf709d31b03a77a30727678875f4d83bb0c9e05b2a40eb2884a48687027761`이다. 정상 모델과 실패 모델의 `qualification/run.json` SHA-256은 각각 `f61d5d6c77fc86047784ad3fb7a826a9d7e74e75fe5d46f0712908ddc55b99ed`, `6fdd443a488cbb33b8fbb0942cd3b695262f380d276d300fc200d2b6e1a86237`이다.
+
+## 같은 AWS·GCP 이전 실행의 자원 구성과 비용 추정
+
+`8df7d64`에서 AWS EC2→GCP GCE→AWS 온라인 복제 중 보호된 접수 경로를 사용했다. 전환과 복귀 중 받은 주문을 경로 변경 뒤 실제 쓰기 DB에서 확인했다. 쓰기 정지 관측은 9.94초와 13.43초였다. 이 실행에 한해 GCE가 기동 중일 때 VM·디스크·공용 IPv4 구성을 조회하고, 애플리케이션 관측과 전용 자원 회수 영수증을 같은 실행으로 연결했다. 각 클라우드 자원·접수 DB·전용 접속 키를 회수했다.
+
+준비부터 정리까지 732초를 기준으로 AWS 구성 비용은 `USD 0.00661241`, 실제 조회한 GCP 구성의 추정 비용은 `USD 0.00582113`이었다. 공개 단가로 VM·디스크·공용 IPv4만 계산했다. 실제 청구액과 전송료는 미확인이다. 콘솔 읽기 모델에서 실행 지문과 등록한 앱이 일치할 때 두 금액을 표시했고 다른 고객·미등록 앱 조회에서는 반환하지 않았다. 비용 응답은 실행 권한을 부여하지 않는다. 원문 `paired-measured-cloud-intake/results`의 `result.json`, `monitoring.json`, `gcp-footprint.json` SHA-256은 각각 `054e42f8492898b2fdaf9ef2253fce1b0fe8e7dd3acbdf50ce68b341f7d0c889`, `74518c8dacdc68043cedaa028741d36b7301277e80457f8d5dc66f0a4888eb6c`, `e85090329cf5f1315ed5ff2e8a57074cbc217f434849470337157fb245f3789b`이다. `paired-measured-cloud-estimates/console-read-verification.json` SHA-256은 `5e70541ff90600322b4f32caa4df230f38a2d418c4672fc2ec9d042fa51efea4`다. [비용과 횡단 관측](../design/observability-cost.md)
