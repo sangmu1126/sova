@@ -765,6 +765,41 @@ it("only accepts the expected version count as verified Key Vault evidence", () 
   }
 });
 
+it("keeps model quality counts in the registered evaluation channel", () => {
+  const f = {
+    ...fixture(),
+    evidence_boundary: "registered_program_signed_observations",
+  };
+  const expected = {
+    ...f.catalog[3].requirements[0],
+    id: "ai_residency:approved-model-quality",
+    verifier: "ai-model-quality-v1",
+  };
+  f.catalog[3].requirements[0] = expected;
+  const proof = {
+    artifact_digest: "c".repeat(64),
+    verifier: expected.verifier,
+    observed_at: new Date(now).toISOString(),
+    valid_until: new Date(now + 9000).toISOString(),
+    ai_quality_evidence: { cases: 6, correct: 5, longest_case_ms: 420 },
+  };
+  const actual = { ...expected, evidence_id: "quality", result: "pass", proof };
+  f.report.areas[3].fully_verified = true;
+  f.report.areas[3].requirements[0] = actual;
+  expect(
+    readiness(f, now).report?.areas[3].requirements[0].proof
+      ?.ai_quality_evidence,
+  ).toEqual(proof.ai_quality_evidence);
+  for (const bad of [
+    { ...proof.ai_quality_evidence, correct: 7 },
+    { ...proof.ai_quality_evidence, longest_case_ms: 0 },
+    { ...proof.ai_quality_evidence, output: "private" },
+  ]) {
+    actual.proof = { ...proof, ai_quality_evidence: bad };
+    expect(() => readiness(f, now)).toThrow();
+  }
+});
+
 it("requires two distinct environments in a passing telemetry window", () => {
   const f = {
     ...fixture(),

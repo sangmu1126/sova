@@ -80,6 +80,11 @@ export interface ReadinessRequirement {
       verified_requests: number;
       delivery_confirmed: false;
     };
+    ai_quality_evidence?: {
+      cases: number;
+      correct: number;
+      longest_case_ms: number;
+    };
     harbor_runtime_evidence?: {
       registration_sha256: string;
       image_sha256: string;
@@ -449,6 +454,25 @@ function aiDispatchEvidence(value: unknown) {
   );
 }
 
+function aiQualityEvidence(value: unknown) {
+  if (!object(value) || Object.keys(value).length !== 3) return false;
+  const { cases, correct, longest_case_ms } = value;
+  return (
+    typeof cases === "number" &&
+    Number.isSafeInteger(cases) &&
+    cases >= 1 &&
+    cases <= 16 &&
+    typeof correct === "number" &&
+    Number.isSafeInteger(correct) &&
+    correct >= 1 &&
+    correct <= cases &&
+    typeof longest_case_ms === "number" &&
+    Number.isSafeInteger(longest_case_ms) &&
+    longest_case_ms >= 1 &&
+    longest_case_ms <= 30_000
+  );
+}
+
 function pricedComparison(value: unknown) {
   const hours = (input: unknown) =>
     typeof input === "string" &&
@@ -533,6 +557,11 @@ function currentProof(
     req.result === "pass"
       ? aiDispatchEvidence(p.ai_dispatch_evidence)
       : p.ai_dispatch_evidence === undefined) &&
+    (req.id === "ai_residency:approved-model-quality" &&
+    p.verifier === "ai-model-quality-v1" &&
+    req.result === "pass"
+      ? aiQualityEvidence(p.ai_quality_evidence)
+      : p.ai_quality_evidence === undefined) &&
     (p.harbor_runtime_evidence === undefined ||
       (req.id === "sandbox:same-artifact" &&
         p.verifier === "sandbox-artifact-readback-v1" &&

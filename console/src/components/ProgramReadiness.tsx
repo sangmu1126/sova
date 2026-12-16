@@ -294,6 +294,16 @@ export function ProgramReadiness({
                             {req.proof.ai_dispatch_evidence.verified_requests}건
                           </small>
                         )}
+                        {current && req.proof?.ai_quality_evidence && (
+                          <small>
+                            모델 시험 {req.proof.ai_quality_evidence.correct}/
+                            {req.proof.ai_quality_evidence.cases}건 일치 · 최장{" "}
+                            {req.proof.ai_quality_evidence.longest_case_ms.toLocaleString(
+                              "ko-KR",
+                            )}
+                            ms
+                          </small>
+                        )}
                         {current && req.proof?.harbor_runtime_evidence && (
                           <small>
                             검증한 Harbor 이미지와 실행 이미지 일치{" "}
