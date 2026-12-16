@@ -418,6 +418,12 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 
 EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%였다. `fixed-cpu-final-measured-cloudwatch.json` SHA-256은 `1a71aafcbcf45cbc0d8f9887f4ef76f268181ae10eeaa243ed2d0a148263249b`다. Debian VM과 디스크를 제거했다. `standalone-lima-arm64-load-retry`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `241653d070c44cf3a02e7fc7fd9fd467a6333c9172313823a48be82132a0cc18`, `0cf1a950a1c53d0ec9592db43a7d5618bb9175f545eaf7da5a794e9f70b141c3`, `e229be8b3f346bf55d5798f166e452d1c9a28bcb63ad63e651ece3806fb2fedc`다.
 
+`72fedf1`의 비용 산정은 요청한 인스턴스와 실제 조회한 인스턴스 유형을 비교한 뒤 해당 서울 요율을 사용한다. `c7i.large` 실행의 준비부터 정리까지 938초에 `USD 0.02796283`으로 추정됐다. 시간당 `USD 0.1008`의 Linux Shared EC2와 12GiB `gp3`, 공용 IPv4 한 개를 포함한다. 실제 청구 시간·데이터 전송료·할인·세금은 미확인이다. 두 공급자 비용 관련 단위 시험 15개를 통과했다. `c7-qualified-trial-estimate/estimate.json` SHA-256은 `e66beb725cd56921c37df43d2c8505de7d1e37d3ca7fec97ea8c095775811208`이다. [AWS Price List Query API](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html)
+
 ## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
 
 `c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
+
+## 온라인 복제 이후 브라우저에서 출발지 복귀
+
+`c469948`의 별도 로컬 브라우저 시험에서는 쓰기를 받는 중 주문 세 개를 목적지에서 먼저 읽었다. 이후 전환과 별도 승인 복귀를 진행해 쓰기 정지 중 접수한 주문을 각 활성 DB에서 확인했다. 전환과 복귀 뒤 HAProxy를 각각 재시작해 같은 HTTPS 주소에서 활성 앱의 응답을 확인했고 복제 객체와 전용 DB를 회수했다. 이 시험의 전환은 안정화 완료 전에 복귀하는 분기를 실행했다. `browser-online-cdc-failback-local/results/run.json` SHA-256은 `d97afedf0c52cd3c77878f25249b22810e9ef37e842afb3f7342e7e85e1bafd8`이다.
