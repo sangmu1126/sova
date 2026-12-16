@@ -406,3 +406,18 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 `b77ef30`에서 Chromium, HAProxy, 실제 HTTPS 객체 저장소와 OpenBao, 독립 TLS PostgreSQL을 연결했다. 출발지 저장소를 사용할 수 없는 상태에서 목적지가 암호화한 첨부파일을 읽었다. 쓰기 정지 직전 파일은 전환에 포함됐고 복귀 후 파일 세 개와 선언한 테이블 일곱 개를 대조했다. 브라우저는 메시지 네 개를 중복 없이 표시했고 전환·복귀에서 재접속을 각각 2,055ms와 2,090ms에 관측했다. 세션 권한을 회수하자 로그인 상태가 정리됐다. 실제 제품 흐름 시험 한 건이 통과했고 TLS DB, 전용 객체 저장소와 볼륨을 제거했다. `production-attachment-and-db-recovery/encrypted-consultation/proof`의 `run.json`과 `encrypted-consultation-transition.json` SHA-256은 각각 `c9455627f3144fc8095f57973385af10e223e5732956956f96e4502e4dc85cba`, `81b3ea1012fd4bfa9abafe3a322c3b766dff178dbe7248c30b62bd0a3fda7b14`다.
 
 같은 고정본의 별도 PostgreSQL 동기 복제 시험에서는 전용 주 서버 장애 후 대기 서버로 복구했다. 성공 응답한 주문 32건을 모두 읽었고 중복 주문과 동시에 쓰기를 받는 서버는 관측되지 않았다. 시험이 기록한 복구 시간은 1.945초였다. 시험 한 건이 통과했다. `production-attachment-and-db-recovery/synchronous-recovery.log` SHA-256은 `11e5db649cf697bdaa0312967b46f30acc266aca6b1976208dc2b6335f671221`이다. 두 로컬 시험의 측정값은 고객의 통합 RTO나 브라우저 무중단 보장에 사용하지 않는다.
+
+## 두 환경에서 같은 125ms 부하의 시간 기준 대조
+
+`35fff7f`를 사용한 서울 EC2와 ARM64 Debian VM에서 같은 부하를 실행했다. 각각 독립 DB에서 주문 3,600건의 금액과 영수증을 확인했다. EC2는 이 실행의 시간 조건을 모두 충족했다. Debian VM은 첫 전송이 125ms를 넘긴 요청 16건이 있어 시간 조건 미충족이다. 지연 16건 중 신규 TCP 연결은 5건에서 관측됐다. 전송 준비·시작·TLS 구간을 분리해 보존했으며 단일 원인은 확정하지 않았다.
+
+| 실행 | 최초 전송 기한 준수 | 최장 최초 전송 지연 | 쓰기 정지 관측 상한 | 시간 조건 |
+| --- | ---: | ---: | ---: | --- |
+| 서울 EC2 `c7i.large` | 3,600 / 3,600 | 6.12ms | 684ms | 충족 |
+| Debian 13 ARM64 전용 VM · 2 vCPU · 2GiB | 3,584 / 3,600 | 557.06ms | 1,306ms | 미충족 |
+
+EC2의 CloudWatch 5분 버킷 세 개에서 CPU 사용률 평균은 13.12~22.71%였다. `fixed-cpu-final-measured-cloudwatch.json` SHA-256은 `1a71aafcbcf45cbc0d8f9887f4ef76f268181ae10eeaa243ed2d0a148263249b`다. Debian VM과 디스크를 제거했다. `standalone-lima-arm64-load-retry`의 `run.json`, `result.json`, `durable-order-independent-arrivals.json` SHA-256은 각각 `241653d070c44cf3a02e7fc7fd9fd467a6333c9172313823a48be82132a0cc18`, `0cf1a950a1c53d0ec9592db43a7d5618bb9175f545eaf7da5a794e9f70b141c3`, `e229be8b3f346bf55d5798f166e452d1c9a28bcb63ad63e651ece3806fb2fedc`다.
+
+## 실제 시험의 비용 추정값을 인증 브라우저에서 대조
+
+`c469948`에서는 실제 측정한 732초 실행의 원본 관측과 양쪽 비용 추정을 각 원본의 지문으로 고정했다. 전용 TLS PostgreSQL과 Keycloak으로 로그인한 Chromium에서 `USD 0.00661241`과 `USD 0.00582113`을 해당 공급자 행에서 각각 확인했다. 실제 청구액 미확인 문구를 함께 읽었고, API는 내부 원문 지문을 반환하지 않았다. 같은 브라우저 검사에 포함된 앱별 청구 자료와 다른 검증 자료는 통제된 시험용 기록이다. 시험 두 개가 통과했고 전용 인증 환경과 DB를 제거했다. `measured-cost-browser-retry/results/run.json`과 `change-history-browser/trial-costs.png` SHA-256은 각각 `4aa16073c8dd937c972e9e677046ea9645535dead99d2555b338684230d8f114`, `39de7aa6dd3315f68a69d3025a4f743f3330968edcb1c1c53f4383877c3a4193`이다.
