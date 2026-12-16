@@ -610,6 +610,18 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert failure["first_upload_overage"]["late_requests"] == 1
     assert failure["first_upload_overage"]["workload_profile_sha256"] == workload
     assert failure["first_upload_overage"]["maximum_delay_ms"] >= 2000
+    shifted = receipts["journal"] | {"offers": [
+        row | {"offered_ns": row["offered_ns"] - 2 * 10**9} for row in receipts["journal"]["offers"]
+    ]}
+    schedule_budget = dict(receipts["availability"], client_workload_profile=workload_profile | {
+        "max_first_upload_delay_ms": upload_delay + 2500,
+    })
+    delayed_summary, verdict, _ = build_completion_report(**(receipts | {"journal": shifted, "availability": schedule_budget}))
+    assert verdict == VerificationResult.PASS
+    assert delayed_summary["maximum_completion_ms"] >= real_receipt["maximum_completion_ms"] + 1999
+    tighter = schedule_budget | {"max_client_completion_wait_ms": real_receipt["maximum_completion_ms"] + 1000}
+    _, verdict, _ = build_completion_report(**(receipts | {"journal": shifted, "availability": tighter}))
+    assert verdict == VerificationResult.FAIL
     assert real_receipt["fenced_intake"]["confirmed"] == 1
     assert real_receipt["database_reconciled"] == real_receipt["first_attempt_accepted"] == 2
     unobserved, unavailable, _ = build_completion_report(**(receipts | {"fenced_intake": None}))

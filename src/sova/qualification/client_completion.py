@@ -207,11 +207,18 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         if outcome["status"] == 202 and request["request_id"] in confirmed_requests:
             admitted[receipt[0]] = (request["customer"], request["idempotency_key"], request["amount"])
     confirmed = measured["counts"]["confirmed_requests"]
-    total_times = [row["total_completion_ms"] for row in measured["requests"]]
-    entirely_measured = len(total_times) == scheduled and all(value is not None for value in total_times)
     upload_budget = profile.get("max_first_upload_delay_ms") if profile is not None else None
     upload_timing = (_first_upload_timing(journal, first, outcomes, scheduled, upload_budget)
                      if upload_budget is not None else None)
+    completion_times = {row["request_id"]: row["total_completion_ms"] for row in measured["requests"]}
+    entirely_measured = len(completion_times) == scheduled and all(value is not None for value in completion_times.values())
+    if upload_timing is not None and entirely_measured:
+        recorded_at = {row["request_id"]: row["created_ns"] for row in journal["requests"]}
+        for offer in journal["offers"]:
+            identity = offer["request_id"]
+            # The registered slot is the customer's start time, even if the
+            # scheduler did not persist the intent until after the slot.
+            completion_times[identity] += (recorded_at[identity] - offer["offered_ns"]) / 1_000_000
     upload_delay, late_uploads = upload_timing if upload_timing is not None else (None, 0)
     # Raw journal and SELECT stay with the independent verifier. The artifact
     # carries a digest of these exact records and aggregate counters only.
@@ -239,7 +246,7 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         "latency_budget_ref": availability["latency_budget_ref"],
         "scheduled": scheduled, "first_attempt_accepted": first_accepted,
         "client_confirmed": confirmed, "database_reconciled": confirmed,
-        "maximum_completion_ms": ceil(max(total_times)) if entirely_measured else None,
+        "maximum_completion_ms": ceil(max(completion_times.values())) if entirely_measured else None,
         "write_admission_pause_ms": pause_ms,
     }
     if profile is not None:
