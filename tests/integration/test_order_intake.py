@@ -512,7 +512,7 @@ def test_role_bound_durable_intake_counts_only_committed_rows_under_the_storage_
     parameters = (tenant, run)
     write = """INSERT INTO sova_order_intake.orders (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
                SELECT %s,%s,'buyer','order-'||n,1,clock_timestamp()+interval '1 minute'
-                 FROM generate_series(%s,%s) AS offered(n)"""
+                 FROM generate_series(%s::integer,%s::integer) AS offered(n)"""
     with intake.connect() as conn:
         conn.execute(write, (*parameters, 1, 4095))
         conn.execute(write + " ON CONFLICT DO NOTHING", (*parameters, 1, 1))

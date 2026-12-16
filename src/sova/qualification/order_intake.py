@@ -264,11 +264,11 @@ class PostgresOrderIntake:
             self._configure_transaction(conn, read_only=False)
             # Take the same lock as the storage trigger in a separate statement.
             # The subsequent read gets a new snapshot after any earlier insert commits.
-            _, row_security = conn.execute(
-                f"SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s)),{_RLS_ACTIVE}", self.scope
+            _, allowed = conn.execute(f"""SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s)),
+                {_RLS_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)""", (*self.scope, *self.scope)
             ).fetchone()
-            if not row_security:
-                raise psycopg.errors.InsufficientPrivilege("Order intake row security must be active")
+            if not allowed:
+                raise psycopg.errors.InsufficientPrivilege("Active row security and a registered intake login are required")
             identity = (*self.scope, intent.customer, intent.idempotency_key)
             row = conn.execute("SELECT " + _FIELDS + ",clock_timestamp() FROM sova_order_intake.orders "
                 "WHERE (tenant_id,run_id,customer,idempotency_key)=(%s,%s,%s,%s)"
