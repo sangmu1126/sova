@@ -77,7 +77,7 @@ try {
       const wallTime = Date.now();
       const monotonicTime = performance.now.bind(performance);
       Date.now = () => wallTime;
-      Object.defineProperty(performance, "now", { value: () => monotonicTime() + 20000 });
+      Object.defineProperty(performance, "now", { configurable: true, value: () => monotonicTime() + 20000 });
     });
     await program.getByText(/현재 근거 미확인/).waitFor({ timeout: 2500 });
     if (await program.getByLabel("동일 실행 검증").count())
@@ -117,8 +117,9 @@ try {
     mobile_receipt_wraps: true, current_evidence_expires_with_frozen_wall_clock: true,
     recorded_receipt_retained_after_expiry: true, prom_samples_read_over_authenticated_api: true,
     operational_samples_expire_with_frozen_wall_clock: true, authorizes_execution: false }));
-} catch {
-  await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors }), { mode: 0o600 });
+} catch (error) {
+  const errorKind = error?.name === "TimeoutError" ? "timeout" : "browser_step_failed";
+  await writeFile(join(config.directory, "failure.json"), JSON.stringify({ phase, browser_errors: browserErrors, error_kind: errorKind }), { mode: 0o600 });
   process.exitCode = 1;
 } finally {
   await browser.close();
