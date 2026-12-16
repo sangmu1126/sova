@@ -979,6 +979,13 @@ def test_native_readiness_compares_signed_ai_receipts_to_exact_database_attempts
         registry.publish(VerifierTrustChange(tenant, app, 2, replace(quality_trust, revoked=True), "requester", "approver",
                                             "Withdraw model evaluation trust", datetime.now(UTC), expires))
         assert current_quality()["result"] == "unknown"
+        if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+            from qualification_private_files import private_file
+
+            private_file(Path(directory) / f"model-quality-{assessment}.json", json.dumps({
+                "result": awarded["result"], "summary": awarded["proof"]["ai_quality_evidence"],
+                "wrong_dispatch_refused": True, "revoked_signer_hidden": True, "authorizes_execution": False,
+            }, sort_keys=True))
 
 
 def test_native_readiness_checks_client_receipts_against_the_registered_budget(service):

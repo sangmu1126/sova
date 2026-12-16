@@ -1241,7 +1241,15 @@ def main(argv=None):
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
-            report["passed"] = (counts["tests"] == 11 and counts["skipped"] == 0
+            quality_results = {}
+            for label, decision, correct, latency in (("pass", "pass", 1, 125), ("wrong-output", "fail", 0, 125),
+                                                       ("latency", "fail", 1, 5001)):
+                raw = (output / f"model-quality-{label}.json").read_bytes()
+                if json.loads(raw) == {"result": decision, "summary": {"cases": 1, "correct": correct, "longest_case_ms": latency},
+                                       "wrong_dispatch_refused": True, "revoked_signer_hidden": True, "authorizes_execution": False}:
+                    quality_results[label] = sha256(raw).hexdigest()
+            report["program_model_quality_results"] = quality_results
+            report["passed"] = (counts["tests"] == 13 and counts["skipped"] == 0 and len(quality_results) == 3
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["workload_profile_sha256"] == profile["sha256"]
                                 and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]
