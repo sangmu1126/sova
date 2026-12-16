@@ -257,8 +257,9 @@ class TrialConfig:
         self.source_digest = "sha256:" + sha256(json.dumps(hashes_by_path, sort_keys=True).encode()).hexdigest()
 
     def enable_direct_replication(self):
-        if self.name != f"sova-aws-gcp-{self.run_id}" or self.replication_trial:
-            raise ValueError("Direct replication requires the fresh AWS and GCP trial pair")
+        allowed = {f"sova-{scope}-{self.run_id}" for scope in ("aws-gcp", "aws-linux")}
+        if self.name not in allowed or self.replication_trial:
+            raise ValueError("Direct replication requires a fresh pair with isolated VM peer relays")
         self.replication_trial = True
         self.direct_replication_passwords = {side: secrets.token_urlsafe(40) for side in ("source", "target")}
 
