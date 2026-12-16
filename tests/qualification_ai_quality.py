@@ -25,7 +25,7 @@ from sova.service.operational_reads import OperationalReadModels
 
 
 class LocalModelQualityRun:
-    def __init__(self, connect, scope, route, cases, *, minimum_correct, group_thresholds=None):
+    def __init__(self, connect, scope, route, cases, *, minimum_correct, group_thresholds=None, maximum_case_ms=10_000):
         tenant, application, environment = scope.tenant_id, scope.application_id, scope.environment_id
         self.control = ControlPlane(connect, settings=None, clock=lambda: datetime.now(UTC))
         self.target = ResourceScope(tenant, application, environment, "orders")
@@ -38,7 +38,7 @@ class LocalModelQualityRun:
             | ({"groups": [locale, f"{locale}-{label}"]} if group_thresholds else {})
             for locale, text, label in cases]}
         self.policy = {"suite_sha256": sha256(canonical_json(self.suite, limit=65536).encode()).hexdigest(),
-                       "minimum_correct": minimum_correct, "maximum_case_ms": 10000}
+                       "minimum_correct": minimum_correct, "maximum_case_ms": maximum_case_ms}
         if group_thresholds:
             self.policy["minimum_correct_by_group"] = group_thresholds
         contract = example_service_contract().document
@@ -82,20 +82,23 @@ class LocalModelQualityRun:
         dispatch = assessment["dispatch"]
         end = datetime.fromisoformat(dispatch["last_validated_at"])
         expiry = ai_dispatch_evidence.expiry(dispatch, self.program, self.dispatch)
-        ai_quality_evidence.check_observation(assessment, self.policy, self.dispatch, self.program, observed_at=end, valid_until=expiry)
+        disposition = ai_quality_evidence.verdict(assessment, self.policy, self.dispatch, self.program,
+                                                  observed_at=end, valid_until=expiry)
         tenant, application = self.target.tenant_id, self.target.application_id
         attestor = Principal("quality-attestor", tenant, frozenset({Role.ATTESTOR}))
         for channel, observation in ((ai_dispatch_evidence, dispatch), (ai_quality_evidence, assessment)):
             signer, test = self.producers[channel]
             artifact = bind_program_observation(self.program, self.contract.fingerprint, test.obligation_id, observation, run=self.run)
+            result = disposition if channel is ai_quality_evidence else VerificationResult.PASS
             evidence = EvidenceRecord(test.verifier_version + "-result", test.obligation_id, test.scope, self.program.revisions,
-                test.verifier_version, end, expiry, VerificationResult.PASS, channel.METHOD,
+                test.verifier_version, end, expiry, result, channel.METHOD,
                 sha256(observation_text(artifact).encode()).hexdigest())
             self.control.publish_migration_observation(attestor, application, self.readers,
                 {"envelope": signer.sign(evidence, issued_at=end).document, "artifact": artifact})
         readback = self.control.migration_readiness(Principal("quality-reader", tenant, frozenset({Role.AUDITOR})),
                                                    application, self.readers)["report"]
         row = next(row for area in readback["areas"] for row in area["requirements"] if row["id"] == ai_quality_evidence.OBLIGATION)
-        assert row["result"] == "pass" and readback["execution_authorized"] is False
+        assert row["result"] == disposition.value.lower() and readback["execution_authorized"] is False
         return row["proof"]["ai_quality_evidence"] | {"program_sha256": self.program.fingerprint,
-               "provider_receipt_sha256": dispatch["receipt_set_sha256"], "verified_group_count": len(assessment.get("groups", {}))}
+               "provider_receipt_sha256": dispatch["receipt_set_sha256"], "verified_group_count": len(assessment.get("groups", {})),
+               "verification_result": row["result"]}

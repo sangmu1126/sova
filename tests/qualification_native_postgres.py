@@ -313,7 +313,7 @@ def main(argv=None):
     parser.add_argument("--scanner-order-harbor", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
     parser.add_argument("--local-model-config", type=Path)
-    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54"))
+    parser.add_argument("--local-model-quality", choices=("english-six", "multilingual-54", "latency-block-54"))
     parser.add_argument("--audit-age", type=Path)
     parser.add_argument("--audit-age-sha256")
     parser.add_argument("--audit-age-keygen-sha256")
@@ -603,8 +603,7 @@ def main(argv=None):
             selector += f" or (test_local_model_quality and {args.local_model_quality})"
             suite_timeout = 720
             suite_env["SOVA_TEST_LOCAL_MODEL_QUALITY"] = "1"
-            if args.local_model_quality == "multilingual-54":
-                suite_env["SOVA_TEST_LOCAL_MODEL_MULTILINGUAL"] = "1"
+            suite_env["SOVA_TEST_LOCAL_MODEL_QUALITY_PROFILE"] = args.local_model_quality
     elif args.suite == "core":
         tests, selector, suite_timeout = CORE_TESTS, None, 480
     elif args.suite == "plan-evidence":
@@ -1281,9 +1280,11 @@ def main(argv=None):
                     report["local_model_classification_sha256"] = sha256(assessment.read_bytes()).hexdigest()
                     classified = json.loads(assessment.read_bytes())
                     proof = classified.get("same_run_quality_evidence") or {}
-                    expected_samples, expected_groups = (54, 12) if args.local_model_quality == "multilingual-54" else (6, 0)
+                    expected_samples, expected_groups = (6, 0) if args.local_model_quality == "english-six" else (54, 12)
+                    expected_quality = "fail" if args.local_model_quality == "latency-block-54" else "pass"
                     report["passed"] = (report["passed"] and proof.get("cases") == expected_samples
                                         and proof.get("verified_group_count") == expected_groups
+                                        and proof.get("verification_result") == expected_quality
                                         and proof.get("correct") == classified.get("correct")
                                         and classified.get("customer_quality_qualified") is False)
         if args.suite == "ai-upgrade":

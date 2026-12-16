@@ -1008,7 +1008,7 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
 
 
 @pytest.mark.postgres_tls
-@pytest.mark.parametrize("profile", ["english-six", "multilingual-54"])
+@pytest.mark.parametrize("profile", ["english-six", "multilingual-54", "latency-block-54"])
 def test_local_model_quality_for_synthetic_ticket_classification(postgres_database, tmp_path, now, profile):
     from math import ceil
     import time
@@ -1018,8 +1018,9 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     config_path = os.environ.get("SOVA_TEST_LOCAL_MODEL_CONFIG")
     if not config_path or os.environ.get("SOVA_TEST_LOCAL_MODEL_QUALITY") != "1":
         pytest.skip("Opt in to quality evaluation with an isolated, run-owned local model")
-    multilingual = profile == "multilingual-54"
-    if multilingual != (os.environ.get("SOVA_TEST_LOCAL_MODEL_MULTILINGUAL") == "1"):
+    multilingual = profile != "english-six"
+    default = "multilingual-54" if os.environ.get("SOVA_TEST_LOCAL_MODEL_MULTILINGUAL") == "1" else "english-six"
+    if profile != os.environ.get("SOVA_TEST_LOCAL_MODEL_QUALITY_PROFILE", default):
         pytest.skip("Only the explicitly selected synthetic quality profile is qualified")
     config = json.loads(private_text(config_path))
     transport, provider = config["transport"], config.get("provider", "vllm")
@@ -1036,6 +1037,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     )
     prefix = "Classify the ticket as login, billing, or other. Reply with exactly one lowercase label. Ticket: "
     required_correct = 5
+    maximum_case_ms = 1 if profile == "latency-block-54" else 10_000
     thresholds = None
     if multilingual:
         from ai_quality_samples import MULTILINGUAL_TICKETS
@@ -1086,7 +1088,7 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         scope = _binding(document["routes"][0]).endpoint.scope
         enrolled_quality = LocalModelQualityRun(connect, scope, route,
             [(locale, prefix + text, label) for locale, text, label in cases],
-            minimum_correct=required_correct, group_thresholds=thresholds)
+            minimum_correct=required_correct, group_thresholds=thresholds, maximum_case_ms=maximum_case_ms)
         request_ids = enrolled_quality.request_ids
         for index, (locale, text, label) in enumerate(cases):
             case = f"ticket-{index + 1:02d}"
@@ -1117,12 +1119,12 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     by_locale = {locale: {label: sum(item["correct"] for item in results
                                     if item["locale"] == locale and item["expected_class"] == label)
                           for label in ("login", "billing", "other")} for locale in {case[0] for case in cases}}
-    accepted = all_returned and correct >= required_correct
+    accepted = all_returned and correct >= required_correct and max(row["elapsed_ms"] for row in outcomes) <= maximum_case_ms
     if multilingual:
         accepted &= all(sum(counts.values()) >= 15 and min(counts.values()) >= 4 for counts in by_locale.values())
     quality_proof = None
     quality_error = None
-    if accepted:
+    if all_returned:
         receipts = [ledger.read_receipt(scope, request_id) for request_id in request_ids]
         try:
             quality_proof = enrolled_quality.publish(receipts, outcomes)
@@ -1132,7 +1134,8 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         dest = Path(directory) / "local-model-classification.json"
         report = {"provider": provider, "profile": profile, "dataset_sha256": dataset,
                   "deployment_sha256": config["deployment_sha256"], "correct_by_locale_and_class": by_locale,
-                  "tested": len(cases), "correct": correct, "required_correct": required_correct, "customer_quality_qualified": False,
+                  "tested": len(cases), "correct": correct, "required_correct": required_correct,
+                  "maximum_case_ms": maximum_case_ms, "customer_quality_qualified": False,
                   "eligible_for_this_synthetic_task": accepted, "qualifies_residency": False, "cases": results,
                   "budget_excess_status": denied.status_code, "durable_reservations": len(stored),
                   "durable_validations": len(validations), "prompt_or_output_in_validation": False,
@@ -1150,7 +1153,11 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     assert "daily output reservation" in denied.text
     assert [row[0] for row in stored] == list(request_ids)
     assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget
-    assert accepted, "The registered local model did not meet this synthetic ticket task's threshold"
+    if profile == "latency-block-54":
+        assert not accepted and quality_proof["verification_result"] == "fail"
+        assert quality_proof["longest_case_ms"] > maximum_case_ms
+    else:
+        assert accepted and quality_proof["verification_result"] == "pass"
 
 
 def test_shared_application_reservation_does_not_replay_across_processes(postgres_database):
