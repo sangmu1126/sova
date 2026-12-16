@@ -343,6 +343,8 @@ def main(argv=None):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     pg, security_source, pool_source = checked_inputs(args)
+    source_paths = (repo / "src", security_source, *((pool_source,) if pool_source else ()))
+    sys.path[:0] = [str(path) for path in source_paths]
     linux_db = args.journey_linux_postgres
     linux_db_build = None
     if linux_db or args.journey_linux_postgres_build:
@@ -977,16 +979,7 @@ def main(argv=None):
                     )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
-                "PYTHONPATH": os.pathsep.join(
-                    map(
-                        str,
-                        (
-                            repo / "src",
-                            security_source,
-                            *((pool_source,) if pool_source else ()),
-                        ),
-                    )
-                ),
+                "PYTHONPATH": os.pathsep.join(map(str, source_paths)),
                 "SOVA_TEST_POSTGRES_DSN": servers["control"],
                 "SOVA_TEST_QUALIFICATION_ARTIFACTS": str(output),
             } | suite_env
