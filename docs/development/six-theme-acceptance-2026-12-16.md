@@ -398,3 +398,9 @@ AWS Price List에서 실제 두 실행 뒤 조회한 공개 요율과 원본 지
 같은 실행에서 수집한 관리 이벤트는 AWS 5건과 GCP 4건이었다. 실제 TLS 감사 원장에서 실행 시간과 등록 자원을 대조했고 두 수집기의 중복 삽입은 없었다. 감사 전체 범위는 `UNKNOWN`을 유지했다. `paired-measured-cloud-audit/report.json` SHA-256은 `7eb16b6a72b6113b9abefa2b598354f7ccfc79153990acd39910f4d35f06499f`다.
 
 `6634f57`의 실제 Keycloak·Chromium·TLS PostgreSQL 시험에서는 합성 비용으로 화면 표시를 별도 확인했다. AWS와 GCP의 두 추정값이 같은 실행의 관측과 함께 표시됐고 실제 청구액 미확인 문구와 전용 앱별 청구 자료도 구분해 읽혔다. 시험 2개와 콘솔 회귀 183개가 통과했고 운영 권한은 부여하지 않았다. 전체 기본 회귀는 3,269개 통과, 1,247개 제외였다. 전용 브라우저 인증 환경과 DB를 회수했다. `trial-cost-authenticated-browser/results/run.json`, `release-6634f57d-regression/pytest.log` SHA-256은 각각 `78e16caa8b3d5e5e99eb70d1517afe48d3908519b9a77a4cd5583bef96fa41e5`, `75c47815b5a62a5d21f343238d48f389790bdfae58a48a2c9460e9857dec39ee`다.
+
+## 실제 상담 첨부파일과 PostgreSQL 장애 복구
+
+`b77ef30`에서 Chromium, HAProxy, 실제 HTTPS 객체 저장소와 OpenBao, 독립 TLS PostgreSQL을 연결했다. 출발지 저장소를 사용할 수 없는 상태에서 목적지가 암호화한 첨부파일을 읽었다. 쓰기 정지 직전 파일은 전환에 포함됐고 복귀 후 파일 세 개와 선언한 테이블 일곱 개를 대조했다. 브라우저는 메시지 네 개를 중복 없이 표시했고 전환·복귀에서 재접속을 각각 2,055ms와 2,090ms에 관측했다. 세션 권한을 회수하자 로그인 상태가 정리됐다. 실제 제품 흐름 시험 한 건이 통과했고 TLS DB, 전용 객체 저장소와 볼륨을 제거했다. `production-attachment-and-db-recovery/encrypted-consultation/proof`의 `run.json`과 `encrypted-consultation-transition.json` SHA-256은 각각 `c9455627f3144fc8095f57973385af10e223e5732956956f96e4502e4dc85cba`, `81b3ea1012fd4bfa9abafe3a322c3b766dff178dbe7248c30b62bd0a3fda7b14`다.
+
+같은 고정본의 별도 PostgreSQL 동기 복제 시험에서는 전용 주 서버 장애 후 대기 서버로 복구했다. 성공 응답한 주문 32건을 모두 읽었고 중복 주문과 동시에 쓰기를 받는 서버는 관측되지 않았다. 시험이 기록한 복구 시간은 1.945초였다. 시험 한 건이 통과했다. `production-attachment-and-db-recovery/synchronous-recovery.log` SHA-256은 `11e5db649cf697bdaa0312967b46f30acc266aca6b1976208dc2b6335f671221`이다. 두 로컬 시험의 측정값은 고객의 통합 RTO나 브라우저 무중단 보장에 사용하지 않는다.
