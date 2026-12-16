@@ -1198,6 +1198,7 @@ def main(argv=None):
                 report["first_upload_failure_browser_sha256"] = sha256(failed_upload.read_bytes()).hexdigest()
                 browser_verified = (history["scoped_billing_visible"] is True and history["fixture_billing_exports"] is True
                                     and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True
+                                    and history["same_run_trial_cost_visible"] is True and history["fixture_trial_costs"] is True
                                     and history["bounded_client_completion_visible"] is True
                                     and failed_history["signed_first_upload_failure_visible"] is True
                                     and failed_history["bounded_client_completion_visible"] is False

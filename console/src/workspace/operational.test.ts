@@ -9,6 +9,7 @@ import { CostComparison, checkCostComparison } from "./CostComparison";
 import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
 import { CloudOperations } from "./CloudOperations";
+import { DirectCloudPanel } from "./DirectCloudPanel";
 import { checkOrderQueue, OrderQueue } from "./OrderQueue";
 
 it("keeps order queue counts out of expired and unverified views", () => {
@@ -512,6 +513,43 @@ describe("direct cloud observations", () => {
       },
     };
     expect(() => checkedObservations(foreign, "t", "a")).toThrow();
+  });
+
+  it("shows the measured trial estimate without treating it as billed cost or approval", () => {
+    const entry = {
+      ...make(),
+      cross_cloud: {
+        monitoring: { state: "unavailable" },
+        public_compute: { state: "unavailable" },
+        trial_cost: {
+          state: "fresh",
+          observed_at: "2026-12-04T01:00:00Z",
+          valid_until: "2026-12-05T01:00:00Z",
+          window_start: "2026-12-04T00:59:10Z",
+          window_end: "2026-12-04T00:59:40Z",
+          window_seconds: 30,
+          currency: "USD",
+          billed_cost_verified: false,
+          authorizes_execution: false,
+          providers: {
+            aws: { basis: "configured_footprint", estimate_usd: "0.00040001" },
+            gcp: { basis: "observed_footprint", estimate_usd: "0.00030002" },
+          },
+        },
+      },
+    };
+    const data = checkedObservations(entry, "t", "a").cross_cloud!;
+    const markup = renderToStaticMarkup(
+      createElement(DirectCloudPanel, {
+        data,
+        tick: Date.parse("2026-12-04T01:00:01Z"),
+      }),
+    );
+    expect(markup).toContain("실제 청구액 미확인");
+    expect(markup).toContain("0.00030002");
+    expect(markup).toContain("기동 중 조회한 자원 구성");
+    entry.cross_cloud.trial_cost.authorizes_execution = true;
+    expect(() => checkedObservations(entry, "t", "a")).toThrow();
   });
 });
 

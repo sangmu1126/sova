@@ -261,9 +261,25 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         "recurring": {key: {"amount": "1.25", **cost_source}
                       for key in ("storage", "network", "backup", "operations", "shared")},
     }))
+    monitoring = private_file(tmp_path / "cross-cloud-trial-observations.json", json.dumps({
+        "version": 1, "tenant_id": h.tenant, "application_id": h.app, "run_id": run["run_id"],
+        "observed_at": (at - timedelta(seconds=12)).isoformat(), "method": "otel_client_sdk", "workload_digest": "a" * 64,
+        "unreconciled_attempts": 0, "write_windows_ms": {"forward": 250},
+        "windows": [{"provider": provider, "kind": "health", "phase": "baseline", "attempts": 1, "responses": 1,
+                     "http_5xx": 0, "transport_failures": 0, "response_p95_ms": 15} for provider in ("aws", "gcp")],
+    }))
+    trial_cost = private_file(tmp_path / "cross-cloud-trial-costs.json", json.dumps({
+        "version": 1, "tenant_id": h.tenant, "application_id": h.app, "run_id": run["run_id"], "currency": "USD",
+        "observed_at": at.isoformat(), "monitoring_sha256": hashlib.sha256(monitoring.read_bytes()).hexdigest(),
+        "trial_receipt_sha256": "e" * 64, "window_start": (at - timedelta(seconds=60)).isoformat(),
+        "window_end": (at - timedelta(seconds=5)).isoformat(), "window_seconds": 55,
+        "providers": {"aws": {"basis": "configured_footprint", "estimate_usd": "0.00040001"},
+                      "gcp": {"basis": "observed_footprint", "estimate_usd": "0.00030002"}},
+    }))
     registration = private_file(tmp_path / "observations.json", json.dumps({"version": 1, "applications": [{
         "tenant_id": h.tenant, "application_id": h.app, "health": None, "cost": None,
-        "cross_cloud": {"run_id": run["run_id"], "monitoring_file": None, "pricing_file": str(pricing)},
+        "cross_cloud": {"run_id": run["run_id"], "monitoring_file": str(monitoring), "pricing_file": str(pricing),
+                        "trial_cost": {"file": str(trial_cost), "record_sha256": hashlib.sha256(trial_cost.read_bytes()).hexdigest()}},
         "focus_billing": scoped_billing_projections(tmp_path, (h.tenant, h.app), at, until),
         "onprem_tco": {"file": str(onprem), "environment_id": "onprem",
                        "record_sha256": hashlib.sha256(onprem.read_bytes()).hexdigest()},
@@ -312,13 +328,14 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["unbound_evidence_reason_visible"]
             assert report["billing_http_status"] == 200 and report["scoped_billing_visible"]
             assert report["provider_rate_capture_visible"] is True
+            assert report["same_run_trial_cost_visible"] is True
             assert report["onprem_metered_estimate_visible"] is True
             assert report["onprem_meter_window_visible"] is True
             assert report["harbor_scoped_readback_visible"] is True
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
-                          fixture_onprem_meter=True, fixture_harbor_proofs=True, fixture_service_level=True,
+                          fixture_trial_costs=True, fixture_onprem_meter=True, fixture_harbor_proofs=True, fixture_service_level=True,
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())
             (visible / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     finally:

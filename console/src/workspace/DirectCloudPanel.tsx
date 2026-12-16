@@ -32,6 +32,15 @@ type Rate = {
   source_url: string;
   freshness?: Frame;
 };
+type TrialCost = Frame & {
+  currency?: "USD";
+  window_start?: string;
+  window_end?: string;
+  window_seconds?: number;
+  billed_cost_verified?: false;
+  authorizes_execution?: false;
+  providers?: Record<Provider, { basis: string; estimate_usd: string }>;
+};
 export type DirectCloud = {
   monitoring: Frame & {
     windows?: Window[];
@@ -40,6 +49,7 @@ export type DirectCloud = {
   public_compute: Frame & { hours?: number; rates?: Rate[] };
   periodic?: PeriodicFrame;
   billing?: BillingFrame;
+  trial_cost?: TrialCost;
 };
 
 const providers: Record<Provider, string> = {
@@ -62,6 +72,11 @@ const sources: Record<RateProvider, string> = {
     "https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices",
 };
 const rows = Object.keys(providers) as Provider[];
+const costBases = { aws: "configured_footprint", gcp: "observed_footprint" };
+const costBasisLabels = {
+  aws: "등록된 자원 구성",
+  gcp: "기동 중 조회한 자원 구성",
+};
 const validState = (frame?: Frame) =>
   frame &&
   ["fresh", "historical", "unavailable"].includes(frame.state) &&
@@ -69,6 +84,39 @@ const validState = (frame?: Frame) =>
     (Number.isFinite(Date.parse(frame.observed_at || "")) &&
       Date.parse(frame.valid_until || "") >
         Date.parse(frame.observed_at || "")));
+
+function validTrialCost(trial: TrialCost) {
+  if (!validState(trial)) return false;
+  if (trial.state === "unavailable") return trial.providers === undefined;
+  const { window_start, window_end, window_seconds, observed_at } = trial;
+  const start = Date.parse(window_start || "");
+  const end = Date.parse(window_end || "");
+  const amounts = trial.providers;
+  return (
+    trial.currency === "USD" &&
+    trial.billed_cost_verified === false &&
+    trial.authorizes_execution === false &&
+    typeof window_seconds === "number" &&
+    Number.isSafeInteger(window_seconds) &&
+    window_seconds >= 1 &&
+    window_seconds <= 7200 &&
+    start < end &&
+    end <= Date.parse(observed_at || "") &&
+    amounts &&
+    Object.keys(amounts).length === 2 &&
+    rows.every((provider) => {
+      const line = amounts[provider];
+      return (
+        line &&
+        Object.keys(line).length === 2 &&
+        line.basis === costBases[provider] &&
+        typeof line.estimate_usd === "string" &&
+        /^[0-9]{1,3}\.[0-9]{8}$/.test(line.estimate_usd) &&
+        Number(line.estimate_usd) > 0
+      );
+    })
+  );
+}
 
 export function checkDirectCloud(input: unknown): DirectCloud {
   const value = input as DirectCloud;
@@ -131,6 +179,8 @@ export function checkDirectCloud(input: unknown): DirectCloud {
       (!validState(value.billing) || !checkBilling(value.billing)))
   )
     throw new Error("주기 관측·청구 귀속 기록을 확인하지 못했습니다.");
+  if (value.trial_cost !== undefined && !validTrialCost(value.trial_cost))
+    throw new Error("같은 이전 실행의 비용 추정치를 확인하지 못했습니다.");
   return value;
 }
 
@@ -165,6 +215,7 @@ export function DirectCloudPanel({
     observed: windows.filter((w) => w.kind === "orders" && w.phase === phase),
   }));
   const pauses = monitoring.write_windows_ms || {};
+  const trialCost = data.trial_cost;
 
   return (
     <section aria-label="클라우드 횡단 관측">
@@ -239,6 +290,39 @@ export function DirectCloudPanel({
             ? "미확인"
             : `${(pauses.failback / 1000).toFixed(2)}초`}
         </p>
+      )}
+      {trialCost && (
+        <section aria-label="이전 시험 비용 추정">
+          <h3>이전 시험 비용 추정 · {state(trialCost, tick)}</h3>
+          {trialCost.state === "unavailable" ? (
+            <p>같은 실행에서 등록한 비용 근거를 확인하지 못했습니다.</p>
+          ) : (
+            <>
+              <p>
+                시험 시작부터 정리까지 {trialCost.window_seconds}초 · 공개 단가
+                기준 · 실제 청구액 미확인
+              </p>
+              <table className="workspace-observations-table">
+                <thead>
+                  <tr>
+                    <th>환경</th>
+                    <th>산정 범위</th>
+                    <th>추정 USD</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((provider) => (
+                    <tr key={provider}>
+                      <td>{providers[provider]}</td>
+                      <td>{costBasisLabels[provider]}</td>
+                      <td>{trialCost.providers?.[provider].estimate_usd}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </section>
       )}
       <h3>서울 VM 공개 단가</h3>
       <p>

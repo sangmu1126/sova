@@ -47,6 +47,14 @@ try {
   const billingResponse = await billing;
   const billingBody = await billingResponse.text();
   const operational = JSON.parse(billingBody);
+  const trial = operational.cross_cloud?.trial_cost;
+  if (trial?.currency !== "USD" || trial.billed_cost_verified !== false || trial.authorizes_execution !== false ||
+      trial.window_seconds !== 55 || trial.providers.aws.estimate_usd !== "0.00040001" ||
+      trial.providers.gcp.estimate_usd !== "0.00030002" || "trial_receipt_sha256" in trial || "monitoring_sha256" in trial)
+    throw new Error("The trial estimate is missing or exposing unapproved fields");
+  const trialCosts = page.getByRole("region", { name: "이전 시험 비용 추정", exact: true });
+  await trialCosts.getByText("0.00030002", { exact: true }).waitFor();
+  await trialCosts.getByText(/실제 청구액 미확인/).waitFor();
   const focus = operational.focus_billing;
   if (billingResponse.status() !== 200 || focus?.complete_invoice !== false ||
       focus.comparison_authorized !== false || focus.authorizes_execution !== false ||
@@ -184,6 +192,7 @@ try {
     readiness_http_status: readinessResponse.status(), signed_readiness_visible: true, artifact_digest_visible: true,
     bounded_client_completion_visible: !c.firstUploadOverage, signed_first_upload_failure_visible: c.firstUploadOverage,
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
+    same_run_trial_cost_visible: true,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,
     harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
