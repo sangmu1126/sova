@@ -846,11 +846,13 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         copyfile(ca, events_dir / "intake-ca.pem")
     linux_clock_evidence = None
     linux_cpu_evidence = []
-    native_cpu = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPU")
+    reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
+    native_cpus = []
     native_affinity = None
-    if native_cpu is not None:
+    if reserved_cpus is not None:
         assert separate_client and sys.platform == "linux" and not linux_image
-        native_cpu = int(native_cpu)
+        native_cpus = [int(cpu) for cpu in reserved_cpus.split(",")]
+        assert native_cpus == sorted(set(native_cpus)) and 1 <= len(native_cpus) <= client_count
 
     def while_fenced(step):
         if step == ("apply_final_changes" if independent else "copy_content"):
@@ -908,8 +910,6 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
-        if native_cpu is not None:
-            body["reserved_native_cpu"] = native_cpu
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -929,7 +929,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=log, text=True)
                 clients.callback(stop_dispatcher, proc)
                 children.append((proc, output_file))
-                proc.stdin.write(json.dumps(body | {"shard": shard, "client_count": client_count}))
+                request = body | {"shard": shard, "client_count": client_count}
+                if native_cpus:
+                    request["reserved_native_cpu"] = native_cpus[shard % len(native_cpus)]
+                proc.stdin.write(json.dumps(request))
                 proc.stdin.close()
             readiness = time.monotonic() + (12 if linux_image else 8)
             ready_files = [events_dir / f"client-{shard}.ready" for shard in range(client_count)]
@@ -949,7 +952,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 for shard, (low, high) in enumerate(before_offsets):
                     release(f"start-{shard}.monotonic", (host_start + (low + high) // 2) / 1e9)
             else:
-                if native_cpu is not None:
+                if native_cpus:
                     native_affinity = {"server": sorted(os.sched_getaffinity(0)), "clients": [
                         json.loads(ready.read_text()) for ready in ready_files
                     ]}
