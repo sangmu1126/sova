@@ -450,7 +450,7 @@ function aiDispatchEvidence(value: unknown) {
     typeof value.verified_requests === "number" &&
     Number.isSafeInteger(value.verified_requests) &&
     value.verified_requests >= 1 &&
-    value.verified_requests <= 16
+    value.verified_requests <= 64
   );
 }
 
@@ -461,7 +461,7 @@ function aiQualityEvidence(value: unknown) {
     typeof cases === "number" &&
     Number.isSafeInteger(cases) &&
     cases >= 1 &&
-    cases <= 16 &&
+    cases <= 64 &&
     typeof correct === "number" &&
     Number.isSafeInteger(correct) &&
     correct >= 1 &&
