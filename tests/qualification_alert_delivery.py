@@ -240,7 +240,6 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                                                              "producer.pem", "producer.key")},
                 **{collector_tls / ("metrics-collector." + suffix): "/tls/collector." + suffix for suffix in ("pem", "key")},
                 **{observer_tls / ("observer." + suffix): "/tls/observer." + suffix for suffix in ("pem", "key")},
-                **(observer_modules() if paired else {}),
             }) + mount(out, "/proof", readonly=False) + mount(exchange, "/exchange"), flags=("--entrypoint", "python3"))
             run("alertmanager", args.alertmanager, ["--config.file=/config/alertmanager.yml", "--storage.path=/state",
                 "--web.config.file=/config/web.yml", "--cluster.listen-address="], files({
@@ -304,7 +303,10 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
                     raise RuntimeError("Private Prometheus readiness timed out")
                 time.sleep(.25)
             if paired:
-                docker("exec", "-d", "-e", "PYTHONPATH=/product-src", receiver, "python3", "-c", READ_PAIR, json.dumps(reg))
+                run("query-observer", args.python, ["-c", READ_PAIR, json.dumps(reg)], files({
+                    tls / "ca.pem": "/tls/ca.pem", observer_tls / "observer.pem": "/tls/observer.pem",
+                    observer_tls / "observer.key": "/tls/observer.key", **observer_modules(),
+                }) + mount(out, "/proof", readonly=False), flags=("--entrypoint", "python3", "--env", "PYTHONPATH=/product-src"))
             result["unauthenticated_receiver"] = send("receiver", 9443, "alerts", "json", client="anonymous")
             result["wrong_receiver_identity"] = send("receiver", 9443, "alerts", "json")
             result["wrong_alertmanager_identity"] = send("alertmanager", 9093, "-/ready", "get")
@@ -436,7 +438,7 @@ def main(argv=None, *, capture_http=None, attachments=False, paired=False):
     finally:
         result["network_removed"] = docker("network", "inspect", owner, check=False).returncode != 0
         result["containers_removed"] = all(docker("inspect", result[role], check=False).returncode != 0
-            for role in (*images, "metrics-proxy", "receiver") if role in result)
+            for role in (*images, "metrics-proxy", "receiver", "query-observer") if role in result)
         (out / "qualification.json").write_text(json.dumps(result, indent=2) + "\n")
     assert result["network_removed"] and result["containers_removed"]
 
