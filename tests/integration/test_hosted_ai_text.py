@@ -1010,6 +1010,7 @@ def test_local_dispatch_reaches_the_registered_model_once(postgres_database, tmp
 @pytest.mark.postgres_tls
 @pytest.mark.parametrize("profile", ["english-six", "multilingual-54"])
 def test_local_model_quality_for_synthetic_ticket_classification(postgres_database, tmp_path, now, profile):
+    from math import ceil
     import time
 
     config_path = os.environ.get("SOVA_TEST_LOCAL_MODEL_CONFIG")
@@ -1057,10 +1058,13 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     def connect():
         return psycopg.connect(dsn, user=role)
 
-    local = HostedTextAI(str(path), ledger=PostgresAIDispatch(connect), clock=lambda: now)
+    ledger = PostgresAIDispatch(connect)
+    local = HostedTextAI(str(path), ledger=ledger, clock=lambda: now)
     actor = Principal("caller", tenant, frozenset({Role.AI_INVOKER}))
     url = f"/v1/tenants/{tenant}/applications/{APP}/environments/{ENV}/ai/{ROUTE}"
     results = []
+    outcomes = []
+    enrolled_quality = None
     rejection_reasons = {
         "Model did not return complete assistant text": "model_response_incomplete",
         "Bounded assistant text required": "model_response_empty",
@@ -1075,16 +1079,27 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
         assert registered.status_code == 200, registered.text
         route = registered.json()
         binding = {field: route[field] for field in ("deployment_revision", "policy_digest")}
+        request_ids = tuple(f"ticket-{index + 1:02d}" for index in range(len(cases)))
+        if not multilingual:
+            from qualification_ai_quality import LocalModelQualityRun
+            from sova.service.ai_text import _binding
+
+            scope = _binding(document["routes"][0]).endpoint.scope
+            enrolled_quality = LocalModelQualityRun(connect, scope, route,
+                [(prefix + text, label) for _, text, label in cases], minimum_correct=required_correct)
+            request_ids = enrolled_quality.request_ids
         for index, (locale, text, label) in enumerate(cases):
             case = f"ticket-{index + 1:02d}"
             start = time.monotonic()
             response = api.post(url, headers=headers,
-                                json=binding | {"request_id": case, "text": prefix + text})
+                                json=binding | {"request_id": request_ids[index], "text": prefix + text})
             ms = round((time.monotonic() - start) * 1000, 3)
             body = response.json()
             result = body.get("response", "").strip() if response.status_code == 200 else ""
             rejection = (None if response.status_code == 200
                          else rejection_reasons.get(body.get("error"), "other_redacted_failure"))
+            outcomes.append({"request_id": request_ids[index], "input_sha256": hashlib.sha256((prefix + text).encode()).hexdigest(),
+                             "output_sha256": hashlib.sha256(result.encode()).hexdigest(), "elapsed_ms": max(1, ceil(ms))})
             results.append({"case": case, "locale": locale, "expected_class": label,
                             "http_status": response.status_code, "elapsed_ms": ms, "rejection": rejection,
                             "correct": result == label, "valid_label": result in {"login", "billing", "other"}})
@@ -1105,6 +1120,14 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     accepted = all_returned and correct >= required_correct
     if multilingual:
         accepted &= all(sum(counts.values()) >= 15 and min(counts.values()) >= 4 for counts in by_locale.values())
+    quality_proof = None
+    quality_error = None
+    if enrolled_quality is not None and accepted:
+        receipts = [ledger.read_receipt(scope, request_id) for request_id in request_ids]
+        try:
+            quality_proof = enrolled_quality.publish(receipts, outcomes)
+        except ContractError as error:
+            quality_error = str(error)
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         dest = Path(directory) / "local-model-classification.json"
         report = {"provider": provider, "profile": profile, "dataset_sha256": dataset,
@@ -1113,15 +1136,17 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
                   "eligible_for_this_synthetic_task": accepted, "qualifies_residency": False, "cases": results,
                   "budget_excess_status": denied.status_code, "durable_reservations": len(stored),
                   "durable_validations": len(validations), "prompt_or_output_in_validation": False,
+                  "same_run_quality_evidence": quality_proof, "same_run_quality_error": quality_error,
                   "daily_output_token_budget": token_budget,
                   "reserved_output_tokens": sum(row[1]["reserved_output_tokens"] for row in stored)}
         with os.fdopen(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             json.dump(report, file, indent=2)
             file.write("\n")
     assert all(text not in repr(stored) for _, text, _ in cases)
-    assert validations == [(item["case"], True, {}) for item in results if item["http_status"] == 200]
+    assert validations == [(request_ids[index], True, {}) for index, item in enumerate(results) if item["http_status"] == 200]
     assert denied.status_code == 422
     assert all_returned, [item["rejection"] for item in results if item["rejection"]]
+    assert enrolled_quality is None or quality_proof is not None, quality_error
     assert "daily output reservation" in denied.text
     assert [row[0] for row in stored] == [item["case"] for item in results]
     assert sum(row[1]["reserved_output_tokens"] for row in stored) == token_budget
