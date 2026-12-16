@@ -1,7 +1,7 @@
 """Qualify an owned EC2 and independent local Linux VM through private peer relays."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
@@ -16,7 +16,7 @@ from tempfile import mkdtemp
 from uuid import uuid4
 
 from aws_direct_trial import ACCOUNT, REGION, AWSPeer, aws_trial_role_lock
-from gcp_rke2_canary import TrialConfig, reserve, vm_ssh, vm_workload
+from gcp_rke2_canary import TENANT, TrialConfig, reserve, vm_ssh, vm_workload
 from gcp_trial_source import save
 from qualify_gcp_rke2 import confirm_private_peer, interrupted, perform
 from sova.adapters.kubernetes.https import private_text
@@ -122,11 +122,12 @@ def reconcile_aws(directory, profile, report):
         report["aws_key_absent"] = retire_workspace_access_key(directory / "aws-ssh")
 
 
-def run(directory, profile, *, preflight_only, allow_temporary_role):
+def run(directory, profile, *, preflight_only, allow_temporary_role, intake_postgres=None, measure=False):
     directory.mkdir(mode=0o700)
     report = {"scope": SCOPE, "schema_version": 1, "run_id": uuid4().hex[:12], "aws_account": ACCOUNT,
               "aws_region": REGION, "started_at": datetime.now(UTC).isoformat(), "strategy": "snapshot-cdc",
               "steps": [], "checks": {}, "http_checks": {}, "http_refusals": {}, "passed": False,
+              "durable_intake_requested": intake_postgres is not None,
               "aws_provisioning_started": False, "production_cutover": False, "continuous_service_qualified": False}
     receipt = directory / "result.json"
 
@@ -138,7 +139,14 @@ def run(directory, profile, *, preflight_only, allow_temporary_role):
         config = TrialConfig(directory, report["run_id"], scope="aws-linux")
         config.enable_direct_replication()
         report["workload_bundle"] = config.source_digest
-        with lima_workload(config, report):
+        with ExitStack() as local:
+            local.enter_context(lima_workload(config, report))
+            continuity = None
+            if intake_postgres is not None:
+                from direct_cloud_intake import owned_cloud_intake
+
+                continuity = local.enter_context(owned_cloud_intake(config, intake_postgres, report))
+                report["durable_intake_ready_before_aws"] = True
             checkpoint()
             if not preflight_only:
                 aws_port, = reserve(1)
@@ -163,12 +171,26 @@ def run(directory, profile, *, preflight_only, allow_temporary_role):
                         report["aws_instance"] = instance
                         with aws.workload(config, "source", instance, endpoint, aws_port):
                             confirm_private_peer(config, "source", config.source_digest)
-                            perform(config, config.source_digest, report, providers=("aws", "onprem-linux"),
-                                    strict_http=True, checkpoint=checkpoint)
+                            providers = ("aws", "onprem-linux")
+                            monitor = None
+                            if measure:
+                                from direct_cloud_monitor import DirectCloudMonitor
+
+                                monitor = DirectCloudMonitor(tenant=TENANT, application=config.application,
+                                    run_id=config.run_id, providers=providers, bundle=config.source_digest)
+                            try:
+                                perform(config, config.source_digest, report, providers=providers, strict_http=True,
+                                        monitor=monitor, checkpoint=checkpoint, continuity=continuity)
+                            finally:
+                                if monitor is not None:
+                                    save(directory / "monitoring.json", monitor.snapshot(
+                                        report.get("observed_write_gate_window_ms", {})))
                         report["business_verified"] = True
                     finally:
                         reconcile_aws(directory, profile, report)
                         checkpoint()
+        if continuity is not None and not all(report["durable_intake_local_control"].values()):
+            raise RuntimeError("The separate intake database or its access fixture did not retire cleanly")
         report["passed"] = report["local_target_removed"] and (preflight_only or (
             report["business_verified"] and report["aws_cleanup_verified"] and report["aws_key_absent"]))
     except Exception as error:
@@ -203,7 +225,22 @@ def main():
     mode.add_argument("--execute-owned-trial", action="store_true")
     mode.add_argument("--cleanup-aws-only", action="store_true")
     parser.add_argument("--allow-temporary-eice-role", action="store_true")
+    parser.add_argument("--measure", action="store_true", help="Capture private OTel client measurements")
+    parser.add_argument("--intake-postgres-bin", type=Path, help="Pinned local PostgreSQL for live fenced order admission")
+    parser.add_argument("--intake-postgres-sha256")
+    parser.add_argument("--intake-initdb-sha256")
     args = parser.parse_args()
+    intake = (args.intake_postgres_bin, args.intake_postgres_sha256, args.intake_initdb_sha256)
+    intake_postgres = None
+    if any(intake):
+        if not all(intake) or args.cleanup_aws_only:
+            parser.error("Durable intake requires the full pinned PostgreSQL bundle")
+        from direct_cloud_intake import pinned_postgres
+
+        try:
+            intake_postgres = pinned_postgres(*intake)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
@@ -211,7 +248,8 @@ def main():
     if args.cleanup_aws_only:
         return 0 if cleanup_again(artifacts, args.aws_profile) else 1
     report = run(artifacts, args.aws_profile, preflight_only=args.preflight_only,
-                 allow_temporary_role=args.allow_temporary_eice_role)
+                 allow_temporary_role=args.allow_temporary_eice_role, intake_postgres=intake_postgres,
+                 measure=args.measure)
     print(json.dumps({"passed": report["passed"], "preflight_only": args.preflight_only,
                       "local_target_removed": report["local_target_removed"], "steps": len(report["steps"])}))
     return 0 if report["passed"] else 1

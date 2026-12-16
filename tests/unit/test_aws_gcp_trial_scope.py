@@ -1,7 +1,7 @@
 """Provider boundaries for the disposable direct cloud qualification."""
 
 from base64 import b64encode
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from importlib import import_module
 import json
 import os
@@ -104,6 +104,75 @@ def test_cloud_intake_entrypoint_imports_without_pytest_fixture_modules():
     result = subprocess.run([sys.executable, "-c", "from direct_cloud_intake import pinned_postgres"],
                             env=environment, cwd=root, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("intake_ready", (True, False))
+def test_aws_linux_trial_requires_independent_durable_intake_before_cloud_provisioning(
+        runner, tmp_path, monkeypatch, intake_ready):
+    module = import_module("qualify_aws_linux_vm")
+    events = []
+    continuity = object()
+    config = SimpleNamespace(run_id="123456789abc", ports={"service": 6060}, source_digest="fixture-image",
+                             enable_direct_replication=lambda: None)
+
+    @contextmanager
+    def local(_config, report):
+        events.append("linux-ready")
+        try:
+            yield
+        finally:
+            report["local_target_removed"] = True
+            events.append("linux-retired")
+
+    @contextmanager
+    def intake(_config, pg, report):
+        assert pg == tmp_path
+        if not intake_ready:
+            raise RuntimeError("intake is unavailable")
+        events.append("intake-ready")
+        try:
+            yield continuity
+        finally:
+            report["durable_intake_local_control"] = {"database_stopped": True, "files_removed": True}
+            events.append("intake-retired")
+
+    def provision(_image):
+        events.append("aws-provisioning")
+        return "instance", "endpoint"
+
+    def verify(_config, _digest, report, **args):
+        assert args["continuity"] is continuity and args["providers"] == ("aws", "onprem-linux")
+        assert report["durable_intake_ready_before_aws"]
+        events.append("workflow")
+
+    def cleanup(_directory, _profile, report):
+        report.update(aws_cleanup_verified=True, aws_key_absent=True)
+        events.append("aws-retired")
+
+    aws = SimpleNamespace(preflight=lambda: object(), inventory=lambda: {}, get_eice_role=lambda: object(),
+                          provision=provision, workload=lambda *_: nullcontext())
+    monkeypatch.setattr(module, "TrialConfig", lambda *_, **__: config)
+    monkeypatch.setattr(module, "reserve", lambda _: (6061,))
+    monkeypatch.setattr(module, "lima_workload", local)
+    monkeypatch.setattr("direct_cloud_intake.owned_cloud_intake", intake)
+    monkeypatch.setattr(module, "aws_trial_role_lock", nullcontext)
+    monkeypatch.setattr(module, "AWSPeer", lambda *_: aws if intake_ready else pytest.fail("AWS client created"))
+    monkeypatch.setattr(module, "confirm_private_peer", lambda *_: None)
+    monkeypatch.setattr(module, "perform", verify)
+    monkeypatch.setattr(module, "reconcile_aws", cleanup)
+
+    directory = tmp_path / "owned"
+    options = {"preflight_only": False, "allow_temporary_role": True, "intake_postgres": tmp_path}
+    if intake_ready:
+        report = module.run(directory, "default", **options)
+        assert report["passed"] and not report["continuous_service_qualified"]
+        assert events == ["linux-ready", "intake-ready", "aws-provisioning", "workflow", "aws-retired",
+                          "intake-retired", "linux-retired"]
+    else:
+        with pytest.raises(RuntimeError, match="intake is unavailable"):
+            module.run(directory, "default", **options)
+        assert events == ["linux-ready", "linux-retired"]
+        assert not json.loads((directory / "result.json").read_text())["aws_provisioning_started"]
 
 
 @pytest.mark.parametrize("observed_address", ["127.0.0.1", "0.0.0.0"])
