@@ -251,6 +251,8 @@ python -m sova.qualification measure-azure-vault-parity \
 
 `f82a115`에서 Azure ARM·Blob·Key Vault 합성 응답 시험 101개가 통과했다. 등록 리비전의 재생성, 이미지 변경·태그 단독·초기화 컨테이너 누락, 경로 변경, 권한 회수를 포함한다. 첫 시험에서는 기존 CLI의 시험 입력 생성기가 비어 있는 선택 필드를 추가해 기존 계약 검증에서 실패했다. 선택 필드를 생략한 기존 입력을 복구한 뒤 통과했다. Azure 계정 접속과 자원 생성은 없었다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/azure-container-revision-retry/results.xml`의 SHA-256은 `fbc17f91926076396b2a6d97de8c2c72830fb7678c4bc45c44626f71469cc800`이다.
 
+리비전 관측 전후에 Container Apps의 ingress 전체 설정을 비교한다. 가중치가 같아도 클라이언트 인증서 모드, IP 허용 규칙, 도메인이나 포트가 바뀌면 결과를 사용하지 않는다. 배치된 관리 환경·워크로드 프로필과 준비 상태도 함께 확인한다. 호스트명·IP 규칙·인증 설정 원문은 조회 결과에 넣지 않는다. 이 비교에는 다른 Azure 리소스의 인증 정책과 실제 요청 시험이 포함되지 않는다. [Container Apps ingress 계약](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/get?view=rest-resource-manager-containerapps-2025-07-01)
+
 ### 등록한 Cloud SQL for PostgreSQL의 보호 설정 조사
 
 `sova discover-gcp-cloud-sql --registration <파일> --registration-sha256 <해시>`는 한 프로젝트·리전·인스턴스의 설정을 읽는다. 비공개 JSON에는 `version: 1`, 네 식별자로 이뤄진 `scope`, `project`, `instance`, `region`, `private_network`, `valid_until`을 등록한다. `private_network`는 Private Services Access에서 사용하는 VPC 경로이며 Private Service Connect만 사용할 경우 null로 둔다. SHA-256은 정규화 JSON의 지문이다. 단기 Google Cloud 자격에 지정 인스턴스의 읽기 권한을 부여한다. [Cloud SQL 인스턴스 조회](https://docs.cloud.google.com/sql/docs/postgres/admin-api/rest/v1/instances/get)

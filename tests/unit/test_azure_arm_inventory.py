@@ -490,7 +490,8 @@ def test_optional_blob_inspection_is_a_typed_storage_account_setting(azure_scope
 
 
 @pytest.mark.parametrize("mode", ["observed", "omitted-status", "wrong-child", "recreated", "image-drift", "tag-only",
-                                  "sidecar-drift", "duplicate", "routing-drift", "revoked", "wrong-container-set"])
+                                  "sidecar-drift", "duplicate", "routing-drift", "revoked", "wrong-container-set",
+                                  "client-cert-drift", "ingress-address-drift", "routing-domain-drift", "environment-drift"])
 def test_container_revision_reads_exact_template_without_publishing_secrets(azure_scope, now, mode):
     from sova.interfaces.azure_inventory import decode_azure_arm_registration
 
@@ -505,6 +506,7 @@ def test_container_revision_reads_exact_template_without_publishing_secrets(azur
     binding = decode_azure_arm_registration(registration)
     assert binding.container_revision == AzureContainerRevision(name, created, (("orders", "a" * 64),), (("prepare", "b" * 64),))
     child = app.resource_id + "/revisions/" + name
+    response_changed = {"routing-drift", "client-cert-drift", "ingress-address-drift", "routing-domain-drift", "environment-drift"}
     requests, checks = [], []
 
     def authorize(*_):
@@ -523,6 +525,20 @@ def test_container_revision_reads_exact_template_without_publishing_secrets(azur
                                   "ingress": {"external": False, "allowInsecure": False,
                                               "traffic": [{"revisionName": name, "weight": weight}]}},
                 "latestRevisionName": name, "latestReadyRevisionName": name}}
+            properties = document["properties"]
+            properties["environmentId"] = app.resource_id + "/private-environment"
+            ingress = properties["configuration"]["ingress"]
+            ingress.update(clientCertificateMode="require", customDomains=[{"name": "private-domain.test"}],
+                           ipSecurityRestrictions=[{"name": "private-client", "ipAddressRange": "192.0.2.16/32", "action": "Allow"}])
+            if len(requests) == 3:
+                if mode == "client-cert-drift":
+                    ingress["clientCertificateMode"] = "ignore"
+                if mode == "ingress-address-drift":
+                    ingress["ipSecurityRestrictions"].clear()
+                if mode == "routing-domain-drift":
+                    ingress["customDomains"][0]["name"] = "other-domain.test"
+                if mode == "environment-drift":
+                    properties["environmentId"] = app.resource_id + "/other-environment"
         else:
             assert request.url.path == child
             orders = {"name": "orders", "image": "registry.example/orders@sha256:" + "a" * 64,
@@ -555,7 +571,7 @@ def test_container_revision_reads_exact_template_without_publishing_secrets(azur
     if mode not in {"observed", "omitted-status"}:
         with pytest.raises(ContractError):
             reader.collect("auditor", binding)
-        assert requests == [app.resource_id, child, app.resource_id][:3 if mode == "routing-drift" else 2]
+        assert requests == [app.resource_id, child, app.resource_id][:3 if mode in response_changed else 2]
         return
     report = reader.collect("auditor", binding)
     assert requests == [app.resource_id, child, app.resource_id]
@@ -565,3 +581,4 @@ def test_container_revision_reads_exact_template_without_publishing_secrets(azur
     assert facts["health_state"] == ("Healthy" if mode == "observed" else None)
     assert facts["runtime_images_verified"] is facts["request_path_verified"] is report["authorizes_execution"] is False
     assert "private-child" not in repr(report) and "private-parent" not in repr(report) and "registry.example" not in repr(report)
+    assert all(value not in repr(report) for value in ("private-environment", "private-domain.test", "192.0.2.16/32"))

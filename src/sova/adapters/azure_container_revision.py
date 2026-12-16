@@ -65,10 +65,15 @@ def container_app_route_snapshot(properties):
     ingress = configuration.get("ingress")
     if ingress is not None and type(ingress) is not dict:
         raise ContractError("Container Apps ingress readback is invalid")
-    route = None if ingress is None else {field: ingress.get(field) for field in ("external", "targetPort", "transport", "allowInsecure", "traffic")}
-    return canonical_json({"mode": configuration.get("activeRevisionsMode"), "ingress": route,
-                           "latest": properties.get("latestRevisionName"), "ready": properties.get("latestReadyRevisionName")},
-                          limit=32768)
+    # The full ingress stays private: controls such as mTLS, IP restrictions
+    # and custom domains can change independently of revision traffic weights.
+    return canonical_json({"ingress": ingress, "mode": configuration.get("activeRevisionsMode"),
+                           "max_inactive": configuration.get("maxInactiveRevisions"),
+                           "latest": properties.get("latestRevisionName"), "ready": properties.get("latestReadyRevisionName"),
+                           "environment": properties.get("environmentId"),
+                           "managed_environment": properties.get("managedEnvironmentId"),
+                           "workload_profile": properties.get("workloadProfileName"),
+                           "provisioning_state": properties.get("provisioningState")}, limit=32768)
 
 
 def _images(template, key):
