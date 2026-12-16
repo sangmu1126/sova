@@ -14,7 +14,7 @@ import json
 import ssl
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import urlopen
+from urllib.request import build_opener, HTTPSHandler, ProxyHandler, urlopen
 
 from aws_fixtures import http_marker
 import pytest
@@ -141,13 +141,28 @@ def test_public_alb_recovers_from_an_unavailable_backend_at_the_same_address(alb
 def test_a_url_map_switches_real_traffic_to_the_target(gcp_lb_pair):
     pair = gcp_lb_pair
     assert pair["tls"].check_hostname and pair["tls"].verify_mode == ssl.CERT_REQUIRED
+    direct = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()))
     with pytest.raises(URLError) as wrong_ca:
-        urlopen(pair["url"], timeout=10, context=ssl.create_default_context())
+        direct.open(pair["url"], timeout=10)
     assert isinstance(wrong_ca.value.reason, ssl.SSLCertVerificationError)
     route = UrlMapRoute(pair["rest"], url_map=pair["url_map"],
                         sides={SIDES[0]: pair["backends"]["src"],
                                SIDES[1]: pair["backends"]["tgt"]},
                         observe=observer(pair))
+    # A first good HTTPS response is weaker than the adapter's configured-route
+    # and six-response check. Let propagation settle without lowering that check.
+    deadline = time.monotonic() + 240
+    while True:
+        baseline = route.observe()
+        if baseline["route"] == SIDES[0]:
+            break
+        if baseline["configured"] != SIDES[0]:
+            declared = route._map()
+            matching_fields = sorted(key for key in declared if declared[key])
+            pytest.fail(f"Registered source URL-map shape differs: {matching_fields}")
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Initial HTTPS route did not settle: {baseline}")
+        time.sleep(5)
     started = datetime.now(UTC)
     switch_and_check(route)
     print(f"URL map served the new backend to the registered HTTPS probe after "

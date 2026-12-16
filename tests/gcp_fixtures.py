@@ -434,7 +434,7 @@ def gcp_lb_pair(gcp, gcp_rest):
     side; each side is a Cloud Run service reachable only through load
     balancers, answering with a run-unique token."""
     from aws_fixtures import http_marker, private_edge_certificate
-    from qualification_runtime import private_file
+    from qualification_private_files import private_file
 
     run, region = gcp["run"], gcp["region"]
     base = f"sova-test-{{}}-{run}-{suffix()}"
