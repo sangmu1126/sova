@@ -126,6 +126,21 @@ def test_a_corrupted_read_never_reaches_the_target():
     assert "pw-1" not in str(caught.value)
 
 
+@pytest.mark.parametrize("override", [
+    {"name": "projects/123/secrets/other/versions/7"},
+    {"name": "projects/another-project/secrets/db/versions/7"},
+    {"name": "projects/123/secrets/db/versions/latest"},
+    {"payload": {"data": "invalid,sensitive=", "dataCrc32c": "0"}},
+    {"payload": {"data": "cHctMQ==", "dataCrc32c": "sensitive"}},
+])
+def test_secret_response_has_exact_resource_version_and_sanitized_payload_errors(override):
+    answer = secret_answer(b"pw-1").json() | override
+    source = GcpSecretManagerSource(rest({("GET", SECRET + "db/versions/latest:access"): Response(200, answer)}))
+    with pytest.raises(ContractError) as caught:
+        source.current("db")
+    assert "sensitive" not in str(caught.value) and "pw-1" not in str(caught.value)
+
+
 def test_an_unreadable_source_says_so_without_the_providers_message():
     source = GcpSecretManagerSource(rest({("GET", SECRET): Response(403, {"error": {
         "status": "PERMISSION_DENIED", "message": "caller lacks access to db"}})}))
