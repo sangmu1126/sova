@@ -110,7 +110,9 @@ GCP 개인 프로젝트 활성 상태, Compute·IAP 활성화, 고정 Debian 이
 
 브라우저 검증기의 `--journey-online-cdc`는 개인 AWS EC2와 GCE를 같은 실행에 등록한 경우에도 사용할 수 있다. GCE의 PostgreSQL 구독자는 자기 VM의 루프백 중계로 AWS의 등록 DB에 연결한다. 구독자에 등록한 AWS CA와 인증서 이름을 검증하고, AWS 복제 역할의 자격은 전용 VM의 PostgreSQL만 읽을 수 있는 파일에 둔다. 인증과 계획 승인에는 기존 브라우저 경로를 사용한다. [PostgreSQL 구독 계약](https://www.postgresql.org/docs/17/sql-createsubscription.html) · [OpenSSH 루프백 포워딩](https://man.openbsd.org/ssh)
 
-이 시험은 승인 뒤 복제를 시작하고, AWS가 쓰기를 받을 때 발생한 주문 세 건이 GCE에 먼저 들어오는지 확인한다. 이어서 쓰기 권한 전환 중 새 주문을 접수하고, GCE가 쓰기를 받은 뒤 DB 영수증을 대조한다. 구독의 원본·TLS 연결과 시험 전용 출발지 복제 역할을 확인하고 구독·슬롯·발행의 부재를 재조회한다. 이 경로의 온라인 복제 방향은 AWS→GCP다. 양쪽 공급자의 실제 이전 결과와 고객 운영 인수는 검증 실행별 기록을 따른다.
+이 시험은 승인 뒤 복제를 시작하고, 출발지가 쓰기를 받을 때 발생한 주문 세 건이 목적지에 들어오는지 먼저 확인한다. 이어서 쓰기 권한 전환 중 새 주문을 접수하고, 목적지가 쓰기를 받은 뒤 DB 영수증을 대조한다. 구독의 원본·TLS 연결과 시험 전용 출발지 복제 역할을 확인하고 구독·슬롯·발행의 부재를 재조회한다. 등록된 두 방향의 지원과 실제 이전 결과는 실행별 증거를 따른다.
+
+12월 16일 `bf751e9`의 실제 AWS EC2→GCP Compute Engine 실행은 위 조건을 검증하고 안정화까지 마쳤다. GCE가 사설 TLS 구독으로 AWS에 연결했고 출발지의 복제 읽기 역할을 확인했다. 확정 주문 6건, 전송 실패와 미확정 주문은 각각 0건, HTTP 오류 응답은 1건이었다. 쓰기 정지 관측 상한은 하네스의 확인 구간을 포함해 30.714초였다. HAProxy를 재시작한 뒤 목적지 응답을 읽었다. AWS·GCP의 전용 자원과 접속 키, 시험 DB를 회수했다. `browser-online-aws-gcp-current/results`의 `run.json`과 `workspace-user-journey-complete.json` SHA-256은 각각 `15cf4d902dbd4990b94ae1d5837c3c80cbaec414ac3c0eeebfc84378d58e62df`, `da75f7ad2c271217097f56d61e957e6c9d5d3d845fe193fc49deea335d8b7892`다. [여섯 테마 검증 기록](six-theme-acceptance-2026-12-16.md#온라인-복제-이후-브라우저에서-출발지-복귀)
 
 ## 사설 관리형 DB 브라우저 검증
 
