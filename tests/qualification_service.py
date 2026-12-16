@@ -78,7 +78,8 @@ def observe_database_versions(business):
 
 
 class ServiceJourney:
-    def __init__(self, postgres_database, business, directory, *, observed_versions=None, forward_cdc=False, tenant=None):
+    def __init__(self, postgres_database, business, directory, *, observed_versions=None, forward_cdc=False, tenant=None,
+                 application=None):
         observed = observe_database_versions(business) if observed_versions is None else observed_versions
         if (not isinstance(observed, ObservedDatabaseVersions)
                 or (observed.source_database, observed.target_database) !=
@@ -91,6 +92,8 @@ class ServiceJourney:
         self.forward_cdc = forward_cdc
         data = example_service_contract().document
         data["metadata"]["tenant_id"] = self.tenant
+        if application is not None:
+            data["metadata"]["id"] = application
         local_budgets(data)  # generous test budgets; never a production SLO
         self.world = build_world(self.clock() - timedelta(seconds=1),
                                  contract=ServiceContract.from_document(data),

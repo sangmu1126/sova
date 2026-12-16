@@ -1,4 +1,4 @@
-"""Real PKCE/browser and isolated native database with synthetic observations and billing."""
+"""Real PKCE and native DB with fixture observations or pinned actual trial estimates."""
 
 import pytest
 from test_order_http_handoff import http_business as http_business  # noqa: F401
@@ -115,6 +115,34 @@ def register_harbor_browser_fixture(h, registrar, scope, issued_at, valid_until)
             "architecture": artifact.image_architecture, "index": artifact.image_index_digest}
 
 
+def measured_trial_cost(registration, fingerprint, now):
+    from hashlib import sha256
+    from pathlib import Path
+
+    from sova.adapters.kubernetes.https import private_text
+    from sova.domain.contracts import digest, identifier
+    from sova.domain.json_documents import json_document
+    from sova.service.direct_cloud_reads import trial_cost_projection
+
+    def load(path, expected):
+        assert path.is_absolute()
+        raw = private_text(path, limit=262144)
+        assert sha256(raw.encode()).hexdigest() == digest(expected)
+        return json_document(raw, 262144)
+
+    inputs = load(Path(registration), fingerprint)
+    assert set(inputs) == {"monitoring", "monitoring_sha256", "cost", "cost_sha256"}
+    observation = load(Path(inputs["monitoring"]), inputs["monitoring_sha256"])
+    costs = load(Path(inputs["cost"]), inputs["cost_sha256"])
+    scope = tuple(identifier(observation[key]) for key in ("tenant_id", "application_id"))
+    run_id = identifier(observation["run_id"])
+    projected = trial_cost_projection(
+        costs, scope, run_id, observation | {"record_sha256": inputs["monitoring_sha256"]}, now,
+    )
+    return scope, {"run_id": run_id, "monitoring_file": inputs["monitoring"],
+                   "trial_cost": {"file": inputs["cost"], "record_sha256": inputs["cost_sha256"]}}, projected
+
+
 @pytest.mark.parametrize("first_upload_overage", [False, True], ids=["completion", "first-upload-overage"])
 def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, http_business, tmp_path, first_upload_overage):
     from dataclasses import replace
@@ -150,7 +178,13 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
     from sova.service.control_plane import Principal, Role
     from sova.service.direct_cloud_reads import RATE_PROFILES
 
-    h = RuntimeJourney(postgres_database, http_business, tmp_path)
+    measured = os.environ.get("SOVA_TEST_HISTORY_MEASURED_COST_FILE")
+    scope, cross_cloud, trial_expected = (measured_trial_cost(
+        measured, os.environ["SOVA_TEST_HISTORY_MEASURED_COST_SHA256"], datetime.now(UTC),
+    ) if measured else ((None, None), None, {"window_seconds": 55, "providers": {
+        "aws": {"estimate_usd": "0.00040001"}, "gcp": {"estimate_usd": "0.00030002"},
+    }}))
+    h = RuntimeJourney(postgres_database, http_business, tmp_path, tenant=scope[0], application=scope[1])
     h.case_name = "workspace-first-upload-overage" if first_upload_overage else "workspace-change-history"
     artifacts = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
     visible = artifacts / ("first-upload-overage-browser" if first_upload_overage else "change-history-browser")
@@ -276,10 +310,12 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
         "providers": {"aws": {"basis": "configured_footprint", "estimate_usd": "0.00040001"},
                       "gcp": {"basis": "observed_footprint", "estimate_usd": "0.00030002"}},
     }))
+    if cross_cloud is None:
+        cross_cloud = {"run_id": run["run_id"], "monitoring_file": str(monitoring),
+                       "trial_cost": {"file": str(trial_cost), "record_sha256": hashlib.sha256(trial_cost.read_bytes()).hexdigest()}}
     registration = private_file(tmp_path / "observations.json", json.dumps({"version": 1, "applications": [{
         "tenant_id": h.tenant, "application_id": h.app, "health": None, "cost": None,
-        "cross_cloud": {"run_id": run["run_id"], "monitoring_file": str(monitoring), "pricing_file": str(pricing),
-                        "trial_cost": {"file": str(trial_cost), "record_sha256": hashlib.sha256(trial_cost.read_bytes()).hexdigest()}},
+        "cross_cloud": cross_cloud | {"pricing_file": str(pricing)},
         "focus_billing": scoped_billing_projections(tmp_path, (h.tenant, h.app), at, until),
         "onprem_tco": {"file": str(onprem), "environment_id": "onprem",
                        "record_sha256": hashlib.sha256(onprem.read_bytes()).hexdigest()},
@@ -305,6 +341,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "artifactDigest": artifact_digest,
                       "harbor": harbor,
                       "run": run["run_id"],
+                      "trialCost": trial_expected,
                       "firstUploadOverage": first_upload_overage,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
@@ -335,7 +372,9 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["logout_cleared"] and report["persistent_tokens_absent"]
             report.update(aws_vm_migration=False, operational_qualification=False,
                           fixture_events=True, fixture_inventory=True, fixture_billing_exports=True, fixture_public_rates=True,
-                          fixture_trial_costs=True, fixture_onprem_meter=True, fixture_harbor_proofs=True, fixture_service_level=True,
+                          fixture_trial_costs=not bool(measured), fixture_onprem_meter=True, fixture_harbor_proofs=True,
+                          fixture_service_level=True,
+                          trial_cost_screenshot_sha256=hashlib.sha256((visible / "trial-costs.png").read_bytes()).hexdigest(),
                           screenshot_sha256=hashlib.sha256((visible / "history.png").read_bytes()).hexdigest())
             (visible / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     finally:

@@ -292,6 +292,9 @@ def main(argv=None):
     parser.add_argument("--browser-tools", type=Path)
     parser.add_argument("--browser-executable", type=Path)
     parser.add_argument("--browser-node", type=Path)
+    parser.add_argument("--history-measured-cost", type=Path,
+                        help="Private registration for actual cost and monitoring records in the history browser")
+    parser.add_argument("--history-measured-cost-sha256")
     databases = parser.add_mutually_exclusive_group()
     databases.add_argument("--journey-linux-postgres")
     databases.add_argument("--journey-linux-postgres-build", type=Path)
@@ -321,6 +324,11 @@ def main(argv=None):
     parser.add_argument("--encrypted-consultation", action="store_true",
                         help="Verify browser WSS and encrypted attachments in the same transition")
     args = parser.parse_args(argv)
+    measured_cost = args.history_measured_cost
+    if measured_cost or args.history_measured_cost_sha256:
+        if (args.suite != "history" or not measured_cost or not measured_cost.is_absolute()
+                or not re.fullmatch(r"[a-f0-9]{64}", args.history_measured_cost_sha256 or "")):
+            parser.error("Measured trial costs require a pinned private file in the history browser suite")
     if args.suite != "lifecycle-audit-export" and any((args.audit_age, args.audit_age_sha256, args.audit_age_keygen_sha256)):
         parser.error("The owned audit encryption toolchain is only used by the lifecycle export suite")
     if args.journey_independent_placement and (
@@ -667,6 +675,9 @@ def main(argv=None):
                      "SOVA_TEST_RECOVERY_BROWSER_TOOLS": str(args.browser_tools),
                      "SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE": str(args.browser_executable),
                      "SOVA_TEST_RECOVERY_BROWSER_NODE": str(args.browser_node)}
+        if measured_cost:
+            suite_env.update(SOVA_TEST_HISTORY_MEASURED_COST_FILE=str(measured_cost),
+                             SOVA_TEST_HISTORY_MEASURED_COST_SHA256=args.history_measured_cost_sha256)
         if args.journey_haproxy:
             suite_env["SOVA_TEST_WORKSPACE_HAPROXY"] = str(args.journey_haproxy)
         if args.journey_independent_placement:
@@ -1196,9 +1207,17 @@ def main(argv=None):
                 failed_history = json.loads(failed_upload.read_text())
                 failed_identity = json.loads((output / "workspace-first-upload-overage-identity.json").read_text())
                 report["first_upload_failure_browser_sha256"] = sha256(failed_upload.read_bytes()).hexdigest()
+                cost_screenshot = output / "change-history-browser/trial-costs.png"
+                cost_screenshot_sha256 = sha256(cost_screenshot.read_bytes()).hexdigest()
+                report["trial_cost_screenshot_sha256"] = cost_screenshot_sha256
+                if measured_cost:
+                    report["measured_trial_cost_registration_sha256"] = args.history_measured_cost_sha256
                 browser_verified = (history["scoped_billing_visible"] is True and history["fixture_billing_exports"] is True
                                     and history["provider_rate_capture_visible"] is True and history["fixture_public_rates"] is True
-                                    and history["same_run_trial_cost_visible"] is True and history["fixture_trial_costs"] is True
+                                    and history["same_run_trial_cost_visible"] is True
+                                    and history["fixture_trial_costs"] is (not bool(measured_cost))
+                                    and failed_history["fixture_trial_costs"] is (not bool(measured_cost))
+                                    and history["trial_cost_screenshot_sha256"] == cost_screenshot_sha256
                                     and history["bounded_client_completion_visible"] is True
                                     and failed_history["signed_first_upload_failure_visible"] is True
                                     and failed_history["bounded_client_completion_visible"] is False

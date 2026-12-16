@@ -49,12 +49,17 @@ try {
   const operational = JSON.parse(billingBody);
   const trial = operational.cross_cloud?.trial_cost;
   if (trial?.currency !== "USD" || trial.billed_cost_verified !== false || trial.authorizes_execution !== false ||
-      trial.window_seconds !== 55 || trial.providers.aws.estimate_usd !== "0.00040001" ||
-      trial.providers.gcp.estimate_usd !== "0.00030002" || "trial_receipt_sha256" in trial || "monitoring_sha256" in trial)
+      trial.window_seconds !== c.trialCost.window_seconds ||
+      ["aws", "gcp"].some(provider => trial.providers?.[provider]?.estimate_usd !== c.trialCost.providers[provider].estimate_usd) ||
+      "trial_receipt_sha256" in trial || "monitoring_sha256" in trial)
     throw new Error("The trial estimate is missing or exposing unapproved fields");
   const trialCosts = page.getByRole("region", { name: "이전 시험 비용 추정", exact: true });
-  await trialCosts.getByText("0.00030002", { exact: true }).waitFor();
+  for (const provider of ["aws", "gcp"]) {
+    const row = trialCosts.getByRole("row").filter({ hasText: provider === "aws" ? "AWS EC2" : "GCP Compute Engine" });
+    await row.getByText(c.trialCost.providers[provider].estimate_usd, { exact: true }).waitFor();
+  }
   await trialCosts.getByText(/실제 청구액 미확인/).waitFor();
+  await trialCosts.screenshot({ path: join(c.directory, "trial-costs.png") });
   const focus = operational.focus_billing;
   if (billingResponse.status() !== 200 || focus?.complete_invoice !== false ||
       focus.comparison_authorized !== false || focus.authorizes_execution !== false ||
