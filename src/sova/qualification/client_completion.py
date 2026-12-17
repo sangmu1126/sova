@@ -285,17 +285,22 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         evidence["workload_profile_sha256"] = workload_profile_digest
         if deadline is not None:
             evidence[upload_field] = upload_delay
+    digest_only = {"report_sha256": evidence["report_sha256"]}
+    # A complete destination read can prove an integrity violation even when
+    # that violation prevents matching the receipt to its completion or fence.
+    if database_readback["complete"] and measured["data_integrity"] == "VIOLATION":
+        return digest_only, VerificationResult.FAIL, private_report
     if minimum is not None:
         if fenced_intake is None or fenced_confirmed < minimum:
-            return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
+            return digest_only, VerificationResult.UNKNOWN, private_report
         evidence["method"] = FENCED_INTAKE_COMPLETION_METHOD
         evidence["fenced_intake"] = {"confirmed": fenced_confirmed, "fenced_at": fenced_intake["fenced_at"],
                                       "observed_at": fenced_intake["observed_at"]}
     if not database_readback["complete"] or not entirely_measured or (deadline is not None and upload_delay is None):
-        return {"report_sha256": evidence["report_sha256"]}, VerificationResult.UNKNOWN, private_report
+        return digest_only, VerificationResult.UNKNOWN, private_report
     passed = measured["data_integrity"] == "SATISFIED" and _within_client_completion_budget(evidence, availability)
     if not passed:
-        failure = {"report_sha256": evidence["report_sha256"]}
+        failure = digest_only
         if (measured["data_integrity"] == "SATISFIED" and deadline is not None and upload_delay > upload_budget
                 and _within_client_completion_budget(evidence | {upload_field: upload_budget}, availability)):
             timing_failure = failure | {"first_upload_overage": {"workload_profile_sha256": workload_profile_digest,

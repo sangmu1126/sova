@@ -137,6 +137,29 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
             with business["connect"](destination) as admin:
                 admin.execute(sql.SQL("REVOKE UPDATE(amount) ON orders FROM {}").format(login))
 
+        fenced_order = json.loads(witness.read_text())["admissions"][0]
+        identity = fenced_order["customer"], fenced_order["idempotency_key"]
+        mismatch_report, mismatch_output = folder / "mismatch-report.json", folder / "signed-mismatch.json"
+        with business["connect"](destination) as admin:
+            changed_order = admin.execute("""UPDATE orders SET amount=amount+1
+                WHERE customer=%s AND idempotency_key=%s""", identity)
+            assert changed_order.rowcount == 1
+        try:
+            assert main(with_options(report_output=str(mismatch_report), output=str(mismatch_output))) == 3
+            mismatch = json.loads(capsys.readouterr().out)
+            assert mismatch["verification_result"] == "fail" and mismatch["authorizes_execution"] is False
+            retained_failure = mismatch_report.read_bytes()
+            failure = json.loads(mismatch_output.read_bytes())
+            assert failure["artifact"]["observation"] == {"report_sha256": sha256(retained_failure).hexdigest()}
+            changed_row, = (row for row in json.loads(retained_failure)["database_readback"]["orders"]
+                            if (row["customer"], row["idempotency_key"]) == identity)
+            assert changed_row["amount"] != fenced_order["amount"]
+        finally:
+            with business["connect"](destination) as admin:
+                restored = admin.execute("""UPDATE orders SET amount=%s
+                    WHERE customer=%s AND idempotency_key=%s""", (fenced_order["amount"], *identity))
+                assert restored.rowcount == 1
+
         assert main(command) == 0
         result = json.loads(capsys.readouterr().out)
         retained = raw.read_bytes()
@@ -170,11 +193,27 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
     authenticate = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
     path = f"/v1/tenants/{handoff['tenant']}/applications/{handoff['app']}/migration-observations"
     with TestClient(create_app(handoff["plane"], authenticate, operational_reads=model)) as api:
+        blocked = api.post(path, headers=issuer.token(handoff["tenant"], "attestor"), json=failure)
+        assert blocked.status_code == 201 and blocked.json()["evidence_id"] == mismatch["evidence_id"]
+        auditor = issuer.token(handoff["tenant"], "auditor")
+        readiness = api.get(path.replace("migration-observations", "migration-readiness"), headers=auditor)
+        assert readiness.status_code == 200
+        report = readiness.json()["report"]
+        row, = (row for area in report["areas"] for row in area["requirements"]
+                if row["id"] == failure["artifact"]["obligation_id"])
+        assert row["result"] == "fail" and report["run_verification"]["status"] != "verified"
+        assert report["execution_authorized"] is False
         response = api.post(path, headers=issuer.token(handoff["tenant"], "attestor"), json=candidate)
     assert response.status_code == 201, response.text
     assert response.json()["evidence_id"] == result["evidence_id"]
     if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         observed = candidate["artifact"]["observation"]
+        private_file(Path(directory) / "registered-client-mismatch.json", json.dumps({
+            "verification_result": row["result"], "publication_status": blocked.status_code,
+            "matches_private_report_digest": True, "run_verified": report["run_verification"]["status"] == "verified",
+            "authorizes_execution": report["execution_authorized"],
+            "restored_receipts": observed["database_reconciled"],
+        }, sort_keys=True))
         private_file(Path(directory) / "registered-client-command.json", json.dumps({
             "registered_database_and_run": True, "http_status": response.status_code,
             "receipts": observed["database_reconciled"], "fenced_receipts": observed["fenced_intake"]["confirmed"],

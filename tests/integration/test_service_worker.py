@@ -609,6 +609,14 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     missing_upload = receipts["journal"] | {"uploads": []}
     _, verdict, _ = build_completion_report(**(receipts | {"journal": missing_upload}))
     assert verdict == VerificationResult.UNKNOWN
+    missing_order = final_readback | {
+        "orders": [row for row in final_readback["orders"] if row["idempotency_key"] != during.idempotency_key],
+    }
+    for complete, expected in ((True, VerificationResult.FAIL), (False, VerificationResult.UNKNOWN)):
+        result, verdict, private = build_completion_report(**(receipts | {
+            "database_readback": missing_order | {"complete": complete},
+        }))
+        assert verdict == expected and result == {"report_sha256": sha256(private).hexdigest()}
     prior_offer, remaining_offer = receipts["journal"]["offers"]
     delayed = receipts["journal"] | {"offers": [prior_offer | {"offered_ns": prior_offer["offered_ns"] - 2 * 10**9}, remaining_offer]}
     failure, verdict, _ = build_completion_report(**(receipts | {"journal": delayed}))

@@ -1388,6 +1388,8 @@ def main(argv=None):
             client_report = output / "independent-program-client-report.json"
             command_result = (output / "registered-client-command.json").read_bytes()
             report["registered_client_command_sha256"] = sha256(command_result).hexdigest()
+            client_mismatch = (output / "registered-client-mismatch.json").read_bytes()
+            report["registered_client_mismatch_sha256"] = sha256(client_mismatch).hexdigest()
             observation = json.loads((output / "independent-program-client-observation.json").read_text())
             report["program_client_report_sha256"] = sha256(client_report.read_bytes()).hexdigest()
             profile = json.loads(client_report.read_text())["required_workload_profile"]
@@ -1418,6 +1420,9 @@ def main(argv=None):
                                     "receipts": 2, "fenced_receipts": 1, "wrong_database_denied": True,
                                     "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,
                                     "destination_write_grant_denied": True, "authorizes_execution": False}
+                                and json.loads(client_mismatch) == {"verification_result": "fail", "publication_status": 201,
+                                    "matches_private_report_digest": True, "run_verified": False,
+                                    "authorizes_execution": False, "restored_receipts": 2}
                                 and observation["report_sha256"] == report["program_client_report_sha256"]
                                 and observation["workload_profile_sha256"] == profile["sha256"]
                                 and 0 <= observation["maximum_first_upload_delay_ms"] <= profile["max_first_upload_delay_ms"]
