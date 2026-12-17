@@ -31,6 +31,7 @@ export type PeriodicFrame = Frame & {
 export type BillingFrame = Frame & {
   start?: string;
   end_exclusive?: string;
+  reason?: string;
   providers?: Partial<Record<BillingProvider, BillingRow>>;
 };
 
@@ -62,6 +63,13 @@ const billingReasons: Record<string, string> = {
   export_no_matching_rows: "해당 실행의 비용 데이터 미수신",
   export_currency_or_scope_unverified: "청구 통화 또는 자료 범위 미확인",
   azure_billing_no_matching_charges: "등록한 Azure 자원의 비용 데이터 미수신",
+};
+const billingUnavailableReasons: Record<string, string> = {
+  trial_billing_unpinned: "이전 시험에 등록된 청구 파일을 확인하지 못했습니다.",
+  trial_billing_window_unverified:
+    "이전 시험의 관측 기간을 확인하지 못했습니다.",
+  trial_billing_window_mismatch:
+    "등록한 청구 기간이 이전 시험 전체를 포함하지 않거나 조회가 너무 이릅니다.",
 };
 const date = (value?: string) =>
   value ? new Date(value).toLocaleString("ko-KR") : "미확인";
@@ -96,7 +104,7 @@ export function checkPeriodic(frame: PeriodicFrame): boolean {
 }
 
 export function checkBilling(frame: BillingFrame): boolean {
-  if (frame.state === "unavailable") return true;
+  if (frame.state === "unavailable") return frame.providers === undefined;
   const rows = frame.providers;
   const keys = Object.keys(rows || {});
   const exactProviders =
@@ -152,7 +160,14 @@ export function CloudOperations({
     tick < Date.parse(periodic.valid_until || "");
   const billingFresh =
     billing?.state === "fresh" && tick < Date.parse(billing.valid_until || "");
-  const costRows = billing?.providers;
+  const costRows =
+    billing?.state === "unavailable" ? undefined : billing?.providers;
+  const billingUnavailableReason =
+    billing?.state === "unavailable" &&
+    billing.reason !== undefined &&
+    Object.hasOwn(billingUnavailableReasons, billing.reason)
+      ? billingUnavailableReasons[billing.reason]
+      : undefined;
   const costProviders = costRows
     ? billingProviders.filter((provider) => Object.hasOwn(costRows, provider))
     : providers;
@@ -222,6 +237,7 @@ export function CloudOperations({
       {billing && (
         <section aria-label="시험 비용 귀속">
           <h3>시험 비용 귀속</h3>
+          {billingUnavailableReason && <p>{billingUnavailableReason}</p>}
           {billing.start && (
             <p>
               사용 기간 {billing.start} ~ {billing.end_exclusive} (종료일 제외,

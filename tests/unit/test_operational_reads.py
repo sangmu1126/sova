@@ -814,7 +814,7 @@ def test_cloud_health_and_compute_pricing_project_independently(tmp_path):
     assert "cross_cloud" not in reader.read("tenant", "other")
 
 
-def test_direct_trial_cost_is_pinned_to_same_execution_and_leaves_other_observations_available(tmp_path):
+def direct_cloud_trial(tmp_path):
     entry, monitoring, sample, *_ = direct_cloud(tmp_path)
     sample["windows"].append(sample["windows"][0] | {"provider": "gcp"})
     monitoring.write_text(json.dumps(sample))
@@ -829,6 +829,11 @@ def test_direct_trial_cost_is_pinned_to_same_execution_and_leaves_other_observat
                       "gcp": {"basis": "observed_footprint", "estimate_usd": "0.00030002"}}}
     path.write_text(json.dumps(record))
     entry["cross_cloud"]["trial_cost"] = {"file": str(path), "record_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    return entry, monitoring, sample, path, record, captured
+
+
+def test_direct_trial_cost_is_pinned_to_same_execution_and_leaves_other_observations_available(tmp_path):
+    entry, monitoring, sample, path, record, captured = direct_cloud_trial(tmp_path)
     read = OperationalReadModels([entry], clock=lambda: captured)
     projected = read.read("tenant", "orders")["cross_cloud"]
     cost = projected["trial_cost"]
@@ -842,6 +847,45 @@ def test_direct_trial_cost_is_pinned_to_same_execution_and_leaves_other_observat
     monitoring.write_text(json.dumps(sample))
     path.write_text(json.dumps(record | {"window_seconds": 35}))
     assert read.read("tenant", "orders")["cross_cloud"]["trial_cost"]["state"] == "unavailable"
+
+
+@pytest.mark.parametrize(("start_day", "end_day", "observation_delay", "pinned", "reason"), [
+    (-1, 1, 10, True, None),
+    (-2, 1, 5, True, None),
+    (0, 1, 10, True, "trial_billing_window_mismatch"),
+    (-2, -1, 10, True, "trial_billing_window_mismatch"),
+    (-1, 0, 10, True, "trial_billing_window_mismatch"),
+    (-1, 1, 4, True, "trial_billing_window_mismatch"),
+    (-1, 1, 10, False, "trial_billing_unpinned"),
+])
+def test_trial_billing_must_cover_the_entire_pinned_run(tmp_path, start_day, end_day, observation_delay, pinned, reason):
+    entry, monitoring, _, _, _, captured = direct_cloud_trial(tmp_path)
+    document = {"version": 1, "tenant_id": "tenant", "application_id": "orders", "run_id": "run-1",
+        "observed_at": (NOW + timedelta(seconds=observation_delay)).isoformat(),
+        "start": (NOW.date() + timedelta(days=start_day)).isoformat(),
+        "end_exclusive": (NOW.date() + timedelta(days=end_day)).isoformat(),
+        "providers": {"aws": {"source": "aws_cost_explorer", "status": "reported", "amount": "0.01412501",
+                              "currency": "USD", "reason": None},
+                      "gcp": {"source": "gcp_bigquery_export", "status": "provisional", "amount": "0.00874102",
+                              "currency": "USD", "reason": None}}}
+    path = tmp_path / "bill.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(document))
+    if pinned:
+        entry["cross_cloud"]["billing"] = {"file": str(path), "record_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "start": document["start"], "end_exclusive": document["end_exclusive"]}
+    else:
+        entry["cross_cloud"]["billing_file"] = str(path)
+    reader = OperationalReadModels([entry], clock=lambda: captured)
+    observed = reader.read("tenant", "orders")["cross_cloud"]
+    assert observed["trial_cost"]["state"] == "fresh"
+    if reason:
+        assert observed["billing"] == {"state": "unavailable", "reason": reason}
+    else:
+        assert observed["billing"]["providers"] == document["providers"]
+        monitoring.unlink()
+        unchanged_bill = reader.read("tenant", "orders")["cross_cloud"]["billing"]
+        assert unchanged_bill == {"state": "unavailable", "reason": "trial_billing_window_unverified"}
 
 
 @pytest.mark.parametrize("invalid", [None, "future_row", "incorrect_bundle_time"])

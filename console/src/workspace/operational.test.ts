@@ -611,6 +611,30 @@ it("validates recurring health and keeps absent cloud billing distinct from zero
   expect(() => checkedObservations(unverified, "t", "a")).toThrow();
 });
 
+it("explains a trial billing window mismatch and rejects amounts marked unavailable", () => {
+  const crossCloud = {
+    monitoring: { state: "unavailable" },
+    public_compute: { state: "unavailable" },
+    billing: { state: "unavailable", reason: "trial_billing_window_mismatch" },
+  };
+  const model = { ...make(), cross_cloud: crossCloud };
+  const data = checkedObservations(model, "t", "a").cross_cloud!;
+  const view = renderToStaticMarkup(
+    createElement(DirectCloudPanel, { data, tick: Date.now() }),
+  );
+  expect(view).toContain(
+    "등록한 청구 기간이 이전 시험 전체를 포함하지 않거나 조회가 너무 이릅니다.",
+  );
+  expect(view).not.toContain("USD 0");
+  const inconsistent = {
+    ...crossCloud,
+    billing: { ...crossCloud.billing, providers: { aws: { amount: "0.50" } } },
+  };
+  expect(() =>
+    checkedObservations({ ...model, cross_cloud: inconsistent }, "t", "a"),
+  ).toThrow();
+});
+
 it("expires a recent health frame using server time and elapsed request time", () => {
   const response = { ...make(), read_at: "2026-12-04T01:00:10Z" };
   const read = {

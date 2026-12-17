@@ -319,12 +319,17 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "gcp": {"basis": "observed_footprint", "estimate_usd": "0.00030002"}},
     }))
     if cross_cloud is None:
+        trial_expected.update(window_start=(at - timedelta(seconds=60)).isoformat(),
+                              window_end=(at - timedelta(seconds=5)).isoformat())
         cross_cloud = {"run_id": run["run_id"], "monitoring_file": str(monitoring),
                        "trial_cost": {"file": str(trial_cost), "record_sha256": hashlib.sha256(trial_cost.read_bytes()).hexdigest()}}
     fixture_trial_billing = trial_billing is None
     if fixture_trial_billing:
+        trial_start = datetime.fromisoformat(trial_expected["window_start"])
+        trial_end = datetime.fromisoformat(trial_expected["window_end"])
         trial_billing = {"version": 1, "tenant_id": h.tenant, "application_id": h.app, "run_id": cross_cloud["run_id"],
-            "observed_at": at.isoformat(), "start": at.date().isoformat(), "end_exclusive": (at.date() + timedelta(days=1)).isoformat(),
+            "observed_at": at.isoformat(), "start": trial_start.date().isoformat(),
+            "end_exclusive": ((trial_end - timedelta(microseconds=1)).date() + timedelta(days=1)).isoformat(),
             "providers": {"aws": {"source": "aws_cost_explorer", "status": "reported", "amount": "0.01412501",
                                   "currency": "USD", "reason": None},
                           "gcp": {"source": "gcp_bigquery_export", "status": "provisional", "amount": "0.00874102",
@@ -364,6 +369,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
                       "trialBilling": {key: trial_billing[key] for key in ("start", "end_exclusive", "providers")}
                           | {"record_sha256": cross_cloud["billing"]["record_sha256"]},
                       "billingFixtureFile": str(billing_file) if fixture_trial_billing else None,
+                      "monitoringFixtureFile": str(monitoring) if fixture_trial_billing and not measured else None,
                       "firstUploadOverage": first_upload_overage,
                       "tools": os.environ["SOVA_TEST_RECOVERY_BROWSER_TOOLS"],
                       "executable": os.environ["SOVA_TEST_RECOVERY_BROWSER_EXECUTABLE"],
@@ -391,6 +397,7 @@ def test_real_pkce_browser_reads_history_and_scoped_billing(postgres_database, h
             assert report["same_run_trial_cost_visible"] is True
             assert report["pinned_trial_billing_visible"] is True
             assert report["altered_trial_billing_rejected"] is fixture_trial_billing
+            assert report["unlinked_trial_billing_rejected"] is (fixture_trial_billing and not measured)
             assert report["onprem_metered_estimate_visible"] is True
             assert report["onprem_meter_window_visible"] is True
             assert report["harbor_scoped_readback_visible"] is True

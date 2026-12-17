@@ -1,6 +1,6 @@
 """Private app-scoped projection of direct-cloud samples and public VM rates."""
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import math
 from pathlib import Path
@@ -205,6 +205,20 @@ def trial_cost_projection(raw, scope, run_id, monitoring, now):
             "currency": "USD", "providers": raw["providers"], "billed_cost_verified": False, "authorizes_execution": False}
 
 
+def _trial_billing_refusal(billing, trial, *, pinned):
+    if not pinned:
+        return "trial_billing_unpinned"
+    if trial["state"] == "unavailable":
+        return "trial_billing_window_unverified"
+    start, end = (datetime.fromisoformat(trial[field]) for field in ("window_start", "window_end"))
+    first, last = (datetime.combine(date.fromisoformat(billing[field]), time.min, UTC)
+                   for field in ("start", "end_exclusive"))
+    collected = datetime.fromisoformat(billing["observed_at"])
+    if not first <= start < end <= min(last, collected):
+        return "trial_billing_window_mismatch"
+    return None
+
+
 def read_cross_cloud(spec, scope, now, load):
     frames = {}
     readers = {
@@ -253,4 +267,9 @@ def read_cross_cloud(spec, scope, now, load):
             frames["trial_cost"] = {**_frame(raw, record_digest, now, timedelta(hours=24)), **projected}
         except (OSError, ContractError, KeyError, TypeError, ValueError, OverflowError, InvalidOperation):
             frames["trial_cost"] = {"state": "unavailable", "reason": "collector_record_invalid_or_unreadable"}
+        billing_frame = frames.get("billing")
+        if billing_frame is not None and billing_frame["state"] != "unavailable":
+            reason = _trial_billing_refusal(billing_frame, frames["trial_cost"], pinned=billing is not None)
+            if reason is not None:
+                frames["billing"] = {"state": "unavailable", "reason": reason}
     return frames

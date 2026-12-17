@@ -102,6 +102,28 @@ try {
       await writeFile(c.billingFixtureFile, original, { mode: 0o600 });
     }
   }
+  let unlinkedBillingRejected = false;
+  if (c.monitoringFixtureFile) {
+    const original = await readFile(c.monitoringFixtureFile, "utf8");
+    const changed = JSON.parse(original);
+    changed.write_windows_ms.forward += 1;
+    try {
+      await writeFile(c.monitoringFixtureFile, JSON.stringify(changed), { mode: 0o600 });
+      const refresh = page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/operational-observations"));
+      await page.getByRole("button", { name: "관측 새로고침", exact: true }).click();
+      const response = await refresh;
+      const cloud = (await response.json()).cross_cloud;
+      if (response.status() !== 200 || cloud?.monitoring?.state !== "fresh" || cloud?.trial_cost?.state !== "unavailable" ||
+          cloud?.billing?.reason !== "trial_billing_window_unverified" || "providers" in cloud.billing)
+        throw new Error("Billing survived loss of the enrolled observation window");
+      await billed.getByText("이전 시험의 관측 기간을 확인하지 못했습니다.", { exact: true }).waitFor();
+      if (await billed.getByText("USD " + c.trialBilling.providers.aws.amount, { exact: true }).count())
+        throw new Error("Unlinked billing was displayed");
+      unlinkedBillingRejected = true;
+    } finally {
+      await writeFile(c.monitoringFixtureFile, original, { mode: 0o600 });
+    }
+  }
   const focus = operational.focus_billing;
   if (billingResponse.status() !== 200 || focus?.complete_invoice !== false ||
       focus.comparison_authorized !== false || focus.authorizes_execution !== false ||
@@ -244,6 +266,7 @@ try {
     billing_http_status: billingResponse.status(), scoped_billing_visible: true, provider_rate_capture_visible: true,
     same_run_trial_cost_visible: true, pinned_trial_billing_visible: true,
     altered_trial_billing_rejected: alteredBillingRejected,
+    unlinked_trial_billing_rejected: unlinkedBillingRejected,
     onprem_metered_estimate_visible: true, onprem_meter_window_visible: true,
     incomplete_run_visible: true, unbound_evidence_reason_visible: true, post_change_service_level_visible: true,
     harbor_scoped_readback_visible: true, private_app_absent: true, persistent_tokens_absent: true,
