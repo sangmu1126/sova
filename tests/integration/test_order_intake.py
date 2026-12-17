@@ -896,9 +896,40 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
+    batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
+    status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
+    use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
+    split_status = use_intake_pool and os.environ.get("SOVA_TEST_SPLIT_STATUS_POOL") == "1"
+    separate_gateway = independent and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY") == "1"
+    separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
+    separate_client = separate_dispatchers and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_CLIENT") == "1"
+    prewarm_writers = separate_client and os.environ.get("SOVA_TEST_PREWARM_INTAKE_WRITERS") == "1"
+    clients = os.environ.get("SOVA_TEST_INTAKE_CLIENT_PROCESSES")
+    if clients is None:
+        clients = "2" if os.environ.get("SOVA_TEST_PARALLEL_INTAKE_CLIENTS") == "1" else "1"
+    if clients not in ("1", "2", "4"):
+        pytest.fail("An exact bound on independent client processes is required")
+    client_count = int(clients) if separate_client else 1
+    linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
+    reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
+    native_cpus = []
+    registered_affinity = None
+    if reserved_cpus is not None:
+        assert separate_client and sys.platform == "linux" and not linux_image
+        native_cpus = [int(cpu) for cpu in reserved_cpus.split(",")]
+        assert native_cpus == sorted(set(native_cpus)) and 1 <= len(native_cpus) <= client_count
+        registered_affinity = {"server": sorted(os.sched_getaffinity(0)),
+                               "clients": [[native_cpus[shard % len(native_cpus)]] for shard in range(client_count)]}
+    if capture_client and (not separate_client or linux_image or not independent):
+        pytest.fail("Intake client evidence requires native independent clients and databases")
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
                 "customer": "load-test", "amount": "12.34"}
     client_journal_modes = []
+    if capture_client:
+        workload["execution"] = {"client_processes": client_count, "prewarm_writers": prewarm_writers,
+                                 "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
+                                 "split_status_pool": split_status, "independent_gateway": separate_gateway,
+                                 "native_cpu_affinity": registered_affinity}
     if exclusive_wal:
         assert capture_client
         workload["journal_mode"] = "exclusive-wal"
@@ -925,12 +956,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         lifecycle = handoff["lifecycle"]
     tenant = handoff["tenant"]
     scope = {"tenant_id": tenant, "run_id": run}
-    batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
-    status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
     capacity, completion_window = count + 40, 240
-    use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
-    split_status = use_intake_pool and os.environ.get("SOVA_TEST_SPLIT_STATUS_POOL") == "1"
-    separate_gateway = independent and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY") == "1"
     writer_connections = 4 if split_status else 8
     intake, intake_role = intake_roles(tenant, run, capacity=capacity, window=completion_window,
                             pool_connections=writer_connections if use_intake_pool and not separate_gateway else 0,
@@ -943,9 +969,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         _, role = intake_roles(tenant, run, observe_only=True, capacity=capacity, window=completion_window)
         allow_intake_witness(postgres_database[0], role)
         registration = prepare_receipt_registration(tmp_path, request, postgres_database, b, handoff, role)
-    separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
-    linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
     ca, cert, key = tls_material(tmp_path, peer_hostname="host.docker.internal" if linux_image else None)
     browser_token, service_token = uuid4().hex, uuid4().hex
     headers = {"authorization": "Bearer " + browser_token, "x-qualification-tenant": tenant,
@@ -953,33 +977,17 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     states = {b["names"]["src"]: "source", b["names"]["tgt"]: "target"}
     tls = ssl.create_default_context(cafile=ca)
     before_cutover, fenced, accepted_under_fence = Event(), Event(), Event()
-    separate_client = separate_dispatchers and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_CLIENT") == "1"
-    prewarm_writers = separate_client and os.environ.get("SOVA_TEST_PREWARM_INTAKE_WRITERS") == "1"
-    clients = os.environ.get("SOVA_TEST_INTAKE_CLIENT_PROCESSES")
-    if clients is None:
-        clients = "2" if os.environ.get("SOVA_TEST_PARALLEL_INTAKE_CLIENTS") == "1" else "1"
-    if clients not in ("1", "2", "4"):
-        pytest.fail("An exact bound on independent client processes is required")
-    client_count = int(clients) if separate_client else 1
     events_dir = tmp_path / "offered-load"
     linux_owner = os.environ.get("SOVA_TEST_INTAKE_LINUX_OWNER") if linux_image else None
     if linux_image and (not separate_client or not linux_owner):
         pytest.fail("Owned Linux intake requires the independent client harness and owner binding")
-    if capture_client and (not separate_client or linux_image or not independent):
-        pytest.fail("Intake client evidence requires native independent clients and databases")
     if separate_client:
         events_dir.mkdir(mode=0o700)
     if linux_image:
         copyfile(ca, events_dir / "intake-ca.pem")
     linux_clock_evidence = None
     linux_cpu_evidence = []
-    reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
-    native_cpus = []
     native_affinity = None
-    if reserved_cpus is not None:
-        assert separate_client and sys.platform == "linux" and not linux_image
-        native_cpus = [int(cpu) for cpu in reserved_cpus.split(",")]
-        assert native_cpus == sorted(set(native_cpus)) and 1 <= len(native_cpus) <= client_count
 
     def wait_for_fenced_order():
         fenced.set()

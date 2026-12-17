@@ -1599,6 +1599,9 @@ def main(argv=None):
             raw = result.read_bytes()
             proof = json.loads(raw)
             count, interval = INTAKE_LOAD_PROFILES[args.profile]
+            expected_affinity = ({"server": server_cpus,
+                                  "clients": [[client_cpus[shard % reserved]] for shard in range(intake_clients)]}
+                                 if client_cpus else None)
             report["business_report_sha256"] = sha256(raw).hexdigest()
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])
@@ -1618,9 +1621,26 @@ def main(argv=None):
                 workload = client_evidence["workload"]
                 interval_ns = round(interval * 1_000_000_000)
                 workload_sha = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                expected_execution = {"client_processes": intake_clients, "prewarm_writers": args.prewarm_intake_writers,
+                                      "batch_status": args.batch_intake_status,
+                                      "status_start_delay_ms": args.intake_status_start_delay_ms,
+                                      "split_status_pool": args.split_status_pool,
+                                      "independent_gateway": args.independent_intake_gateway,
+                                      "native_cpu_affinity": expected_affinity}
+                report["intake_execution_reconciled"] = (
+                    workload.get("execution") == expected_execution
+                    and proof["client_processes"] == intake_clients
+                    and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
+                    and proof["batch_status"] is args.batch_intake_status
+                    and proof["status_start_delay_ms"] == args.intake_status_start_delay_ms
+                    and proof["separate_status_pool"] is args.split_status_pool
+                    and proof["independent_intake_gateway"] is args.independent_intake_gateway
+                    and proof["native_linux_cpu_affinity"] == expected_affinity
+                )
                 report["intake_workload_reconciled"] = (
                     workload["profile"] == args.profile and workload["requests"] == count
                     and workload["interval_ns"] == interval_ns
+                    and report["intake_execution_reconciled"]
                     and workload_sha == client_evidence["journal"]["scope"]["profile_digest"]
                     == proof["client_evidence"]["profile_sha256"]
                 )
@@ -1725,10 +1745,7 @@ def main(argv=None):
             if client_cpus:
                 affinity = proof["native_linux_cpu_affinity"]
                 report["native_linux_cpu_affinity"] = affinity
-                report["passed"] = report["passed"] and affinity == {
-                    "server": server_cpus,
-                    "clients": [[client_cpus[shard % reserved]] for shard in range(intake_clients)],
-                }
+                report["passed"] = report["passed"] and affinity == expected_affinity
             report["met_example_budgets"] = bool(
                 report["passed"]
                 and set(stopped) == expected_local
