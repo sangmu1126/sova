@@ -34,7 +34,7 @@ from handoff_support import admitted_handoff
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
 from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
-from qualification_intake_client import observe_intake
+from qualification_intake_client import OFFERS_PER_CALLBACK_LIMIT, observe_intake
 from qualification_linux_intake import (
     client_clock_offsets, client_command, clock_domains, linux_client_input, measured_clock_bounds, remove_owned_intake_load,
 )
@@ -927,6 +927,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     client_journal_modes = []
     if capture_client:
         workload["execution"] = {"client_processes": client_count, "prewarm_writers": prewarm_writers,
+                                 "offers_per_callback_limit": OFFERS_PER_CALLBACK_LIMIT,
                                  "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
                                  "split_status_pool": split_status, "independent_gateway": separate_gateway,
                                  "native_cpu_affinity": registered_affinity}
