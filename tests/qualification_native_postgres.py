@@ -1630,6 +1630,7 @@ def main(argv=None):
                     proof["first_attempt_uploads_observed"] == count
                     and proof["first_attempt_uploads_within_interval"] == transmission["within_interval"]
                     and proof["maximum_first_upload_delay_ms"] == transmission["maximum_delay_ns"] / 1_000_000
+                    and (not report["offered_schedule_met"] or transmission["within_interval"] == count)
                 )
                 client_sha = sha256(raw_client).hexdigest()
                 report["client_evidence_sha256"] = client_sha
