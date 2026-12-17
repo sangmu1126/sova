@@ -15,6 +15,10 @@ GAP_FIELD = "maximum_sample_gap_ms"
 SUCCESS_ONLY_FIELD = "require_success_only"
 
 
+class ObservedHTTPFailure(ContractError):
+    """A validated interval contains HTTP results that violate the policy."""
+
+
 def check_policy(value):
     if type(value) is not dict or set(value) - {GAP_FIELD, SUCCESS_ONLY_FIELD} != {
         "backend_sha256", "environments", "window_seconds", "minimum_successes",
@@ -73,6 +77,7 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
     gap_limit = policy.get(GAP_FIELD)
     gap_fields = {"counter_gap_ms", "alert_gap_ms"} if gap_limit is not None else set()
     status_fields = {"non_successes"} if SUCCESS_ONLY_FIELD in policy else set()
+    http_failure = insufficient_traffic = False
     for row in rows:
         if type(row) is not dict or set(row) != {
             "environment_id", "resource_id", "deployment_digest", "successes", "server_errors", *gap_fields, *status_fields,
@@ -81,16 +86,23 @@ def check_observation(observation, policy, program, *, observed_at, valid_until)
         environment = identifier(row["environment_id"])
         if (environment in seen or environment not in scopes or row["resource_id"] != scopes[environment]
                 or row["deployment_digest"] != policy["environments"][environment]["deployment_digest"]
-                or type(row["successes"]) is not int or not policy["minimum_successes"] <= row["successes"] <= MAX_COUNTER
-                or type(row["server_errors"]) is not int or row["server_errors"] != 0):
-            raise ContractError("Fresh telemetry for the registered deployment did not meet its allowance")
+                or type(row["successes"]) is not int or not 0 <= row["successes"] <= MAX_COUNTER
+                or type(row["server_errors"]) is not int or not 0 <= row["server_errors"] <= MAX_COUNTER):
+            raise ContractError("Invalid telemetry scope or HTTP counter")
         if gap_limit is not None and any(
             type(row[field]) is not int or not 1 <= row[field] <= gap_limit for field in gap_fields
         ):
             raise ContractError("Observed metric or alert sample gap exceeds the registered bound")
-        if status_fields and (type(row["non_successes"]) is not int or row["non_successes"] != 0):
-            raise ContractError("Observed health requests outside HTTP 2xx block this window")
+        if status_fields and (type(row["non_successes"]) is not int
+                or not row["server_errors"] <= row["non_successes"] <= MAX_COUNTER):
+            raise ContractError("Invalid telemetry HTTP failure counter")
+        http_failure |= row["server_errors"] > 0 or row.get("non_successes", 0) > 0
+        insufficient_traffic |= row["successes"] < policy["minimum_successes"]
         seen.add(environment)
+    if http_failure:
+        raise ObservedHTTPFailure("Observed health requests outside HTTP 2xx block this window")
+    if insufficient_traffic:
+        raise ContractError("Fresh telemetry for the registered deployment did not meet its allowance")
 
 
 def applies(record, availability):

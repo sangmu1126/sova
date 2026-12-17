@@ -139,7 +139,13 @@ def scraped_canaries(tmp_path, image, scopes, revisions):
             with queue_prometheus(tmp_path, image, tls_dir, port, {}) as (expect, backend, _, __):
                 expect("up", "1")
                 policy_file = private_file(tmp_path / "prometheus.json", canonical_json(backend))
-                yield policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap, target_refusal
+
+                def wait_target_scrapes(*, present):
+                    expect(ALERT_EVALUATION_METRIC, "1" if present else None,
+                           matchers={"sova_environment_id": scopes["target"].environment_id})
+
+                yield (policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap,
+                       target_refusal, wait_target_scrapes)
         finally:
             stop.set()
             emitter.join(timeout=4)
@@ -158,7 +164,7 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
     issue = datetime.now(UTC) - timedelta(seconds=1)
     deadline = issue + timedelta(minutes=3)
     with scraped_canaries(tmp_path, image, scopes, revisions) as (
-        policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap, target_refusal,
+        policy_file, tls_dir, counts, changes, pause_target, target_alert, target_scrape_gap, target_refusal, _,
     ):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
@@ -353,6 +359,23 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                 signed_pin = sha256(sealed.read_bytes()).hexdigest()
                 assert qualification(publish_observation + [signed_pin]) == 0
                 assert json.loads(capsys.readouterr().out) == receipt
+
+                unhealthy_publish = publish_now.copy()
+                unhealthy_publish[unhealthy_publish.index("--report-output") + 1] = str(tmp_path / "observed-error.json")
+                unhealthy_publish[unhealthy_publish.index("--output") + 1] = str(tmp_path / "signed-observed-error.json")
+                with monkeypatch.context() as patch:
+                    patch.setattr(telemetry_capture, "sleep", refuse_during_measurement)
+                    assert qualification(unhealthy_publish + [pin]) == 3
+                unhealthy = json.loads(capsys.readouterr().out)
+                assert unhealthy["published"] is True and unhealthy["result"] == "fail"
+                assert unhealthy["authorizes_execution"] is False
+                assert datetime.now(UTC) < datetime.fromisoformat(receipt["valid_until"])
+                response = client.get(path + "/migration-readiness", headers=oidc.token(tenant, "auditor"))
+                assert response.status_code == 200
+                checked, = (row for area in response.json()["report"]["areas"] for row in area["requirements"]
+                            if row["id"] == telemetry_window.OBLIGATION)
+                assert checked["result"] == "fail" and "telemetry_window" not in checked.get("proof", {})
+
                 token_file.write_text(oidc.token(tenant, "auditor")["authorization"][7:])
                 assert qualification(resend) == 2
                 assert capsys.readouterr().out == ""
@@ -427,7 +450,9 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     source, target = profiles()
     revisions = {"source": "a" * 64, "target": "b" * 64}
     scopes = {}
-    with scraped_canaries(tmp_path, image, scopes, revisions) as (policy_file, _, _, changes, pause_target, _, _gap, _refusal):
+    with scraped_canaries(tmp_path, image, scopes, revisions) as (
+        policy_file, _, _, changes, pause_target, _, gap, _, wait_target_scrapes,
+    ):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
             "require_success_only": True,
@@ -485,6 +510,23 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         detail = lambda: h["plane"].plan_detail(h["people"][Role.AUDITOR], h["app"], h["plan"].plan_id)  # noqa: E731
         assert detail()["recorded_gate_checks"] == []
         pause_target.clear()
+
+        observe_and_submit("before-scrape-loss", result="pass")
+        earlier = json.loads((tmp_path / "before-scrape-loss-signed.json").read_text())["envelope"]["evidence"]
+        gap.set()
+        try:
+            wait_target_scrapes(present=False)
+            observe_and_submit("missing-target-scrapes", result="unknown")
+        finally:
+            gap.clear()
+        assert datetime.now(UTC) < datetime.fromisoformat(earlier["valid_until"])
+        with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+            controlled.drive(h["tenant"], h["app"], h["unit"])
+        assert h["route"].get() == http_business["names"]["src"]
+        assert not writer_enabled("src") and not writer_enabled("tgt")
+        assert detail()["recorded_gate_checks"] == []
+
+        wait_target_scrapes(present=True)
         positive = observe_and_submit("both-healthy", result="pass")
         with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
             controlled.drive(h["tenant"], h["app"], h["unit"])

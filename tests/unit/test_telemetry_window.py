@@ -87,8 +87,13 @@ def test_success_only_requires_all_observed_health_requests_to_succeed(frames, s
     end["workloads"][1]["counts"].append({"http_status": status, "sampled_count": 1})
     end["workloads"][1]["counter_history"].append({"http_status": status, "sampled_counts": [0, 0, 1]})
     reconcile(program, policy, start, end, clock=lambda: now)
-    with pytest.raises(ContractError, match="outside HTTP 2xx"):
+    with pytest.raises(telemetry_window.ObservedHTTPFailure, match="outside HTTP 2xx"):
         reconcile(program, strict, start, end, clock=lambda: now)
+    for row in end["workloads"]:
+        row["history_gaps_ms"] = {"counter": 1100, "alert": 1200}
+    end["workloads"][1]["history_gaps_ms"]["counter"] = 1201
+    with pytest.raises(ContractError, match="sample gap exceeds"):
+        reconcile(program, strict | {"maximum_sample_gap_ms": 1200}, start, end, clock=lambda: now)
 
 
 @pytest.mark.parametrize("case", ["empty", "failed", "stale", "reset", "moved-route", "wrong-image",

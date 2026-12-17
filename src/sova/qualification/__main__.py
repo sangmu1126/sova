@@ -236,9 +236,9 @@ def sign_telemetry(args, *, now):
     try:
         observed, _, _ = reconcile(program, policy, first, last, clock=lambda: now)
         verdict = "pass"
-    except ContractError:
+    except ContractError as error:
         observed = {"report_sha256": args.telemetry_report_sha256}
-        verdict = "unknown"
+        verdict = "fail" if isinstance(error, telemetry_window.ObservedHTTPFailure) else "unknown"
     artifact = bind_program_observation(program, contract.fingerprint, telemetry_window.OBLIGATION,
                                         observed, run=reference.run)
     signed = sign_program_artifact(args, program, artifact, channel=telemetry_window,

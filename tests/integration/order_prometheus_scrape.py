@@ -15,6 +15,8 @@ from uuid import uuid4
 import httpx
 from qualification_postgres import certificates
 
+from sova.service.prometheus_samples import label_matchers
+
 
 @contextmanager
 def queue_prometheus(tmp_path, image, certificate, port, labels):
@@ -74,11 +76,12 @@ def queue_prometheus(tmp_path, image, certificate, port, labels):
                    "ca_sha256": sha256((query / "ca.pem").read_bytes()).hexdigest(),
                    "certificate_file": str(query / "client.pem"), "key_file": str(query / "client-key.pem")}
         with httpx.Client(base_url=backend["origin"], verify=context, trust_env=False, timeout=3) as client:
-            def expect(metric, expected):
+            def expect(metric, expected, *, matchers=None):
+                scoped = label_matchers({"job": "sova-order-intake", **(matchers or {})})
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
                     try:
-                        response = client.get("/api/v1/query", params={"query": metric + '{job="sova-order-intake"}'})
+                        response = client.get("/api/v1/query", params={"query": f"{metric}{{{scoped}}}"})
                         if response.status_code == 200:
                             data = response.json()["data"]
                             samples = data["result"]
