@@ -1201,7 +1201,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     max_launch_delay = max((item["launch_delay_ms"] for item in timings.values()), default=None)
     uploads = [item["first_upload_delay_ms"] for item in timings.values() if item["first_upload_delay_ms"] is not None]
     max_upload_delay = max(uploads, default=None)
-    on_time_uploads = sum(delay <= interval * 1000 for delay in uploads)
+    interval_ms = workload["interval_ns"] / 1_000_000
+    on_time_uploads = sum(delay <= interval_ms for delay in uploads)
     rejected_attempts = Counter(str(code) if code is not None else "transport"
                                 for item in timings.values() for code in item["attempt_statuses"] if code not in (200, 202))
     pooled_workers = sum(
@@ -1236,7 +1237,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     for timing in sorted(timings.values(), key=lambda sample: sample["offered_slot"]):
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
-        outcome = "unobserved" if delay is None else "late" if delay > interval * 1000 else "in_interval"
+        outcome = "unobserved" if delay is None else "late" if delay > interval_ms else "in_interval"
         transport[f"{connection}_{outcome}"] += 1
         if outcome != "in_interval" and len(missed_uploads) < 32:
             missed_uploads.append({field: timing[field] for field in (
@@ -1248,7 +1249,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
                   "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms")})
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
-               "load_profile": profile, "offered_interval_ms": round(interval * 1000, 3),
+               "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
                "client_journal_modes": client_journal_modes,
@@ -1267,7 +1268,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "missed_first_upload_samples": missed_uploads,
                "missed_first_upload_samples_truncated": count - on_time_uploads > len(missed_uploads),
                "offered_schedule_met": (len(timings) == on_time_uploads == count
-                                        and max_launch_delay <= interval * 1000),
+                                        and max_launch_delay <= interval_ms),
                "intake_db_connections_opened": intake_stats.get("connections_num"),
                "intake_db_pool_requests": intake_stats.get("requests_num"),
                "separate_status_pool": split_status,

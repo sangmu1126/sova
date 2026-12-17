@@ -34,6 +34,27 @@ def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
 
 
+def readback_first_uploads(journal, *, count, interval_ns):
+    """Rebuild native trial counts from observed first sends in the frozen journal."""
+    offers = {row["request_id"]: row for row in journal["offers"]}
+    uploads = {row["attempt_id"]: row["sent_ns"] for row in journal["uploads"]}
+    first = {}
+    for row in journal["attempts"]:
+        if row["kind"] == "submit":
+            first.setdefault(row["request_id"], row)
+    if not (0 < count == len(offers) == len(uploads) == len(journal["offers"]) == len(journal["uploads"])
+            and offers.keys() == first.keys() and uploads.keys() == {row["attempt_id"] for row in first.values()}):
+        raise ValueError("Native timing requires one offer and observed first upload per order")
+    delays = []
+    for request_id, attempt in first.items():
+        offer = offers[request_id]
+        sent = uploads[attempt["attempt_id"]]
+        if not (offer["clock_id"] == attempt["clock_id"] and 0 <= offer["offered_ns"] <= attempt["started_ns"] <= sent):
+            raise ValueError("The native first upload must follow its recorded offer and attempt on the same clock")
+        delays.append(sent - offer["offered_ns"])
+    return {"within_interval": sum(delay <= interval_ns for delay in delays), "maximum_delay_ns": max(delays)}
+
+
 def linux_cpu_cgroup(*, membership=Path("/proc/self/cgroup"), root=Path("/sys/fs/cgroup")):
     try:
         with membership.open() as source:
@@ -176,6 +197,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
 
         async def user_order(number, offered_at, awake):
             started = loop.time()
+            offered_ns = round(offered_at * 1_000_000_000)
             key = f"cutover-{number:03d}"
             statuses, refused = [], []
             admitted = None
@@ -210,7 +232,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     if attempt == 0:
                         before_commit = loop.time()
                         before_cpu = time.thread_time_ns()
-                        attempt_id = journal.begin_offered(intent, offered_ns=round(offered_at * 1_000_000_000))
+                        attempt_id = journal.begin_offered(intent, offered_ns=offered_ns)
                         first_journal_thread_cpu_ms = (time.thread_time_ns() - before_cpu) / 1_000_000
                         first_journal_commit_ms = elapsed_ms(before_commit, loop.time())
                     else:
@@ -259,7 +281,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "launch_delay_ms": elapsed_ms(offered_at, started),
                 "scheduler_wake_delay_ms": elapsed_ms(offered_at, awake),
                 "wake_to_launch_ms": elapsed_ms(awake, started),
-                "first_upload_delay_ms": elapsed_ms(offered_at, first_sent_at),
+                "first_upload_delay_ms": (sent_ns - offered_ns) / 1_000_000 if sent_ns is not None
+                else elapsed_ms(offered_at, first_sent_at),
                 "first_upload_from_launch_ms": elapsed_ms(started, first_sent_at),
                 "first_upload_tcp_started": tcp_at is not None,
                 "first_journal_commit_ms": first_journal_commit_ms,

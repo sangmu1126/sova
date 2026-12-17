@@ -7,7 +7,9 @@ import httpx
 import pytest
 import qualification_linux_intake as linux_intake
 
-from qualification_intake_client import launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, poll_status_batches
+from qualification_intake_client import (
+    launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, poll_status_batches, readback_first_uploads,
+)
 
 
 def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
@@ -77,6 +79,24 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
                    for number, due, awake, launched in rows)
 
     asyncio.run(exercise())
+
+
+def test_native_first_upload_readback_uses_exact_times_and_first_attempts():
+    offers = [{"request_id": key, "clock_id": key, "offered_ns": 1_000_000} for key in ("on-time", "late")]
+    attempts = [{"request_id": key, "clock_id": key, "started_ns": 2_000_000, "kind": "submit", "attempt_id": key}
+                for key in ("on-time", "late")]
+    attempts.append(attempts[1] | {"attempt_id": "retry", "started_ns": 64_000_000})
+    uploads = [{"attempt_id": "late", "sent_ns": 63_500_001}, {"attempt_id": "on-time", "sent_ns": 63_500_000}]
+    journal = {"offers": offers, "attempts": attempts, "uploads": uploads}
+    assert readback_first_uploads(journal, count=2, interval_ns=62_500_000) == {
+        "within_interval": 1, "maximum_delay_ns": 62_500_001,
+    }
+    with pytest.raises(ValueError, match="observed first upload"):
+        readback_first_uploads(journal | {"uploads": [uploads[1], {"attempt_id": "retry", "sent_ns": 64_000_001}]},
+                               count=2, interval_ns=62_500_000)
+    with pytest.raises(ValueError, match="same clock"):
+        readback_first_uploads(journal | {"offers": [offers[0] | {"clock_id": "another"}, offers[1]]},
+                               count=2, interval_ns=62_500_000)
 
 
 def test_batch_counts_one_dispatched_request_if_its_first_waiter_cancels():

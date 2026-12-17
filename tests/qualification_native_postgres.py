@@ -1598,7 +1598,7 @@ def main(argv=None):
 
             raw = result.read_bytes()
             proof = json.loads(raw)
-            count, _ = INTAKE_LOAD_PROFILES[args.profile]
+            count, interval = INTAKE_LOAD_PROFILES[args.profile]
             report["business_report_sha256"] = sha256(raw).hexdigest()
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])
@@ -1609,11 +1609,28 @@ def main(argv=None):
             if args.intake_cloud_pair:
                 report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
             if args.capture_intake_client_evidence:
+                from qualification_intake_client import readback_first_uploads
                 from sova.qualification.requests import reconcile
 
                 raw_client = (output / "intake-client-evidence.json").read_bytes()
                 client_evidence = json.loads(raw_client)
                 replay = reconcile(client_evidence["journal"], client_evidence["database_readback"])
+                workload = client_evidence["workload"]
+                interval_ns = round(interval * 1_000_000_000)
+                workload_sha = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                report["intake_workload_reconciled"] = (
+                    workload["profile"] == args.profile and workload["requests"] == count
+                    and workload["interval_ns"] == interval_ns
+                    and workload_sha == client_evidence["journal"]["scope"]["profile_digest"]
+                    == proof["client_evidence"]["profile_sha256"]
+                )
+                transmission = readback_first_uploads(client_evidence["journal"], count=count, interval_ns=interval_ns)
+                report["first_upload_readback"] = transmission
+                report["first_upload_measurement_reconciled"] = (
+                    proof["first_attempt_uploads_observed"] == count
+                    and proof["first_attempt_uploads_within_interval"] == transmission["within_interval"]
+                    and proof["maximum_first_upload_delay_ms"] == transmission["maximum_delay_ns"] / 1_000_000
+                )
                 client_sha = sha256(raw_client).hexdigest()
                 report["client_evidence_sha256"] = client_sha
                 report["intake_client_journal_mode"] = "exclusive-wal" if args.exclusive_intake_journal_wal else "rollback"
@@ -1626,6 +1643,8 @@ def main(argv=None):
                     and replay == client_evidence["receipt_reconciliation"]
                     and replay["data_integrity"] == "SATISFIED"
                     and replay["counts"]["confirmed_requests"] == count
+                    and report["intake_workload_reconciled"]
+                    and report["first_upload_measurement_reconciled"]
                     and client_evidence["write_admission_pause_events"] == pause_events
                     and client_evidence["plan_sha256"] == proof["client_evidence"]["plan_sha256"]
                 )
@@ -1646,6 +1665,18 @@ def main(argv=None):
                 report["intake_program_client_report_sha256"] = sha256(private_report).hexdigest()
                 report["intake_program_published_decision"] = signed["published_decision"]
                 report["intake_program_registered_readers"] = signed["registered_reader_commands"] is True
+                observation = artifact["observation"]
+                maximum_delay_us = (transmission["maximum_delay_ns"] + 999) // 1000
+                signed_timing_matches = raw_program["maximum_first_upload_delay_us"] == maximum_delay_us
+                if envelope.evidence.result.value == "pass":
+                    signed_timing_matches = (signed_timing_matches and transmission["within_interval"] == count
+                                             and observation.get("maximum_first_upload_delay_us") == maximum_delay_us)
+                if "first_upload_overage" in observation:
+                    overage = observation["first_upload_overage"]
+                    signed_timing_matches = (signed_timing_matches and overage.get("maximum_delay_us") == maximum_delay_us
+                                             and overage.get("completed_requests") == count
+                                             and overage.get("late_requests") == count - transmission["within_interval"])
+                report["intake_program_first_upload_timing_bound"] = signed_timing_matches
                 timeline = raw_program["write_timeline"]
                 report["intake_program_write_timeline_state"] = timeline["state"]
                 if timeline["state"] == "observed":
@@ -1664,9 +1695,10 @@ def main(argv=None):
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
                     and signed["published_decision"] == envelope.evidence.result.value
+                    and signed_timing_matches
+                    and report["intake_workload_reconciled"]
                     and raw_program["required_workload_profile"] == {
-                        "sha256": proof["client_evidence"]["profile_sha256"], "scheduled_requests": count,
-                        "max_first_upload_delay_us": client_evidence["workload"]["interval_ns"] // 1000,
+                        "sha256": workload_sha, "scheduled_requests": count, "max_first_upload_delay_us": interval_ns // 1000,
                     }
                     and raw_program["journal"] == client_evidence["journal"]
                     and raw_program["database_readback"] == client_evidence["database_readback"]
