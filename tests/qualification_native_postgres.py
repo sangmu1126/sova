@@ -320,8 +320,11 @@ def main(argv=None):
                                  help="Reserve one native Linux CPU for the load clients on an owned host")
     cpu_reservation.add_argument("--reserve-intake-client-cpus", dest="intake_client_cpu_count", type=int,
                                  choices=(1, 2, 4), help="Reserve this many CPUs for native Linux load clients")
-    parser.add_argument("--reserve-intake-journal-cpu", action="store_true",
-                        help="Place all SQLite journal workers on one CPU outside the service and load client sets")
+    journal_placement = parser.add_mutually_exclusive_group()
+    journal_placement.add_argument("--reserve-intake-journal-cpu", action="store_true",
+                                   help="Place all journal workers on a separate CPU")
+    journal_placement.add_argument("--pin-intake-journal-to-client", action="store_true",
+                                   help="Run each offloaded journal on its own client's reserved CPU")
     parser.add_argument("--journey-case", choices=("complete", "unknown", "failback"))
     parser.add_argument("--journey-independent-placement", action="store_true",
                         help="Read and publish independent placement observations in the owned browser journey")
@@ -420,6 +423,8 @@ def main(argv=None):
     reserved = args.intake_client_cpu_count
     if args.reserve_intake_journal_cpu and not (reserved and args.offload_intake_journal):
         parser.error("Journal CPU reservation requires dedicated client CPUs and offloaded journals")
+    if args.pin_intake_journal_to_client and not (reserved == intake_clients and args.offload_intake_journal):
+        parser.error("Journal pinning to the client requires one reserved CPU per client and offloaded journals")
     server_cpus, client_cpus, journal_cpu = [], [], None
     if reserved:
         if args.suite != "intake" or sys.platform != "linux" or args.intake_linux_client_image:
@@ -1156,6 +1161,7 @@ def main(argv=None):
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
                              SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT="1" if args.defer_intake_wal_checkpoint else "0",
                              SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
+                             SOVA_TEST_INTAKE_PIN_JOURNAL_TO_CLIENT="1" if args.pin_intake_journal_to_client else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
@@ -1677,7 +1683,10 @@ def main(argv=None):
                                   "clients": [[client_cpus[shard % reserved]] for shard in range(intake_clients)]}
                                  if client_cpus else None)
             if args.offload_intake_journal and expected_affinity is not None:
-                expected_affinity["journal_workers"] = [server_cpus if journal_cpu is None else [journal_cpu]] * intake_clients
+                expected_affinity["journal_workers"] = (
+                    expected_affinity["clients"] if args.pin_intake_journal_to_client
+                    else [server_cpus if journal_cpu is None else [journal_cpu]] * intake_clients
+                )
             report["business_report_sha256"] = sha256(raw).hexdigest()
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])

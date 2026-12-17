@@ -1046,7 +1046,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
     journal_reservation = os.environ.get("SOVA_TEST_INTAKE_RESERVED_JOURNAL_CPU")
     journal_cpu = int(journal_reservation) if journal_reservation is not None else None
+    pin_journal_to_client = os.environ.get("SOVA_TEST_INTAKE_PIN_JOURNAL_TO_CLIENT") == "1"
     assert journal_cpu is None or (reserved_cpus is not None and offload_journal)
+    assert not pin_journal_to_client or (journal_cpu is None and reserved_cpus is not None and offload_journal)
     native_cpus = []
     registered_affinity = None
     if reserved_cpus is not None:
@@ -1058,8 +1060,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if offload_journal:
             if journal_cpu is not None:
                 assert journal_cpu >= 0 and journal_cpu not in (*native_cpus, *registered_affinity["server"])
-            registered_affinity["journal_workers"] = [registered_affinity["server"] if journal_cpu is None
-                                                      else [journal_cpu]] * client_count
+            if pin_journal_to_client:
+                assert len(native_cpus) == client_count
+                registered_affinity["journal_workers"] = registered_affinity["clients"]
+            else:
+                registered_affinity["journal_workers"] = [registered_affinity["server"] if journal_cpu is None
+                                                          else [journal_cpu]] * client_count
     if capture_client and (not separate_client or linux_image or not independent):
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
@@ -1246,7 +1252,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 request = body | {"shard": shard, "client_count": client_count}
                 if native_cpus:
                     request["reserved_native_cpu"] = native_cpus[shard % len(native_cpus)]
-                if journal_cpu is not None:
+                if pin_journal_to_client:
+                    request["reserved_journal_cpu"] = request["reserved_native_cpu"]
+                elif journal_cpu is not None:
                     request["reserved_journal_cpu"] = journal_cpu
                 proc.stdin.write(json.dumps(request))
                 proc.stdin.close()

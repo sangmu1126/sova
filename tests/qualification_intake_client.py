@@ -611,9 +611,8 @@ def main():
         raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
-    if journal_cpu is not None and (cpu is None or not offload_journal or type(journal_cpu) is not int
-                                    or journal_cpu < 0 or journal_cpu == cpu):
-        raise ValueError("Journal CPU must be separate from the native writer and requires offloading")
+    if journal_cpu is not None and (cpu is None or not offload_journal or type(journal_cpu) is not int or journal_cpu < 0):
+        raise ValueError("An explicit journal CPU requires a native client reservation and offloading")
     journal_cpus = None
     if cpu is not None:
         native_cpus = os.sched_getaffinity(0) if sys.platform == "linux" else set()
