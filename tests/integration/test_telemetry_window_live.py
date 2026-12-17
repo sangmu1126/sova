@@ -7,6 +7,7 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import ssl
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
@@ -363,12 +364,25 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
                 unhealthy_publish = publish_now.copy()
                 unhealthy_publish[unhealthy_publish.index("--report-output") + 1] = str(tmp_path / "observed-error.json")
                 unhealthy_publish[unhealthy_publish.index("--output") + 1] = str(tmp_path / "signed-observed-error.json")
+
+                def refusal_with_health_alarm(seconds):
+                    target_alert.set()
+                    try:
+                        refuse_during_measurement(seconds)
+                    finally:
+                        target_alert.clear()
+
                 with monkeypatch.context() as patch:
-                    patch.setattr(telemetry_capture, "sleep", refuse_during_measurement)
+                    patch.setattr(telemetry_capture, "sleep", refusal_with_health_alarm)
                     assert qualification(unhealthy_publish + [pin]) == 3
                 unhealthy = json.loads(capsys.readouterr().out)
                 assert unhealthy["published"] is True and unhealthy["result"] == "fail"
                 assert unhealthy["authorizes_execution"] is False
+                recorded = json.loads((tmp_path / "observed-error.json").read_text())
+                target = next(row for row in recorded["last_frame"]["workloads"] if row["environment_id"] == "target")
+                assert target["alerts_clear_during_window"] is False
+                counters = {row["http_status"]: row["sampled_counts"] for row in target["counter_history"]}
+                assert counters[401][-1] > counters[401][0]
                 assert datetime.now(UTC) < datetime.fromisoformat(receipt["valid_until"])
                 response = client.get(path + "/migration-readiness", headers=oidc.token(tenant, "auditor"))
                 assert response.status_code == 200
@@ -451,7 +465,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
     revisions = {"source": "a" * 64, "target": "b" * 64}
     scopes = {}
     with scraped_canaries(tmp_path, image, scopes, revisions) as (
-        policy_file, _, _, changes, pause_target, _, gap, _, wait_target_scrapes,
+        policy_file, _, _, changes, pause_target, target_alert, gap, target_refusal, wait_target_scrapes,
     ):
         policy = {
             "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(), "window_seconds": 3, "minimum_successes": 1,
@@ -527,6 +541,24 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         assert detail()["recorded_gate_checks"] == []
 
         wait_target_scrapes(present=True)
+        observe_and_submit("recovered-scrape", result="pass")
+        prior = json.loads((tmp_path / "recovered-scrape-signed.json").read_text())["envelope"]["evidence"]
+        target_alert.set()
+        target_refusal.set()
+        try:
+            observe_and_submit("verified-refusal-with-alert", result="fail")
+        finally:
+            target_refusal.clear()
+            target_alert.clear()
+        assert datetime.now(UTC) < datetime.fromisoformat(prior["valid_until"])
+        with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+            controlled.drive(h["tenant"], h["app"], h["unit"])
+        assert h["route"].get() == http_business["names"]["src"]
+        assert not writer_enabled("src") and not writer_enabled("tgt")
+        assert detail()["recorded_gate_checks"] == []
+
+        # The range query still sees recently active alerts after the instant series goes stale.
+        sleep(16)
         positive = observe_and_submit("both-healthy", result="pass")
         with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
             controlled.drive(h["tenant"], h["app"], h["unit"])
@@ -551,6 +583,17 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         summary, = detail()["recorded_gate_checks"]
         assert len(summary["receipt_sha256"]) == 64 and summary["phase"] == "before_activation"
         assert summary["evidence_count"] == len(recorded["evidence"])
+        if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+            failure_file = tmp_path / "verified-refusal-with-alert-signed.json"
+            recovery_file = tmp_path / "both-healthy-signed.json"
+            private_file(Path(directory) / "alert-cutover-readback.json", canonical_json({
+                "failure_envelope_sha256": sha256(failure_file.read_bytes()).hexdigest(),
+                "prior_pass_current_when_failure_selected": True,
+                "source_route_preserved_with_both_writers_closed": True,
+                "recovery_envelope_sha256": sha256(recovery_file.read_bytes()).hexdigest(),
+                "readiness_receipt_sha256": summary["receipt_sha256"],
+                "source_writer_remained_closed_after_target_activation": True,
+            }))
         archive_role = "receipt_auditor_" + uuid4().hex
         with psycopg.connect(postgres_database[0], autocommit=True) as admin:
             cutoff, = admin.execute("SELECT clock_timestamp()").fetchone()

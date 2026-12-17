@@ -7,7 +7,7 @@ from time import sleep
 
 from sova.domain import telemetry_window
 from sova.domain.contracts import ContractError, canonical_json, utc
-from sova.service.prometheus_samples import read_prometheus_samples
+from sova.service.prometheus_samples import ATTACHMENT_ALERT, HEALTH_ALERTS, read_prometheus_samples
 
 
 def capture(program, policy, backend, *, clock):
@@ -49,19 +49,36 @@ def current_frame_window(program, policy, first, last, *, clock):
     return start, end, expiry
 
 
+def _alerts_clear(row, *, final):
+    alerts = row["alerts"]
+    if (type(alerts) is not dict or set(alerts) != {"evaluation", "active"}
+            or alerts["evaluation"] != "observed" or type(alerts["active"]) is not list
+            or len(alerts["active"]) > len(HEALTH_ALERTS) + 1
+            or (final and type(row["alerts_clear_during_window"]) is not bool)):
+        raise ContractError("A current alert evaluation is required")
+    seen = set()
+    for alert in alerts["active"]:
+        if (type(alert) is not dict or set(alert) != {"name", "state"}
+                or alert["name"] not in (*HEALTH_ALERTS, ATTACHMENT_ALERT)
+                or alert["state"] not in ("pending", "firing") or alert["name"] in seen):
+            raise ContractError("Invalid or ambiguous registered alert")
+        seen.add(alert["name"])
+    return not seen and (not final or row["alerts_clear_during_window"])
+
+
 def _counts(frame, bindings, *, final=False):
     if len(frame["workloads"]) != len(bindings):
         raise ContractError("Two registered workload observations required")
     counts = {}
+    alerts_clear = True
     for row in frame["workloads"]:
         fields = {"counter_history", "alerts_clear_during_window"} if final else set()
         optional = {"query_route", "history_gaps_ms"} if final else {"query_route"}
         if (type(row) is not dict or set(row) - optional != fields | {
             "environment_id", "resource_id", "deployment_digest", "status", "counts", "alerts",
-        } or row["status"] != "observed" or row.get("query_route") not in (None, "fallback")
-                or row["alerts"] != {"evaluation": "observed", "active": []}
-                or (final and row["alerts_clear_during_window"] is not True)):
+        } or row["status"] != "observed" or row.get("query_route") not in (None, "fallback")):
             raise ContractError("All scoped counters and alert evaluations must be current")
+        alerts_clear &= _alerts_clear(row, final=final)
         key = (row["environment_id"], row["resource_id"], row["deployment_digest"])
         if key not in bindings or key in counts or type(row["counts"]) is not list or not 1 <= len(row["counts"]) <= 16:
             raise ContractError("Telemetry sample scope, deployment or count differs")
@@ -75,7 +92,7 @@ def _counts(frame, bindings, *, final=False):
                 raise ContractError("Invalid or ambiguous HTTP counter")
             statuses[status] = count
         counts[key] = (statuses, row.get("query_route"), row.get("counter_history"), row.get("history_gaps_ms"))
-    return counts
+    return counts, alerts_clear
 
 
 def _counter_changes(before, after, history):
@@ -106,7 +123,8 @@ def reconcile(program, policy, first, last, *, clock):
     bindings = {(scope.environment_id, scope.resource_id, policy["environments"][scope.environment_id]["deployment_digest"])
                 for scope in scopes}
     start, end, expiry = current_frame_window(program, policy, first, last, clock=clock)
-    initial, latest = _counts(first, bindings), _counts(last, bindings, final=True)
+    initial, initial_alerts_clear = _counts(first, bindings)
+    latest, latest_alerts_clear = _counts(last, bindings, final=True)
     if len({route for _, route, _, _ in (*initial.values(), *latest.values())}) != 1:
         raise ContractError("A telemetry window must use the same registered query route")
     rows = []
@@ -131,4 +149,6 @@ def reconcile(program, policy, first, last, *, clock):
                 "from_at": start.isoformat(), "to_at": end.isoformat(), "valid_until": expiry.isoformat(),
                 "rows": rows}
     telemetry_window.check_observation(measured, policy, program, observed_at=end, valid_until=expiry)
+    if not (initial_alerts_clear and latest_alerts_clear):
+        raise ContractError("An active alert prevents a positive telemetry window")
     return measured, end, expiry

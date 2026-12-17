@@ -128,3 +128,25 @@ def test_unproven_or_unhealthy_telemetry_replaces_no_positive_measurement(frames
         workload["alerts"]["evaluation"] = "unverified"
     with pytest.raises(ContractError):
         reconcile(program, policy, start, latest, clock=lambda: now)
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_confirmed_http_failure_is_preserved_when_health_alarm_also_fires(frames, status):
+    program, policy, start, end, now = frames
+    policy["maximum_sample_gap_ms"] = 1200
+    if status == 401:
+        policy["require_success_only"] = True
+    for row in end["workloads"]:
+        row["history_gaps_ms"] = {"counter": 1100, "alert": 1200}
+    initial, current = start["workloads"][1], end["workloads"][1]
+    initial["counts"].append({"http_status": status, "sampled_count": 0})
+    current["counts"].append({"http_status": status, "sampled_count": 1})
+    current["counter_history"].append({"http_status": status, "sampled_counts": [0, 1, 1]})
+    current["alerts"]["active"] = [{"name": "SovaSampledHealthErrors", "state": "firing"}]
+    current["alerts_clear_during_window"] = False
+
+    with pytest.raises(telemetry_window.ObservedHTTPFailure):
+        reconcile(program, policy, start, end, clock=lambda: now)
+    current["history_gaps_ms"]["alert"] += 1
+    with pytest.raises(ContractError, match="sample gap exceeds"):
+        reconcile(program, policy, start, end, clock=lambda: now)
