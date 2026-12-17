@@ -271,22 +271,28 @@ class PostgresOrderIntake:
             if not allowed:
                 raise psycopg.errors.InsufficientPrivilege("Active row security and a registered intake login are required")
             identity = (*self.scope, intent.customer, intent.idempotency_key)
-            row = conn.execute("SELECT " + _FIELDS + ",clock_timestamp() FROM sova_order_intake.orders "
-                "WHERE (tenant_id,run_id,customer,idempotency_key)=(%s,%s,%s,%s)"
-                f" AND (SELECT {_RLS_ACTIVE})", identity).fetchone()
-            if row is not None:
-                if row[3] != Decimal(intent.amount):
-                    raise IntakeConflict("Existing acceptance has a different amount")
-            else:
-                row = conn.execute(f"""INSERT INTO sova_order_intake.orders
-                    (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
+            amount = Decimal(intent.amount)
+            # Use one round trip for the replay and insert after acquiring the lock.
+            # The existing row still wins at capacity and never fires the insert trigger.
+            row = conn.execute(f"""WITH existing AS MATERIALIZED (
+                    SELECT {_FIELDS} FROM sova_order_intake.orders
+                    WHERE (tenant_id,run_id,customer,idempotency_key)=(%s,%s,%s,%s)
+                      AND (SELECT {_RLS_ACTIVE})
+                ), inserted AS (
+                    INSERT INTO sova_order_intake.orders (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
                     SELECT %s,%s,%s,%s,%s,clock_timestamp()+%s
-                    WHERE (SELECT {_RLS_ACTIVE}) AND {_COUNTER_ACTIVE}
-                      AND sova_order_intake.registered_total(%s,%s)<%s
-                    RETURNING """ + _FIELDS + ",clock_timestamp()",
-                    (*identity, Decimal(intent.amount), self.window, *self.scope, self.capacity)).fetchone()
-                if row is None:
-                    raise IntakeBusy("Intake capacity reached")
+                    WHERE NOT EXISTS (SELECT 1 FROM existing) AND (SELECT {_RLS_ACTIVE})
+                      AND {_COUNTER_ACTIVE} AND sova_order_intake.registered_total(%s,%s)<%s
+                    RETURNING {_FIELDS}
+                )
+                SELECT {_FIELDS},clock_timestamp() FROM existing
+                UNION ALL
+                SELECT {_FIELDS},clock_timestamp() FROM inserted""",
+                (*identity, *identity, amount, self.window, *self.scope, self.capacity)).fetchone()
+            if row is None:
+                raise IntakeBusy("Intake capacity reached")
+            if row[3] != amount:
+                raise IntakeConflict("Existing acceptance has a different amount")
             result = self._snapshot(row[:-1], utc(row[-1]))
         return result  # Only after the PostgreSQL fsync commitment returns.
 

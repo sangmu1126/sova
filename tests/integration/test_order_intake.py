@@ -525,6 +525,7 @@ def test_role_bound_durable_intake_is_idempotent_and_capacity_limited(intake_rol
     run = uuid4().hex
     intake, intake_role = intake_roles("orders", run, capacity=1)
     dispatch, _ = intake_roles("orders", run, dispatch=True)
+    observer, _ = intake_roles("orders", run, observe_only=True)
     foreign, _ = intake_roles("other", run)
     intent = OrderIntent("test", "customer-a", "batch-a", "18.23")
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -534,6 +535,9 @@ def test_role_bound_durable_intake_is_idempotent_and_capacity_limited(intake_rol
     assert results[0]["state"] == "accepted"
     assert foreign.status(acceptance_id, intent.customer) is None
     assert intake.status(acceptance_id, "other-customer") is None
+    assert observer.status(acceptance_id, intent.customer) == results[0]
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        observer.accept(intent)
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         dispatch.accept(OrderIntent("test", "customer-b", "new", "2"))
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -633,11 +637,14 @@ def test_role_bound_durable_intake_claim_skips_deferred_and_expired_orders(intak
 
 def test_role_bound_durable_intake_rejects_new_orders_with_disabled_counter(intake_roles, postgres_database):
     intake, _ = intake_roles("orders", uuid4().hex)
+    existing = OrderIntent("existing", "buyer", "before-disable", "1.00")
+    receipt = intake.accept(existing)
     assert intake.admission_ready()
     with psycopg.connect(postgres_database[0], autocommit=True) as admin:
         admin.execute("ALTER TABLE sova_order_intake.orders DISABLE TRIGGER order_intake_count_rows")
         try:
             assert not intake.admission_ready()
+            assert intake.accept(existing) == receipt
             with pytest.raises(ContractError, match="capacity"):
                 intake.accept(OrderIntent("blocked", "buyer", "disabled-counter", "1.00"))
         finally:
