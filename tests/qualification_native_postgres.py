@@ -292,6 +292,8 @@ def main(argv=None):
                         help="Increase the checkpoint threshold for the bounded exclusive WAL trial")
     parser.add_argument("--offload-intake-journal", action="store_true",
                         help="Keep each captured client journal on a dedicated worker thread")
+    parser.add_argument("--prioritize-intake-offers", action="store_true",
+                        help="Select up to four first offers ahead of pending journal work")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
@@ -387,6 +389,8 @@ def main(argv=None):
         parser.error("Deferred checkpointing requires a dedicated WAL journal")
     if args.offload_intake_journal and not args.capture_intake_client_evidence:
         parser.error("Journal worker requires native client evidence capture")
+    if args.prioritize_intake_offers and not args.offload_intake_journal:
+        parser.error("Prioritized offers require an offloaded durable journal")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
@@ -775,6 +779,7 @@ def main(argv=None):
         "intake_status_batch_wait_ms": ((args.intake_status_batch_wait_ms or 25)
                                        if args.suite == "intake" and args.batch_intake_status else None),
         "intake_status_start_delay_ms": args.intake_status_start_delay_ms if args.suite == "intake" else None,
+        "prioritize_intake_offers": args.prioritize_intake_offers if args.suite == "intake" else None,
         "prewarm_intake_writers": args.prewarm_intake_writers if args.suite == "intake" else None,
         "independent_intake_gateway": args.independent_intake_gateway if args.suite == "intake" else None,
         "cloud_resources_created": False,
@@ -1126,6 +1131,7 @@ def main(argv=None):
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
                              SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT="1" if args.defer_intake_wal_checkpoint else "0",
                              SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
+                             SOVA_TEST_PRIORITIZE_INTAKE_OFFERS="1" if args.prioritize_intake_offers else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
@@ -1679,6 +1685,8 @@ def main(argv=None):
                     expected_execution["status_batch_wait_ms"] = args.intake_status_batch_wait_ms
                 if args.offload_intake_journal:
                     expected_execution["offload_journal"] = True
+                if args.prioritize_intake_offers:
+                    expected_execution["prioritize_offers"] = True
                 if args.defer_intake_wal_checkpoint:
                     expected_execution["defer_wal_checkpoint"] = True
                 report["intake_execution_reconciled"] = (
@@ -1692,6 +1700,7 @@ def main(argv=None):
                     and proof["separate_status_pool"] is args.split_status_pool
                     and proof["independent_intake_gateway"] is args.independent_intake_gateway
                     and proof["native_linux_cpu_affinity"] == expected_affinity
+                    and proof["prioritize_offers"] is args.prioritize_intake_offers
                 )
                 report["intake_workload_reconciled"] = (
                     workload["profile"] == args.profile and workload["requests"] == count

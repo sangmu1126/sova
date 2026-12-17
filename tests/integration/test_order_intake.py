@@ -930,6 +930,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
+    prioritize_offers = os.environ.get("SOVA_TEST_PRIORITIZE_INTAKE_OFFERS") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
     defer_wal_checkpoint = os.environ.get("SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
@@ -969,6 +970,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
         pytest.fail("Intake journal worker requires captured client evidence")
+    if prioritize_offers and not offload_journal:
+        pytest.fail("Prioritized offers require an offloaded durable journal")
     if defer_wal_checkpoint and not exclusive_wal:
         pytest.fail("Deferred checkpointing requires a dedicated WAL journal")
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
@@ -987,6 +990,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["status_batch_wait_ms"] = status_batch_wait_ms
         if offload_journal:
             workload["execution"]["offload_journal"] = True
+        if prioritize_offers:
+            workload["execution"]["prioritize_offers"] = True
         if defer_wal_checkpoint:
             workload["execution"]["defer_wal_checkpoint"] = True
     if exclusive_wal:
@@ -1123,6 +1128,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 body["defer_wal_checkpoint"] = True
             if offload_journal:
                 body["offload_journal"] = True
+            if prioritize_offers:
+                body["prioritize_offers"] = True
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1355,8 +1362,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
+    assert {timing["prioritize_offers"] for timing in timings.values()} == {prioritize_offers}
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
+               "prioritize_offers": prioritize_offers,
+               "journal_offer_overtakes": sum(item.get("journal_offer_overtakes", 0) for item in timings.values()),
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
                "client_journal_modes": client_journal_modes,

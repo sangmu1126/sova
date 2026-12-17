@@ -47,6 +47,60 @@ def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
 
 
+class JournalWork:
+    """Choose the next transaction while keeping the SQLite connection on one thread."""
+
+    def __init__(self, worker):
+        self.loop = asyncio.get_running_loop()
+        self.worker = worker
+        self.offers = deque()
+        self.other = deque()
+        self.running = False
+        self.consecutive_overtakes = 0
+        self.overtakes = 0
+
+    async def call(self, command, *, first_offer=False):
+        result = self.loop.create_future()
+        (self.offers if first_offer else self.other).append((command, result))
+        if not self.running:
+            self._dispatch()
+        return await result
+
+    def _dispatch(self):
+        for queue in (self.offers, self.other):
+            while queue and queue[0][1].cancelled():
+                queue.popleft()
+        if not (self.offers or self.other):
+            self.running = False
+            self.consecutive_overtakes = 0
+            return
+        if self.offers and (not self.other or self.consecutive_overtakes < 4):
+            command, result = self.offers.popleft()
+            if self.other:
+                self.consecutive_overtakes += 1
+                self.overtakes += 1
+        else:
+            command, result = self.other.popleft()
+            self.consecutive_overtakes = 0
+        self.running = True
+        running = self.loop.run_in_executor(self.worker, command)
+        running.add_done_callback(partial(self._done, result))
+
+    def _done(self, result, running):
+        try:
+            value = running.result()
+        except asyncio.CancelledError:
+            result.cancel()
+        except Exception as error:
+            if not result.done():
+                result.set_exception(error)
+        else:
+            if not result.done():
+                result.set_result(value)
+        finally:
+            self._dispatch()
+
+
 @contextmanager
 def observe_collection_windows(*, clock=time.monotonic_ns, limit=256):
     """Retain a bounded history of GC time on this load client's event-loop thread."""
@@ -221,7 +275,8 @@ async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
-                         status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None):
+                         status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
+                         prioritize_offers=False):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
@@ -230,6 +285,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
     writer_connection_limit = 1 if single_writer_connection else 16 // client_count
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
+    if type(prioritize_offers) is not bool or (prioritize_offers and (journal is None or journal_worker is None)):
+        raise ValueError("Prioritized offers require an offloaded durable journal")
     async with (
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=writer_connection_limit,
@@ -242,11 +299,15 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         timings = {}
         writer_calls_in_progress = 0
         queue = asyncio.Queue() if batch_status else None
+        journal_work = JournalWork(journal_worker) if prioritize_offers else None
 
-        async def journal_call(method, *args, **kwargs):
+        async def journal_call(method, *args, first_offer=False, **kwargs):
             if journal_worker is None:
                 return method(*args, **kwargs)
-            return await loop.run_in_executor(journal_worker, partial(method, *args, **kwargs))
+            command = partial(method, *args, **kwargs)
+            if journal_work is not None:
+                return await journal_work.call(command, first_offer=first_offer)
+            return await loop.run_in_executor(journal_worker, command)
 
         def count_status_request(order, ids=1):
             timings[order]["status_http_requests"] += 1
@@ -324,7 +385,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     if attempt == 0:
                         queued_ns = time.monotonic_ns()
                         attempt_id, began_ns, committed_ns, first_journal_thread_cpu_ms = await journal_call(
-                            begin_first_attempt)
+                            begin_first_attempt, first_offer=True)
                         resumed_ns = time.monotonic_ns()
                         first_journal_commit_ms = (resumed_ns - queued_ns) / 1_000_000
                         first_journal_transaction_wall_ms = (committed_ns - began_ns) / 1_000_000
@@ -398,6 +459,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_journal_queue_ms": first_journal_queue_ms,
                 "first_journal_transaction_wall_ms": first_journal_transaction_wall_ms,
                 "first_journal_resume_ms": first_journal_resume_ms,
+                "prioritize_offers": prioritize_offers,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
                 "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
@@ -515,6 +577,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             if batcher is not None:
                 batcher.cancel()
                 await asyncio.gather(batcher, return_exceptions=True)
+        if journal_work is not None and timings:
+            next(iter(timings.values()))["journal_offer_overtakes"] = journal_work.overtakes
         return timings, final
 
 
