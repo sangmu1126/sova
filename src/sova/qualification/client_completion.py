@@ -19,7 +19,7 @@ from sova.domain.migration_program import (
     write_admission_pause_bound_ms,
 )
 from sova.domain.plans import LifecyclePlan
-from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline, registered_offer_schedule
 from sova.qualification.requests import measured_receipt, reconcile
 
 _MAX_FENCED_ROWS = 10000
@@ -169,6 +169,33 @@ def _first_upload_timing(journal, first, outcomes, scheduled, budget, *, unit_ns
     return (longest + unit_ns - 1) // unit_ns, late
 
 
+def matches_offer_schedule(offers, scheduled, *, interval_us, clients):
+    """Check the fixed-rate order client's numbered slots and journal partitions."""
+    if len(offers) != scheduled:
+        return False
+    slots, clocks = set(), {}
+    origin = None
+    interval_ns = interval_us * 1000
+    for offer in offers:
+        request_id = offer["request_id"]
+        match = re.fullmatch(r"cutover-([0-9]{3,4})", request_id)
+        if match is None:
+            return False
+        slot = int(match[1])
+        if slot >= scheduled or slot in slots or request_id != f"cutover-{slot:03d}":
+            return False
+        slots.add(slot)
+        clock = offer["clock_id"]
+        if clocks.setdefault(slot % clients, clock) != clock:
+            return False
+        start = offer["offered_ns"] - slot * interval_ns
+        if origin is None:
+            origin = start
+        if start < 0 or start != origin:
+            return False
+    return len(set(clocks.values())) == clients
+
+
 def build_completion_report(*, reference, plan, workload_profile_digest, scheduled,
                             journal, database_readback, authority_effects, admission_window, availability,
                             fenced_intake=None, write_timeline=None):
@@ -234,12 +261,21 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
             admitted[receipt[0]] = (request["customer"], request["idempotency_key"], request["amount"])
     confirmed = measured["counts"]["confirmed_requests"]
     deadline = first_upload_deadline(profile)
+    offer_schedule = registered_offer_schedule(profile)
     upload_timing = None
     if deadline is not None:
         unit, upload_budget = deadline
         upload_field = f"maximum_first_upload_delay_{unit}"
         upload_timing = _first_upload_timing(journal, first, outcomes, scheduled, upload_budget,
                                              unit_ns=1_000_000 if unit == "ms" else 1000)
+    verified_offer_slots = None
+    if offer_schedule is not None:
+        interval_us, clients = offer_schedule
+        if upload_timing is not None and matches_offer_schedule(journal["offers"], scheduled,
+                                                               interval_us=interval_us, clients=clients):
+            verified_offer_slots = scheduled
+        else:
+            upload_timing = None
     completion_times = {row["request_id"]: row["total_completion_ms"] for row in measured["requests"]}
     entirely_measured = len(completion_times) == scheduled and all(value is not None for value in completion_times.values())
     if upload_timing is not None and entirely_measured:
@@ -269,6 +305,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         report["required_workload_profile"] = profile
         if deadline is not None:
             report[upload_field] = upload_delay
+        if offer_schedule is not None:
+            report["verified_offer_slots"] = verified_offer_slots
     if write_timeline is not None:
         report["write_timeline"] = write_timeline
     private_report = json.dumps(report, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
@@ -285,6 +323,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
         evidence["workload_profile_sha256"] = workload_profile_digest
         if deadline is not None:
             evidence[upload_field] = upload_delay
+        if verified_offer_slots is not None:
+            evidence["verified_offer_slots"] = verified_offer_slots
     digest_only = {"report_sha256": evidence["report_sha256"]}
     # A complete destination read can prove an integrity violation even when
     # that violation prevents matching the receipt to its completion or fence.
@@ -305,6 +345,8 @@ def build_completion_report(*, reference, plan, workload_profile_digest, schedul
                 and _within_client_completion_budget(evidence | {upload_field: upload_budget}, availability)):
             timing_failure = failure | {"first_upload_overage": {"workload_profile_sha256": workload_profile_digest,
                 "completed_requests": confirmed, "late_requests": late_uploads, f"maximum_delay_{unit}": upload_delay}}
+            if verified_offer_slots is not None:
+                timing_failure["first_upload_overage"]["verified_offer_slots"] = verified_offer_slots
             if public_first_upload_overage(timing_failure, availability) is not None:
                 failure = timing_failure
         return failure, VerificationResult.FAIL, private_report

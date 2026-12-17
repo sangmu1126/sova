@@ -309,7 +309,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         async def user_order(number, offered_at, awake):
             nonlocal writer_calls_in_progress
             started = loop.time()
-            offered_ns = round(offered_at * 1_000_000_000)
+            offered_ns = start_ns + number * interval_ns
             key = f"cutover-{number:03d}"
             statuses, refused = [], []
             admitted = None
@@ -552,6 +552,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             if readiness.status_code != 200 or readiness.json() != {"status": "ok"}:
                 raise RuntimeError("The intake writer's HTTPS connection could not be readied")
         start = await synchronize_start() if synchronize_start is not None else loop.time()
+        start_ns = round(start * 1_000_000_000)
         final = {}
 
         async def complete_order(number, offered_at, awake):

@@ -10,8 +10,8 @@ import pytest
 
 from sova.qualification.http_orders import OrderHttpClient
 from sova.qualification.__main__ import main
-from sova.qualification.client_completion import _first_upload_timing
-from sova.domain.migration_program import public_first_upload_overage
+from sova.qualification.client_completion import _first_upload_timing, matches_offer_schedule
+from sova.domain.migration_program import CLIENT_COMPLETION_METHOD, _within_client_completion_budget, public_first_upload_overage
 from sova.qualification.requests import OrderIntent, RequestJournal, reconcile
 
 
@@ -34,6 +34,39 @@ def test_fractional_first_upload_deadline_is_exact(elapsed_ns, maximum_us, misse
     summary = public_first_upload_overage(failure, {"client_workload_profile": profile})
     assert summary == ({"completed_requests": 1, "late_requests": 1,
                         "maximum_delay_ms": 62.501, "budget_ms": 62.5} if misses else None)
+
+
+def test_registered_offer_schedule_binds_every_number_and_partition():
+    offers = [{"request_id": f"cutover-{slot:03d}", "clock_id": f"shard-{slot % 2}",
+               "offered_ns": 9_000_000_000 + slot * 62_500_000} for slot in range(5)]
+    def matches(rows):
+        return matches_offer_schedule(rows, 5, interval_us=62_500, clients=2)
+
+    assert matches(offers[::-1])
+    assert not matches(offers[:-1] + [offers[0]])
+    assert not matches(offers[:-1] + [offers[-1] | {"offered_ns": offers[-1]["offered_ns"] + 1}])
+    assert not matches(offers[:-1] + [offers[-1] | {"request_id": "cutover-0004"}])
+    assert not matches(offers[:-1] + [offers[-1] | {"clock_id": "shard-1"}])
+    assert not matches([row | {"clock_id": "shard-0"} for row in offers])
+
+
+def test_governed_timing_summary_requires_the_verified_slot_count():
+    profile = {"sha256": "a" * 64, "scheduled_requests": 2, "max_first_upload_delay_us": 62_500,
+               "offer_schedule": {"interval_us": 62_500, "client_processes": 2}}
+    availability = {"client_workload_profile": profile, "latency_budget_ref": "fixed-rate",
+                    "max_client_completion_wait_ms": 15_000, "max_write_admission_pause_ms": 5_000}
+    observation = {"method": CLIENT_COMPLETION_METHOD, "latency_budget_ref": "fixed-rate", "report_sha256": "b" * 64,
+                   "scheduled": 2, "first_attempt_accepted": 2, "client_confirmed": 2, "database_reconciled": 2,
+                   "maximum_completion_ms": 200, "write_admission_pause_ms": 5,
+                   "workload_profile_sha256": profile["sha256"], "maximum_first_upload_delay_us": 62_500}
+    assert not _within_client_completion_budget(observation, availability)
+    assert not _within_client_completion_budget(observation | {"verified_offer_slots": True}, availability)
+    assert _within_client_completion_budget(observation | {"verified_offer_slots": 2}, availability)
+    late = {"workload_profile_sha256": profile["sha256"], "completed_requests": 2,
+            "maximum_delay_us": 62_501, "late_requests": 1}
+    failure = {"report_sha256": "b" * 64, "first_upload_overage": late}
+    assert public_first_upload_overage(failure, availability) is None
+    assert public_first_upload_overage(failure | {"first_upload_overage": late | {"verified_offer_slots": 2}}, availability)
 
 
 INTENT = OrderIntent("request-1", "customer-1", "key-1", "12.50")

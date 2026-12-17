@@ -44,6 +44,26 @@ def first_upload_deadline(profile):
     return None
 
 
+def registered_offer_schedule(profile):
+    if profile is None:
+        return None
+    if type(profile) is not dict:
+        raise ContractError("A structured client workload profile is required")
+    if "offer_schedule" not in profile:
+        return None
+    schedule = profile["offer_schedule"]
+    _object(schedule, ("interval_us", "client_processes"))
+    interval, clients = schedule["interval_us"], schedule["client_processes"]
+    _integer(interval, minimum=1)
+    _integer(clients, minimum=1)
+    requests = profile.get("scheduled_requests")
+    _integer(requests, minimum=1)
+    if (interval > 60_000_000 or clients > min(16, requests)
+            or first_upload_deadline(profile) is None):
+        raise ContractError("A bounded offer schedule requires a registered transmission deadline")
+    return interval, clients
+
+
 class MigrationProfile(StrEnum):
     OBSERVE = "OBSERVE"
     PREPARE = "PREPARE"
@@ -231,12 +251,14 @@ def _validate(data):
     _text(availability["read_consistency_during_handoff"])
     if "client_workload_profile" in availability:
         profile = availability["client_workload_profile"]
-        _object(profile, ("sha256", "scheduled_requests"), ("max_first_upload_delay_ms", "max_first_upload_delay_us"))
+        _object(profile, ("sha256", "scheduled_requests"),
+                ("max_first_upload_delay_ms", "max_first_upload_delay_us", "offer_schedule"))
         digest(profile["sha256"])
         _integer(profile["scheduled_requests"], minimum=1)
         if profile["scheduled_requests"] > MAX_CLIENT_WORKLOAD_REQUESTS:
             raise ContractError("Client workload profile exceeds the supported request count")
         first_upload_deadline(profile)
+        registered_offer_schedule(profile)
     if "min_fenced_intake_receipts" in availability:
         minimum = availability["min_fenced_intake_receipts"]
         _integer(minimum, minimum=1)

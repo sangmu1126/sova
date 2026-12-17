@@ -1795,6 +1795,7 @@ def main(argv=None):
                 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
                 from sova.adapters.postgres_evidence_observations import observation_text
                 from sova.adapters.signed_evidence_codec import decode_envelope
+                from sova.qualification.client_completion import matches_offer_schedule
 
                 receipt = (output / "intake-program-signed-receipt.json").read_bytes()
                 private_report = (output / "intake-program-client-report.json").read_bytes()
@@ -1810,16 +1811,24 @@ def main(argv=None):
                 report["intake_program_registered_readers"] = signed["registered_reader_commands"] is True
                 observation = artifact["observation"]
                 maximum_delay_us = (transmission["maximum_delay_ns"] + 999) // 1000
-                signed_timing_matches = raw_program["maximum_first_upload_delay_us"] == maximum_delay_us
+                signed_timing_matches = (
+                    raw_program["maximum_first_upload_delay_us"] == maximum_delay_us
+                    and raw_program["verified_offer_slots"] == count
+                    and matches_offer_schedule(client_evidence["journal"]["offers"], count,
+                                               interval_us=interval_ns // 1000, clients=intake_clients)
+                )
                 if envelope.evidence.result.value == "pass":
                     signed_timing_matches = (signed_timing_matches and transmission["within_interval"] == count
+                                             and observation.get("verified_offer_slots") == count
                                              and observation.get("maximum_first_upload_delay_us") == maximum_delay_us)
                 if "first_upload_overage" in observation:
                     overage = observation["first_upload_overage"]
                     signed_timing_matches = (signed_timing_matches and overage.get("maximum_delay_us") == maximum_delay_us
                                              and overage.get("completed_requests") == count
+                                             and overage.get("verified_offer_slots") == count
                                              and overage.get("late_requests") == count - transmission["within_interval"])
                 report["intake_program_first_upload_timing_bound"] = signed_timing_matches
+                report["intake_program_off_schedule_journal_refused"] = signed["off_schedule_journal_refused"] is True
                 timeline = raw_program["write_timeline"]
                 report["intake_program_write_timeline_state"] = timeline["state"]
                 if timeline["state"] == "observed":
@@ -1835,6 +1844,7 @@ def main(argv=None):
                     and signed["published_http_status"] == 201 and signed["publication_transport"] == "verified-tls"
                     and signed["different_run_rejected"] is True
                     and report["intake_program_registered_readers"]
+                    and report["intake_program_off_schedule_journal_refused"]
                     and signed["summary"] == artifact["observation"]
                     and signed["summary"]["report_sha256"] == report["intake_program_client_report_sha256"]
                     and signed["published_decision"] == envelope.evidence.result.value
@@ -1842,6 +1852,7 @@ def main(argv=None):
                     and report["intake_workload_reconciled"]
                     and raw_program["required_workload_profile"] == {
                         "sha256": workload_sha, "scheduled_requests": count, "max_first_upload_delay_us": interval_ns // 1000,
+                        "offer_schedule": {"interval_us": interval_ns // 1000, "client_processes": intake_clients},
                     }
                     and raw_program["journal"] == client_evidence["journal"]
                     and raw_program["database_readback"] == client_evidence["database_readback"]

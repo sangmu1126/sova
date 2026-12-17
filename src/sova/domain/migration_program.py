@@ -39,7 +39,7 @@ from sova.domain.evidence import (
     VerificationResult,
     evaluate_gate,
 )
-from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline
+from sova.domain.service_contracts import MAX_CLIENT_WORKLOAD_REQUESTS, first_upload_deadline, registered_offer_schedule
 
 
 CLIENT_COMPLETION_VERIFIER = "resource-client-completion-budget-v1"
@@ -607,6 +607,7 @@ def public_first_upload_overage(observation, availability):
         return None
     try:
         deadline = first_upload_deadline(profile)
+        offer_schedule = registered_offer_schedule(profile)
     except ContractError:
         return None
     if deadline is None:
@@ -614,6 +615,8 @@ def public_first_upload_overage(observation, availability):
     unit, budget = deadline
     field = f"maximum_delay_{unit}"
     fields = {"workload_profile_sha256", "completed_requests", field}
+    if offer_schedule is not None:
+        fields.add("verified_offer_slots")
     if overage.keys() not in (fields, fields | {"late_requests"}):
         return None
     maximum = overage[field]
@@ -622,6 +625,9 @@ def public_first_upload_overage(observation, availability):
     if (type(maximum) is not int or not budget < maximum <= 3_600_000 * scale
             or type(requests) is not int or not 1 <= requests <= 1_000_000
             or (overage["workload_profile_sha256"], requests) != (profile.get("sha256"), profile.get("scheduled_requests"))):
+        return None
+    if offer_schedule is not None and (type(overage["verified_offer_slots"]) is not int
+                                       or overage["verified_offer_slots"] != requests):
         return None
     late = overage.get("late_requests")
     if "late_requests" in overage and (type(late) is not int or not 1 <= late <= requests):
@@ -688,12 +694,15 @@ def _within_client_completion_budget(observation, availability):
         fields.add("workload_profile_sha256")
     try:
         deadline = first_upload_deadline(profile)
+        offer_schedule = registered_offer_schedule(profile)
     except ContractError:
         return False
     if deadline is not None:
         unit, upload_budget = deadline
         upload_field = f"maximum_first_upload_delay_{unit}"
         fields.add(upload_field)
+    if offer_schedule is not None:
+        fields.add("verified_offer_slots")
     if (set(observation) != fields or observation["method"] != method
             or not availability.get("latency_budget_ref")
             or observation["latency_budget_ref"] != availability["latency_budget_ref"]):
@@ -705,6 +714,9 @@ def _within_client_completion_budget(observation, availability):
     total = observation["scheduled"]
     counts = (observation[key] for key in ("first_attempt_accepted", "client_confirmed", "database_reconciled"))
     if type(total) is not int or not 1 <= total <= MAX_CLIENT_WORKLOAD_REQUESTS:
+        return False
+    if offer_schedule is not None and (type(observation["verified_offer_slots"]) is not int
+                                       or observation["verified_offer_slots"] != total):
         return False
     if profile is not None and (observation["workload_profile_sha256"], total) != (
         profile["sha256"], profile["scheduled_requests"],

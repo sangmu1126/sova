@@ -89,21 +89,39 @@ def sign_intake_program(handoff, routed, *, registration, journals, directory, c
     frozen = _receipt_command("snapshot-intake-journals", "--output", snapshot,
                               *(arg for path in journals for arg in ("--journal", path)))
     sealed_path = folder / "signed.json"
+    profile = handoff["world"]["contract"].document["spec"]["availability"]["client_workload_profile"]
     signing_key = private_file(folder / "commitment-key", handoff["program_signing_key"].private_bytes_raw().hex())
-    try:
-        sealed = _receipt_command("sign-client-completion", *arguments, "--destination-dsn-file", target_dsn,
-            "--journal-snapshot", snapshot, "--journal-sha256", frozen["journal_sha256"],
+    offer_schedule_rejected = False
+
+    def sign(journal_file, journal_digest, report_file, signed_file):
+        return _receipt_command("sign-client-completion", *arguments, "--destination-dsn-file", target_dsn,
+            "--journal-snapshot", journal_file, "--journal-sha256", journal_digest,
             "--fenced-witness", witness, "--fenced-witness-sha256", witness_pin,
             "--key-file", signing_key, "--issuer", signer.issuer_id, "--key-id", signer.key_id,
-            "--report-output", Path(directory) / "intake-program-client-report.json", "--output", sealed_path,
+            "--report-output", report_file, "--output", signed_file,
             expected=(0, 3))
+
+    try:
+        sealed = sign(snapshot, frozen["journal_sha256"],
+                      Path(directory) / "intake-program-client-report.json", sealed_path)
+        if "offer_schedule" in profile:
+            off_schedule = json.loads(snapshot.read_bytes())
+            off_schedule["offers"][-1]["offered_ns"] -= 1
+            edited = json.dumps(off_schedule, sort_keys=True, separators=(",", ":"))
+            changed = private_file(folder / "journal-off-schedule.json", edited)
+            excluded_report = folder / "off-schedule-report.json"
+            excluded_signature = folder / "off-schedule.json"
+            excluded = sign(changed, sha256(edited.encode()).hexdigest(), excluded_report, excluded_signature)
+            assert excluded["verification_result"] == "unknown"
+            assert json.loads(excluded_report.read_bytes())["verified_offer_slots"] is None
+            assert set(json.loads(excluded_signature.read_bytes())["artifact"]["observation"]) == {"report_sha256"}
+            offer_schedule_rejected = True
     finally:
         signing_key.unlink()
     signed = json.loads(sealed_path.read_bytes())
     decision = VerificationResult(sealed["verification_result"])
     artifact = signed["artifact"]
     summary = artifact["observation"]
-    profile = handoff["world"]["contract"].document["spec"]["availability"]["client_workload_profile"]
 
     live_profile = publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                           and ob.verifier_version != CLIENT_COMPLETION_VERIFIER)
@@ -130,6 +148,14 @@ def sign_intake_program(handoff, routed, *, registration, journals, directory, c
         rejected = api.post(endpoint, headers=headers, json=submission(other_run))
         assert rejected.status_code == 422, rejected.text
         assert "registered program" in rejected.text
+        if "verified_offer_slots" in summary or "first_upload_overage" in summary:
+            if "first_upload_overage" in summary:
+                observation = summary | {"first_upload_overage": {key: value for key, value in
+                    summary["first_upload_overage"].items() if key != "verified_offer_slots"}}
+            else:
+                observation = {key: value for key, value in summary.items() if key != "verified_offer_slots"}
+            missing_schedule = api.post(endpoint, headers=headers, json=submission(artifact | {"observation": observation}))
+            assert missing_schedule.status_code == 422, missing_schedule.text
         token = private_file(Path(directory) / "intake-program-publication.token",
                              headers["authorization"].removeprefix("Bearer "))
         try:
@@ -164,6 +190,7 @@ def sign_intake_program(handoff, routed, *, registration, journals, directory, c
              "signed_submission": signed, "signer_public_key_hex": signer.public_key_hex,
              "published_http_status": 201, "publication_transport": "verified-tls", "different_run_rejected": True,
              "published_decision": decision.value, "registered_reader_commands": True,
+             "off_schedule_journal_refused": offer_schedule_rejected,
              "logins_separated": True, "authorizes_execution": False}
     private_file(Path(directory) / "intake-program-signed-receipt.json", json.dumps(proof, sort_keys=True))
     return proof
