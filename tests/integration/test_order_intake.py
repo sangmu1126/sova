@@ -955,6 +955,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert not prewarm_writer_pool or (capture_client and prewarm_writers and writer_connection_limit > 1)
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
     reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
+    journal_reservation = os.environ.get("SOVA_TEST_INTAKE_RESERVED_JOURNAL_CPU")
+    journal_cpu = int(journal_reservation) if journal_reservation is not None else None
+    assert journal_cpu is None or (reserved_cpus is not None and offload_journal)
     native_cpus = []
     registered_affinity = None
     if reserved_cpus is not None:
@@ -964,7 +967,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         registered_affinity = {"server": sorted(os.sched_getaffinity(0)),
                                "clients": [[native_cpus[shard % len(native_cpus)]] for shard in range(client_count)]}
         if offload_journal:
-            registered_affinity["journal_workers"] = [registered_affinity["server"]] * client_count
+            if journal_cpu is not None:
+                assert journal_cpu >= 0 and journal_cpu not in (*native_cpus, *registered_affinity["server"])
+            registered_affinity["journal_workers"] = [registered_affinity["server"] if journal_cpu is None
+                                                      else [journal_cpu]] * client_count
     if capture_client and (not separate_client or linux_image or not independent):
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
@@ -1145,6 +1151,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 request = body | {"shard": shard, "client_count": client_count}
                 if native_cpus:
                     request["reserved_native_cpu"] = native_cpus[shard % len(native_cpus)]
+                if journal_cpu is not None:
+                    request["reserved_journal_cpu"] = journal_cpu
                 proc.stdin.write(json.dumps(request))
                 proc.stdin.close()
             readiness = time.monotonic() + (12 if linux_image else 8)

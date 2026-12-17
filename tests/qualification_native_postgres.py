@@ -51,6 +51,13 @@ CORE_TESTS = (
 )
 
 
+def intake_cpu_layout(available, client_count, reserved, *, reserve_journal):
+    service_count = len(available) - reserved - int(reserve_journal)
+    if not 1 <= reserved <= client_count or service_count < 3:
+        raise ValueError("CPU reservation requires at least three service CPUs and one load client per reserved CPU")
+    return available[:service_count], available[-reserved:], available[service_count] if reserve_journal else None
+
+
 def checked_inputs(args):
     binaries = args.postgres_bin.resolve(strict=True)
     expected = (("postgres", args.postgres_sha256), ("initdb", args.initdb_sha256))
@@ -311,6 +318,8 @@ def main(argv=None):
                                  help="Reserve one native Linux CPU for the load clients on an owned host")
     cpu_reservation.add_argument("--reserve-intake-client-cpus", dest="intake_client_cpu_count", type=int,
                                  choices=(1, 2, 4), help="Reserve this many CPUs for native Linux load clients")
+    parser.add_argument("--reserve-intake-journal-cpu", action="store_true",
+                        help="Place all SQLite journal workers on one CPU outside the service and load client sets")
     parser.add_argument("--journey-case", choices=("complete", "unknown", "failback"))
     parser.add_argument("--journey-independent-placement", action="store_true",
                         help="Read and publish independent placement observations in the owned browser journey")
@@ -401,16 +410,19 @@ def main(argv=None):
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     writer_connection_limit = 1 if args.single_intake_writer_connection else 16 // intake_clients
     writer_probes = (writer_connection_limit if args.prewarm_intake_writer_pool else 1) * intake_clients if args.prewarm_intake_writers else 0
-    available_cpus = []
     reserved = args.intake_client_cpu_count
+    if args.reserve_intake_journal_cpu and not (reserved and args.offload_intake_journal):
+        parser.error("Journal CPU reservation requires dedicated client CPUs and offloaded journals")
+    server_cpus, client_cpus, journal_cpu = [], [], None
     if reserved:
         if args.suite != "intake" or sys.platform != "linux" or args.intake_linux_client_image:
             parser.error("Client CPU reservation requires the native Linux intake suite")
         available_cpus = sorted(os.sched_getaffinity(0))
-        if reserved > intake_clients or len(available_cpus) - reserved < 3:
-            parser.error("Client CPU reservation requires at least three service CPUs and one load client per reserved CPU")
-    server_cpus = available_cpus[:-reserved] if reserved else []
-    client_cpus = available_cpus[-reserved:] if reserved else []
+        try:
+            server_cpus, client_cpus, journal_cpu = intake_cpu_layout(
+                available_cpus, intake_clients, reserved, reserve_journal=args.reserve_intake_journal_cpu)
+        except ValueError as error:
+            parser.error(str(error))
     pg, security_source, pool_source = checked_inputs(args)
     source_paths = (repo / "src", security_source, *((pool_source,) if pool_source else ()))
     sys.path[:0] = [str(path) for path in source_paths]
@@ -1133,6 +1145,8 @@ def main(argv=None):
                     local["SOVA_TEST_INTAKE_CLOUD_PAIR"] = "1"
                 if client_cpus:
                     local["SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS"] = ",".join(map(str, client_cpus))
+                if journal_cpu is not None:
+                    local["SOVA_TEST_INTAKE_RESERVED_JOURNAL_CPU"] = str(journal_cpu)
             if args.suite == "authority":
                 local.update(SOVA_TEST_AUTHORITY_SOURCE_DSN=servers["authority-source"],
                              SOVA_TEST_AUTHORITY_TARGET_DSN=servers["authority-target"])
@@ -1635,7 +1649,7 @@ def main(argv=None):
                                   "clients": [[client_cpus[shard % reserved]] for shard in range(intake_clients)]}
                                  if client_cpus else None)
             if args.offload_intake_journal and expected_affinity is not None:
-                expected_affinity["journal_workers"] = [server_cpus] * intake_clients
+                expected_affinity["journal_workers"] = [server_cpus if journal_cpu is None else [journal_cpu]] * intake_clients
             report["business_report_sha256"] = sha256(raw).hexdigest()
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])

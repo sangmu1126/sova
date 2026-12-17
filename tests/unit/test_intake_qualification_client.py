@@ -22,6 +22,17 @@ from qualification_intake_client import (
     poll_status_batches,
     readback_first_uploads,
 )
+from qualification_native_postgres import intake_cpu_layout
+
+
+def test_intake_cpu_layout_separates_journal_workers_from_services_and_publishers():
+    available = [0, 1, 3, 4, 8, 9, 10, 12]
+    assert intake_cpu_layout(available, 4, 4, reserve_journal=False) == ([0, 1, 3, 4], [8, 9, 10, 12], None)
+    assert intake_cpu_layout(available, 4, 4, reserve_journal=True) == ([0, 1, 3], [8, 9, 10, 12], 4)
+    with pytest.raises(ValueError, match="at least three service CPUs"):
+        intake_cpu_layout(available[:-1], 4, 4, reserve_journal=True)
+    with pytest.raises(ValueError, match="one load client per reserved CPU"):
+        intake_cpu_layout(available, 2, 4, reserve_journal=True)
 
 
 def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):

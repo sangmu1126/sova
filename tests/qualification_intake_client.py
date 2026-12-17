@@ -541,6 +541,7 @@ def main():
     shard, client_count = config["shard"], config["client_count"]
     clock = config.pop("schedule_clock", "native")
     cpu = config.pop("reserved_native_cpu", None)
+    journal_cpu = config.pop("reserved_journal_cpu", None)
     profile_digest = config.pop("journal_profile_digest", None)
     exclusive_wal = config.pop("exclusive_journal_wal", False)
     defer_wal_checkpoint = config.pop("defer_wal_checkpoint", False)
@@ -553,13 +554,19 @@ def main():
         raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
+    if journal_cpu is not None and (cpu is None or not offload_journal or type(journal_cpu) is not int
+                                    or journal_cpu < 0 or journal_cpu == cpu):
+        raise ValueError("Journal CPU must be separate from the native writer and requires offloading")
     journal_cpus = None
     if cpu is not None:
+        native_cpus = os.sched_getaffinity(0) if sys.platform == "linux" else set()
         if (clock != "native" or sys.platform != "linux" or type(cpu) is not int
-                or cpu < 0 or cpu in os.sched_getaffinity(0)):
+                or cpu < 0 or cpu in native_cpus):
             raise ValueError("Client CPU must be reserved outside the native server CPU set")
+        if journal_cpu in native_cpus:
+            raise ValueError("Reserved journal CPU must be outside the native server CPU set")
         if offload_journal:
-            journal_cpus = os.sched_getaffinity(0)
+            journal_cpus = native_cpus if journal_cpu is None else {journal_cpu}
         os.sched_setaffinity(0, {cpu})
         if os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation was not applied")
