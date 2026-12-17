@@ -455,10 +455,14 @@ def test_redirects_are_never_followed(journal):
 
 
 def test_lookup_alone_cannot_confirm_an_order_from_before_the_run(journal):
+    with pytest.raises(ValueError, match="Intent must be persisted"):
+        journal.begin(INTENT.request_id, kind="lookup")
     journal.request(INTENT)
     with pytest.raises(ValueError, match="previously recorded"):
         journal.begin(INTENT.request_id, kind="lookup")
-    report = reconcile(journal.snapshot(), observation(journal, []))
+    recorded = journal.snapshot()
+    assert recorded["attempts"] == []
+    report = reconcile(recorded, observation(journal, []))
     assert report["data_integrity"] == "UNKNOWN"
 
 

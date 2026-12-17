@@ -317,18 +317,23 @@ class RequestJournal:
         if kind not in ("submit", "lookup"):
             raise ValueError("Unknown attempt kind")
         start = self._now()
-        request = self.db.execute("SELECT clock_id,created_ns FROM requests WHERE request_id=?",
-                                  (identifier(request_id),)).fetchone()
+        request_id = identifier(request_id)
+        if kind == "lookup":
+            request = self.db.execute("""SELECT r.clock_id,r.created_ns,
+                EXISTS (SELECT 1 FROM attempts a WHERE a.request_id=r.request_id AND a.kind='submit') AS has_submission
+                FROM requests r WHERE r.request_id=?""", (request_id,)).fetchone()
+        else:
+            request = self.db.execute("SELECT clock_id,created_ns FROM requests WHERE request_id=?",
+                                      (request_id,)).fetchone()
         if request is None:
             raise ValueError("Intent must be persisted before transmission")
-        if self.captures_uploads and kind == "submit":
+        if kind == "lookup":
+            if not request["has_submission"]:
+                raise ValueError("Lookup requires a previously recorded submission attempt")
+        elif self.captures_uploads:
             offer = self.db.execute("SELECT clock_id,offered_ns FROM offers WHERE request_id=?", (request_id,)).fetchone()
             if offer is None or offer["clock_id"] != self.clock_id or offer["offered_ns"] > start:
                 raise ValueError("A submission must follow its registered offer in the original clock domain")
-        if kind == "lookup" and self.db.execute(
-                "SELECT 1 FROM attempts WHERE request_id=? AND kind='submit' LIMIT 1",
-                (request_id,)).fetchone() is None:
-            raise ValueError("Lookup requires a previously recorded submission attempt")
         if request["clock_id"] == self.clock_id and start < request["created_ns"]:
             raise ValueError("Monotonic clock regressed")
         return self._append_attempt(request_id, kind, start)
