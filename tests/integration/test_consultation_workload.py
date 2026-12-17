@@ -135,6 +135,35 @@ def test_customer_room_and_attachment_access_isolation(consultation):
     assert b.get(f"/api/rooms/{room}/attachments").status_code == 403
 
 
+def test_local_storage_outage_preserves_attachment_retry(consultation, tmp_path):
+    client = consultation["clients"][0]
+    room = consultation["users"][0]["room_id"]
+    key = str(uuid4())
+    endpoint = f"/api/rooms/{room}/attachments/{key}"
+    payload = b"synthetic destination attachment"
+    headers = {"Content-Type": "application/octet-stream", "X-Filename": "test.txt"}
+    storage = consultation["objects"].root
+    offline = tmp_path / "storage-offline"
+    storage.rename(offline)
+    try:
+        response = client.put(endpoint, content=payload, headers=headers)
+        assert response.status_code == 503 and response.headers["Retry-After"] == "2"
+        assert response.json() == {"error": "object_store_unavailable"}
+        assert client.get(endpoint).status_code == 403
+    finally:
+        offline.rename(storage)
+    saved = client.put(endpoint, content=payload, headers=headers)
+    assert saved.status_code == 200
+    assert client.put(endpoint, content=payload, headers=headers).json() == saved.json()
+    assert client.get(endpoint).content == payload
+    with psycopg.connect(consultation["dsn"]) as owner:
+        ready = owner.execute(sql.SQL("SELECT state FROM {}.attachments WHERE attachment_id=%s").format(
+            sql.Identifier(consultation["schema"])), (key,)).fetchall()
+        events = owner.execute(sql.SQL("SELECT count(*) FROM {}.audit WHERE event='attachment_ready' AND request_id=%s").format(
+            sql.Identifier(consultation["schema"])), (key,)).fetchone()[0]
+    assert ready == [("ready",)] and events == 1
+
+
 def test_ready_attachment_pages_are_ordered_and_bound_to_the_room(consultation, now):
     c = consultation
     customer, other_customer, counselor = c["clients"]

@@ -16,13 +16,14 @@ from uuid import uuid4
 import time
 
 import psycopg
+from psycopg.conninfo import make_conninfo
 from psycopg import sql
 import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("opentelemetry.sdk")
 from fastapi.testclient import TestClient
-from examples.consultation.operator import prepare, grant_application, set_writes
+from examples.consultation.operator import prepare, grant_application, invite as issue_invite, set_writes
 from examples.consultation.attachment_handoff import (
     AttachmentHandoffBlocked,
     stage_ready_attachments,
@@ -32,6 +33,7 @@ from examples.consultation.storage import ConsultationStore
 from examples.consultation.service import create_app
 from examples.consultation.objects import LocalObjects
 from examples.consultation.telemetry import WorkloadTelemetry
+from qualification_runtime import private_file
 from replication_support import logical_pair
 from sova.adapters.postgres_sequences import (
     PostgresSequenceObserver,
@@ -72,7 +74,7 @@ TABLES = tuple(
     ],
 )
 def test_committed_messages_files_and_sessions_survive_controlled_database_transition(
-    postgres_database, tmp_path, request, separate_cluster, encrypted_target, websocket_browser
+    postgres_database, tmp_path, request, monkeypatch, separate_cluster, encrypted_target, websocket_browser
 ):
     if websocket_browser and os.environ.get("SOVA_TEST_CONSULTATION_WSS") != "1":
         pytest.skip("Requires the registered native HAProxy and Chromium profile")
@@ -177,7 +179,6 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
         )
         browser = None
         if websocket_browser:
-            from examples.consultation.operator import invite as issue_invite
             from qualification_consultation_websocket import consultation_browser
 
             directory = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"]) / "consultation-wss"
@@ -410,21 +411,46 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
             )
         assert source.get("/health").status_code == 503
         # Newly created target file/data must survive recovery too.
-        assert (
-            target.put(
+        with ExitStack() as fresh_app:
+            uploader = target
+            if encrypted_target:
+                with psycopg.connect(pair.dsns["target"], autocommit=True) as owner:
+                    fresh_invite = issue_invite(owner, "consultation", invite["user_id"],
+                                                datetime.now(UTC) + timedelta(minutes=2))
+                dsn_file = private_file(tmp_path / "destination.dsn", make_conninfo(
+                    pair.dsns["target"], user=pair.roles["target_app"],
+                ))
+                config = fresh_app.enter_context(monkeypatch.context())
+                config.setenv("DATABASE_URL_FILE", str(dsn_file))
+                config.setenv("CONSULTATION_ENVIRONMENT", "target")
+                assert not source_files.exists()
+                origin = str(target.base_url).rstrip("/")
+                cold = create_app(origin=origin, telemetry=WorkloadTelemetry(
+                    application_id="consultation", environment="target", deployment_revision="a" * 64,
+                ))
+                uploader = fresh_app.enter_context(TestClient(cold, base_url=origin, headers={"Origin": origin}))
+                health = uploader.get("/health")
+                assert health.status_code == 200 and health.json()["environment"] == "target"
+                login = uploader.post("/api/session", json={"invite": fresh_invite})
+                assert login.status_code == 200
+                uploader.headers["X-Consultation-CSRF"] = login.json()["csrf"]
+                assert uploader.get(f"/api/rooms/{room}/messages").json() == [committed.json(), written.json()]
+                assert uploader.get(f"/api/rooms/{room}/attachments/{attachment}").content == file_data
+                assert uploader.get(f"/api/rooms/{room}/attachments/{late_attachment}").content == late_content
+            uploaded = uploader.put(
                 f"/api/rooms/{room}/attachments/{new_attachment}",
                 content=new_file,
                 headers={
                     "Content-Type": "application/octet-stream",
                     "X-Filename": "target.txt",
                 },
-            ).status_code
-            == 200
-        )
+            )
+            assert uploaded.status_code == 200
+            if encrypted_target:
+                assert_destination_ciphertext(new_attachment, new_file)
+                assert uploader.get(f"/api/rooms/{room}/attachments/{new_attachment}").content == new_file
+                assert not source_files.exists() and source.get("/health").status_code == 503
         if encrypted_target:
-            assert_destination_ciphertext(new_attachment, new_file)
-            assert not source_files.exists()
-            assert target.get(f"/api/rooms/{room}/attachments/{new_attachment}").content == new_file
             unavailable.rename(source_files)
         with psycopg.connect(pair.dsns["target"], autocommit=True) as owner:
             target_epoch = set_writes(owner, schema="consultation", enabled=False)
@@ -557,6 +583,7 @@ def test_committed_messages_files_and_sessions_survive_controlled_database_trans
                 "forward_and_reverse_tls": True,
                 "destination_ciphertext_observed": True,
                 "destination_served_with_source_objects_unavailable": True,
+                "destination_cold_start_with_fresh_session_and_private_files": True,
                 "received_attachment_survived_recovery": True,
                 "recovered_declared_tables": len(TABLES),
                 "verified_forward_objects": attachment_receipt["attachments_verified"],

@@ -1569,6 +1569,9 @@ def main(argv=None):
             report["passed"] = (report["passed"] and counts == {"tests": 3, "skipped": 0, "failures": 0, "errors": 0}
                                 and report["target_clock_checks"]["passed"] and evidence.is_file())
             if evidence.is_file():
+                transition = json.loads(evidence.read_bytes())
+                report["passed"] = (report["passed"]
+                                    and transition.get("destination_cold_start_with_fresh_session_and_private_files") is True)
                 report["encrypted_consultation_transition_sha256"] = sha256(evidence.read_bytes()).hexdigest()
         if args.suite == "consultation-wss":
             evidence = output / "consultation-wss" / "browser.json"

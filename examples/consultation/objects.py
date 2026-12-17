@@ -59,19 +59,22 @@ class LocalObjects:
         if type(content) is not bytes or not 1 <= len(content) <= 1048576:
             raise AppError()
         target = self.root / key
-        fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=self.root)
         try:
-            with os.fdopen(fd, "wb") as output:
-                output.write(content)
-                output.flush()
-                os.fsync(output.fileno())
+            fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=self.root)
             try:
-                os.link(temporary, target, follow_symlinks=False)
-            except FileExistsError:
-                if self.get(key) != content:
-                    raise Conflict()
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+                with os.fdopen(fd, "wb") as output:
+                    output.write(content)
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    os.link(temporary, target, follow_symlinks=False)
+                except FileExistsError:
+                    if self.get(key) != content:
+                        raise Conflict()
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        except OSError:
+            raise ObjectUnavailable() from None
 
 
 class S3Objects:
