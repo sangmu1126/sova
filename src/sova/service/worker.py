@@ -245,13 +245,16 @@ class HandoffWorker:
             .acquire(proof, self.owner_id, lease_seconds=self.lease_seconds)
         step = coordinator._current(revision, plan)[1].next_operation
         op = doc["operations"][step]
+        journal, executor = self._executor(ownership, recovery)
+        issued = journal.recovery_command(op["operation_id"])
+        # The previous owner may itself have held a read-only recovery lease.
+        command = coordinator.next_command(revision, plan, operation_id=operation,
+                                           epoch=issued.fencing_epoch)
+        if command.fingerprint != issued.fingerprint:
+            raise ContractError("Issued recovery command differs from the frozen handoff step")
         execution = self.catalog.build(tenant, application_id, op["adapter"]["adapter_id"],
                                        revision)
-        # The same command the lost worker issued (its epoch), read back only.
-        command = coordinator.next_command(revision, plan, operation_id=operation,
-                                           epoch=proof.source_epoch)
-        effect = self._executor(ownership, recovery)[1].reconcile(command, permit_for(command),
-                                                                  execution.adapter)
+        effect = executor.reconcile(issued, permit_for(issued), execution.adapter)
         ownership.release(recovery)
         log.info("reconciled %s/%s step %s after a lost worker: %s", application_id, operation,
                  op["kind"], effect.status)

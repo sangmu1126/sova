@@ -164,6 +164,25 @@ class PostgresEffectJournal:
         if lease.tenant_id != ownership.tenant_id:
             raise ContractError("Effect journal tenant mismatch")
 
+    def recovery_command(self, step_id):
+        """Read the original issued command, including its mutation epoch."""
+        with self.lifecycle.transaction() as conn:
+            grant, _ = self.ownership.require_current(conn, self.lease)
+            if self.lease.mode != ExecutionMode.RECONCILE:
+                raise ContractError("A recovery lease is required to inspect an issued command")
+            rows = conn.execute("""SELECT fingerprint,command_document FROM sova_control.effects
+                WHERE tenant_id=%s AND application_id=%s AND operation_id=%s
+                  AND fingerprint=ANY(%s::text[]) AND command_document->>'step_id'=%s
+                  AND status IN ('in_flight','unknown') LIMIT 2""",
+                (self.lease.tenant_id, self.lease.application_id, self.lease.operation_id, grant[7], step_id)).fetchall()
+            if len(rows) != 1:
+                raise ContractError("Recovery proof must identify one issued command for the current step")
+            fingerprint, document = rows[0]
+            command = EffectCommand.from_document(document)
+            if command.fingerprint != fingerprint or command.fencing_epoch >= self.lease.epoch:
+                raise ContractError("Issued command identity or mutation epoch is invalid")
+            return command
+
     def require_command(self, conn, command, *, mutation):
         row, database_now = self.ownership.require_current(conn, self.lease)
         if (

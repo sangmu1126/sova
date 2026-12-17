@@ -50,6 +50,7 @@ from sova.domain import post_change_slo, telemetry_window
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.change_impact import PlanReevaluationRequired
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
+from sova.domain.execution import pending_digest
 from sova.domain.migration_program import (CLIENT_COMPLETION_VERIFIER, MigrationArea, MigrationProgramReference,
                                            ProgramRequirement, bind_program_observation, program_run_digest, six_area_program)
 from sova.domain.signed_evidence import VerifierTrust
@@ -1419,3 +1420,101 @@ def test_same_pod_restart_without_remote_settlement_does_not_recover_a_step(
         h["tenant"], h["app"], h["unit"])
     assert record is None
     assert h["route"].get() == business["names"]["src"]
+
+
+def test_repeated_readback_after_recovery_worker_loss_preserves_protection(
+        postgres_database, now, business, tmp_path, monkeypatch):
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path)
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    owners = [(f"worker-{index}", str(uuid4())) for index in range(3)]
+    mutation_owner, interrupted_owner, recovery_owner = (
+        f"{name}.{uid}.{uuid4().hex[:12]}" for name, uid in owners
+    )
+    crashed_mid_step(h, business, tmp_path, mutation_owner)
+    with lifecycle.transaction() as conn:
+        original_fingerprint, document = conn.execute("""SELECT fingerprint,command_document FROM sova_control.effects
+            WHERE application_id=%s AND status='in_flight'""", (h["app"],)).fetchone()
+        original_epoch, = conn.execute("SELECT epoch FROM sova_control.app_execution WHERE application_id=%s",
+                                       (h["app"],)).fetchone()
+    assert document["action"] == "copy_content"
+    requested = []
+
+    def settlement(**context):
+        assert (context["tenant_id"], context["application_id"], context["operation_id"], context["pending_digest"]) == (
+            h["tenant"], h["app"], "handoff-" + h["plan"].plan_id[-24:], pending_digest((original_fingerprint,)),
+        )
+        requested.append((context["owner_id"], context["epoch"]))
+        # The owned PostgreSQL copy completed before its test process exited.
+        # Subsequent recovery workers in this fixture are allowed only readback.
+        return True
+
+    def observer(owner, stopped):
+        return KubernetesWorkerQuiescence(pod_running=lambda name, uid: False if (name, uid) == stopped else None,
+                                          clock=h["clock"], requests_settled=settlement, this_owner=owner)
+
+    adapter_id = h["world"]["manifest"].adapter_id
+    build = h["catalog"].factories[adapter_id]
+    readbacks = []
+    interrupt_readback = True
+
+    def instrumented(*args):
+        execution = build(*args)
+        apply, readback = execution.adapter.apply, execution.adapter.readback
+
+        def no_copy_replay(command):
+            assert command.action != "copy_content"
+            return apply(command)
+
+        def observe(command, at):
+            if command.action == "copy_content":
+                readbacks.append(command.fingerprint)
+                if interrupt_readback:
+                    raise TimeoutError("fixture response lost during recovery")
+            return readback(command, at)
+
+        monkeypatch.setattr(execution.adapter, "apply", no_copy_replay)
+        monkeypatch.setattr(execution.adapter, "readback", observe)
+        return execution
+
+    monkeypatch.setitem(h["catalog"].factories, adapter_id, instrumented)
+    with pytest.raises(TimeoutError, match="response lost during recovery"):
+        worker(h, interrupted_owner, quiescence=observer(interrupted_owner, owners[0]), lease_seconds=1).drive(
+            h["tenant"], h["app"], h["unit"])
+    deadline = time.monotonic() + 4
+    while True:
+        with lifecycle.transaction() as conn:
+            recovery_epoch, expired = conn.execute("""SELECT epoch,valid_until<=clock_timestamp()
+                FROM sova_control.app_execution WHERE application_id=%s AND mode='reconcile'""", (h["app"],)).fetchone()
+        if expired:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    assert recovery_epoch > original_epoch
+    assert h["route"].get() == business["names"]["src"]
+    interrupt_readback = False
+    record = worker(h, recovery_owner, quiescence=observer(recovery_owner, owners[1])).drive(h["tenant"], h["app"], h["unit"])
+    assert record.state == HandoffState.HANDOFF_COMPLETE, (record.reason, record.held_from)
+    assert requested == [(mutation_owner, original_epoch), (interrupted_owner, recovery_epoch)]
+    assert readbacks == [original_fingerprint, original_fingerprint]
+    assert h["route"].get() == business["names"]["tgt"]
+    with lifecycle.transaction() as conn:
+        assert conn.execute("""SELECT e.fingerprint,a.status FROM sova_control.effects e JOIN sova_control.effect_events a
+            USING(tenant_id,application_id,idempotency_key) WHERE e.application_id=%s AND e.command_document->>'action'='copy_content'
+            ORDER BY a.revision""", (h["app"],)).fetchall() == [
+                (original_fingerprint, "prepared"), (original_fingerprint, "in_flight"), (original_fingerprint, "confirmed_applied"),
+            ]
+    with business["connect"](business["names"]["tgt"]) as conn:
+        assert conn.execute("SELECT count(*) FROM orders").fetchone() == (50,)
+        assert conn.execute("SELECT has_table_privilege(%s,'orders','INSERT')", (business["app"],)).fetchone() == (True,)
+    with business["connect"](business["names"]["src"]) as conn:
+        assert conn.execute("SELECT has_table_privilege(%s,'orders','INSERT')", (business["app"],)).fetchone() == (False,)
+    if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        from qualification_private_files import private_file
+
+        private_file(Path(directory) / "repeated-handoff-readback.json", json.dumps({
+            "final_authority": str(record.state), "copy_count": 1, "copied_orders": 50,
+            "original_mutation_epoch": original_epoch, "interrupted_recovery_epoch": recovery_epoch,
+            "reconciled_command_sha256": original_fingerprint,
+            "same_command_readbacks": len(readbacks), "source_writer_closed_and_target_writer_open": True,
+            "settlement_provider": "owned_test_fixture",
+        }))
