@@ -14,9 +14,11 @@ import qualification_linux_intake as linux_intake
 from sova.qualification.requests import RequestJournal
 
 from qualification_intake_client import (
+    cpu_counter_delta,
     launch_offered_slots,
     linux_cpu_cgroup,
     linux_cpu_counters,
+    linux_thread_cpu_counters,
     observe_collection_windows,
     observe_intake,
     poll_status_batches,
@@ -44,6 +46,9 @@ def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
         "event_loop_run_ns": 1001, "event_loop_wait_ns": 203, "event_loop_scheduling_periods": 14,
         "cgroup_usage_us": 1213, "cgroup_throttled_periods": 3, "cgroup_throttled_us": 21,
     }
+    baseline = linux_thread_cpu_counters(thread)
+    thread.write_text("1200 100 17\n")
+    assert cpu_counter_delta(baseline, linux_thread_cpu_counters(thread)) == {"run_ns": 199, "scheduling_periods": 3}
     thread.write_text("malformed counters\n")
     group.write_text("usage_usec -1213\nnr_throttled 3\nthrottled_usec unknown\n")
     assert linux_cpu_counters(thread=thread, group=group) == {"cgroup_throttled_periods": 3}

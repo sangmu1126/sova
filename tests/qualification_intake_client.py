@@ -115,16 +115,23 @@ def linux_cpu_cgroup(*, membership=Path("/proc/self/cgroup"), root=Path("/sys/fs
     return None
 
 
-def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=None):
-    counters = {}
+def linux_thread_cpu_counters(thread=Path("/proc/thread-self/schedstat")):
     try:
         with thread.open() as source:
             fields = source.read(256).split()
         if len(fields) == 3 and all(re.fullmatch(r"[0-9]{1,20}", value) for value in fields):
-            counters.update(event_loop_run_ns=int(fields[0]), event_loop_wait_ns=int(fields[1]),
-                            event_loop_scheduling_periods=int(fields[2]))
+            return dict(zip(("run_ns", "wait_ns", "scheduling_periods"), map(int, fields), strict=True))
     except OSError:
         pass
+    return {}
+
+
+def cpu_counter_delta(before, after):
+    return {key: after[key] - value for key, value in before.items() if after.get(key, -1) >= value}
+
+
+def linux_cpu_counters(*, thread=Path("/proc/thread-self/schedstat"), group=None):
+    counters = {"event_loop_" + key: value for key, value in linux_thread_cpu_counters(thread).items()}
     group = linux_cpu_cgroup() if group is None else group
     if group is None:
         return counters
@@ -621,6 +628,7 @@ def main():
     async def run():
         measure_cpu = sys.platform == "linux"
         before = linux_cpu_counters() if measure_cpu else {}
+        journal_cpu_delta = {}
         headers = config["headers"]
         mode = wal_state = None
         collections = observe_collection_windows() if profile_digest is not None and clock == "native" else nullcontext()
@@ -646,9 +654,14 @@ def main():
                     mode = capture.db.execute("PRAGMA journal_mode").fetchone()[0]
                 if mode != ("wal" if exclusive_wal else "delete"):
                     raise RuntimeError("The client opened an unexpected durable journal mode")
+            if worker is not None and measure_cpu:
+                journal_before = worker.submit(linux_thread_cpu_counters).result()
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                            synchronize_start=synchronize_start, journal=capture,
                                            journal_worker=worker, collection_overlap=collection_overlap)
+            if worker is not None and measure_cpu:
+                journal_after = worker.submit(linux_thread_cpu_counters).result()
+                journal_cpu_delta = cpu_counter_delta(journal_before, journal_after)
             if journal_cpus is not None and worker.submit(os.sched_getaffinity, 0).result() != journal_cpus:
                 raise RuntimeError("The journal worker CPU placement changed during the trial")
             if exclusive_wal:
@@ -666,8 +679,8 @@ def main():
         if cpu is not None and os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation changed during the trial")
         if measure_cpu:
-            after = linux_cpu_counters()
-            delta = {key: after[key] - value for key, value in before.items() if after.get(key, -1) >= value}
+            delta = cpu_counter_delta(before, linux_cpu_counters())
+            delta.update({"journal_worker_" + key: value for key, value in journal_cpu_delta.items()})
             with (directory / f"client-{shard}.cpu-counters").open("x") as output:
                 json.dump(delta, output, sort_keys=True)
         if clock == "linux-container":
