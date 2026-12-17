@@ -182,7 +182,7 @@ def test_gateway_readiness_and_orders_fail_closed_after_pooled_login_drift(intak
 def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, postgres_database, tmp_path):
     tenant, run = "intake-observation", uuid4().hex
     intake, writer = intake_roles(tenant, run)
-    dispatch, _ = intake_roles(tenant, run, dispatch=True)
+    dispatch, worker = intake_roles(tenant, run, dispatch=True)
     observer, observer_role = intake_roles(tenant, run, observe_only=True)
     foreign, _ = intake_roles(tenant, uuid4().hex)
     assert observer.queue_observation()[1:] == (0, 0, 0, 0)
@@ -231,6 +231,13 @@ def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, post
         assert "sensitive-buyer" not in result.stdout and tenant not in result.stdout and run not in result.stdout
         unavailable = (1, "", "Registered order queue observation unavailable\n")
         for denied in (exported(observer_role, uuid4().hex), exported(writer, run)):
+            assert (denied.returncode, denied.stdout, denied.stderr) == unavailable
+        admin.execute(sql.SQL("REVOKE INSERT (tenant_id,run_id,customer,idempotency_key,amount,expires_at) "
+                             "ON sova_order_intake.orders FROM {}").format(sql.Identifier(writer)))
+        admin.execute(sql.SQL("REVOKE UPDATE (state,attempts,lease_token,lease_until,ready_at,receipt,served_by) "
+                             "ON sova_order_intake.orders FROM {}").format(sql.Identifier(worker)))
+        for login in (writer, worker):
+            denied = exported(login, run)
             assert (denied.returncode, denied.stdout, denied.stderr) == unavailable
         admin.execute(sql.SQL("GRANT INSERT (customer) ON sova_order_intake.orders TO {}").format(
             sql.Identifier(observer_role)))

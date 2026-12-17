@@ -234,6 +234,8 @@ class PostgresOrderIntake:
                 SELECT statement_timestamp() AS sampled_at
                 WHERE NOT pg_is_in_recovery() AND {_RLS_ACTIVE}
                   AND sova_order_intake.run_allowed(%s,%s,false)
+                  AND NOT sova_order_intake.admission_allowed(%s,%s)
+                  AND NOT sova_order_intake.run_allowed(%s,%s,true)
                   AND has_table_privilege('sova_order_intake.orders','SELECT')
                   AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE')
                   AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
@@ -251,7 +253,7 @@ class PostgresOrderIntake:
                    count(*) FILTER (WHERE stage='confirmed'),
                    greatest(0,extract(epoch FROM sampled_at-min(accepted_at) FILTER (WHERE stage='accepted')))
             FROM observation LEFT JOIN classified ON true GROUP BY sampled_at""",
-                (*self.scope, _MAX_ATTEMPTS, *self.scope)).fetchone()
+                (*self.scope, *self.scope, *self.scope, _MAX_ATTEMPTS, *self.scope)).fetchone()
         if result is None:
             raise psycopg.errors.InsufficientPrivilege("Registered read-only order observation required")
         return result
