@@ -416,3 +416,5 @@ python -m sova.qualification publish-observation \
 운영 관측의 `cross_cloud` 등록에 `trial_cost`를 추가해 그 결과의 절대 `file` 경로와 `record_sha256`을 고정한다. `monitoring_file`은 같은 실행에서 만든 원문 관측을 사용한다. 서버는 같은 테넌트·앱·실행·관측 파일을 대조하며, 파일이 교체되거나 연결한 실행이 달라지면 해당 추정치를 미확인으로 표시한다. 화면에는 기간과 AWS의 등록 구성 추정, GCP에서 직접 확인한 구성 추정을 표시한다. 실제 청구액은 별도 청구 자료로 확인한다.
 
 같은 등록의 `billing`은 운영자가 대조한 청구 파일 한 개를 원문 SHA-256과 UTC 사용 기간으로 고정한다. 서버는 앱·테넌트·실행 ID와 함께 파일 지문·기간을 확인한 뒤 공급자 보고 금액과 잠정 금액, 자료 미확인 상태를 각각 표시한다. 같은 실행으로 표시된 파일을 교체해도 기존 등록에 새 금액이 들어오지 않는다. [등록 예시](../development/aws-gcp-recurring-operations.md#실행과-설정)
+
+이전 시험의 귀속 금액을 표시하려면 청구 조회의 UTC 기간이 시험 시작부터 자원 회수까지를 포함하고, 청구 파일의 수집 시각이 시험 종료 시각과 같거나 그 이후여야 한다. 청구 기간의 종료일은 제외하고, 시험이 종료일 경계에 정확히 끝나면 전체 구간이 포함된 것으로 본다. 같은 실행의 관측 파일이나 청구 파일 지문을 확인할 수 없으면 시험 귀속 금액을 미확인으로 표시한다. 시험을 등록하지 않은 앱의 기간별 청구 조회에는 기존 등록을 적용한다. [AWS 청구 조회 기간](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_DateInterval.html) · [Google Cloud 내보내기 사용 기간](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-tables/standard-usage)
