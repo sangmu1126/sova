@@ -1,4 +1,7 @@
 from datetime import timedelta
+import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -8,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from qualification_fixture_clock import observed_database_time
+from qualification_private_files import private_file
 from sova.adapters.ed25519_evidence import Ed25519EvidenceSigner
 from sova.adapters.postgres_effects import PostgresEffectJournal
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
@@ -18,7 +22,8 @@ from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_recovery_barrier import promotion_key, route_key, try_barrier
 from sova.adapters.postgres_security_routes import PostgresSecurityRoutes
 from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
-from sova.domain.contracts import EffectStatus, ResourceScope
+from sova.application.execution_recovery import ExecutionRecovery
+from sova.domain.contracts import ContractError, EffectStatus, ResourceScope
 from sova.domain.evidence import RevisionSet
 from sova.domain.operations import OperationRequest
 from sova.domain.plans import LifecyclePlan, PlanApproval, PlanPurpose
@@ -26,6 +31,7 @@ from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
 from sova.service import physical_recovery_observer
 from sova.service.physical_recovery_settlement import VERIFIER
+from sova.service.quiescence import pod_owner
 from sova.service.schema import grant_recovery_route_writer, grant_recovery_settlement_observer
 
 
@@ -88,16 +94,17 @@ def test_observer_uses_actual_postgres_barriers_and_insert_only_role(postgres_da
     registry.publish(VerifierTrustChange(tenant, app, 1, trust, "requester", "reviewer", "Separate signer", at, until))
     deployment = SimpleNamespace(guarded=True, binding=binding, route=route, plan_digest=plan.fingerprint,
         operation_id=op, settlement_issuer=signer.issuer_id, settlement_public_key=signer.public_key_hex)
-    terminal = False
+    terminated_workers = set()
     monkeypatch.setattr(physical_recovery_observer, "read_standby_state",
                         lambda _: PostgresRecoveryState("123456", False, 2, "0/100"))
     observer = physical_recovery_observer.PhysicalRecoveryObserver(deployment, observer_repo, plan,
-        standby_connect=connect_observer, worker_terminated=lambda *_: terminal, signer=signer)
+        standby_connect=connect_observer, worker_terminated=lambda name, uid: (name, uid) in terminated_workers,
+        signer=signer)
     assert observer.publish_once() is None
     with runtime.transaction() as conn:
         conn.execute("UPDATE sova_control.app_execution SET valid_until=clock_timestamp() WHERE application_id=%s", (app,))
     assert observer.publish_once() is None
-    terminal = True
+    terminated_workers.add(pod_owner(owner)[:2])
     for key in (promotion_key(binding), route_key(edge)):
         with connect_runtime() as remote:
             assert try_barrier(remote, key, transaction=False)
@@ -112,3 +119,41 @@ def test_observer_uses_actual_postgres_barriers_and_insert_only_role(postgres_da
     assert observer.publish_once() is None
     proof = observer.verifier.prove(observer_repo, tenant, app, op, (command.fingerprint,))
     assert proof and proof.source_epoch == prior.epoch
+
+    recovery = ExecutionRecovery(ownership, authenticate_proof=observer.verifier.authenticate)
+    interrupted_owner = f"recovery-1.{uuid4()}.abcdef0123456789"
+    interrupted = recovery.acquire(proof, interrupted_owner)
+    assert observer.publish_once() is None
+    with runtime.transaction() as conn:
+        conn.execute("UPDATE sova_control.app_execution SET valid_until=clock_timestamp() WHERE application_id=%s", (app,))
+    assert observer.publish_once() is None  # The previous mutation owner alone is insufficient.
+    terminated_workers.add(pod_owner(interrupted_owner)[:2])
+
+    with runtime.transaction() as conn:
+        conn.execute("UPDATE sova_control.app_execution SET recovery_effects='[]' WHERE application_id=%s", (app,))
+    assert observer.publish_once() is None
+    with runtime.transaction() as conn:
+        conn.execute("UPDATE sova_control.app_execution SET recovery_effects=jsonb_build_array(%s::text) WHERE application_id=%s",
+                     (command.fingerprint, app))
+    for key in (promotion_key(binding), route_key(edge)):
+        with connect_runtime() as remote:
+            assert try_barrier(remote, key, transaction=False)
+            assert observer.publish_once() is None
+
+    assert observer.publish_once()
+    latest = observer.verifier.prove(observer_repo, tenant, app, op, (command.fingerprint,))
+    assert latest and latest.source_epoch == interrupted.epoch and latest.artifact_digest != proof.artifact_digest
+    with pytest.raises(ContractError, match="missing or stale"):
+        observer.verifier.authenticate(proof)
+    successor = recovery.acquire(latest, f"recovery-2.{uuid4()}.aaaabbbbccccdddd")
+    issued = PostgresEffectJournal(ownership, successor).recovery_command(step)
+    assert issued == command and issued.fencing_epoch == prior.epoch < interrupted.epoch < successor.epoch
+    assert observer.publish_once() is None
+    if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+        private_file(Path(directory) / f"repeated-physical-settlement-{step}.json", json.dumps({
+            "step": step, "mutation_epoch": prior.epoch, "interrupted_readback_epoch": interrupted.epoch,
+            "replacement_readback_epoch": successor.epoch, "issued_command_sha256": issued.fingerprint,
+            "fresh_proof_sha256": latest.artifact_digest, "previous_proof_rejected": True,
+            "both_postgres_barriers_required": True, "unbound_recovery_refused": True,
+            "worker_termination_source": "owned_fixture",
+        }))

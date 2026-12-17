@@ -580,7 +580,8 @@ def main(argv=None):
                      "SOVA_TEST_AUDIT_AGE_KEYGEN_SHA256": args.audit_age_keygen_sha256}
     elif args.suite == "recovery":
         tests = ("tests/integration/test_postgres_physical_recovery_worker.py",
-                 "tests/integration/test_physical_recovery_settlement.py", "tests/integration/test_recovery_status.py")
+                 "tests/integration/test_physical_recovery_settlement.py", "tests/integration/test_physical_recovery_observer.py",
+                 "tests/integration/test_recovery_status.py")
         selector, suite_timeout = None, 420
     elif args.suite == "independence":
         tests = (

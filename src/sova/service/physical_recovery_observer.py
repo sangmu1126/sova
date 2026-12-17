@@ -23,7 +23,7 @@ from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_recovery_barrier import promotion_key, publisher_key, route_key, try_barrier
 from sova.domain.contracts import ContractError, EffectCommand, identifier
 from sova.domain.evidence import EvidenceRecord, VerificationResult
-from sova.domain.execution import pending_digest
+from sova.domain.execution import ExecutionMode, pending_digest
 from sova.service.config import _required
 from sova.service.physical_recovery_runtime import RecoveryDeployment, _db_parameters, require_endpoint
 from sova.service.physical_recovery_settlement import MAX_AGE, VERIFIER, SignedPhysicalRecoverySettlement
@@ -91,6 +91,8 @@ class PendingDispatch:
     epoch: int
     expires_at: datetime
     command: EffectCommand
+    mode: str
+    preceding_proof: str | None
 
 
 class PhysicalRecoveryObserver:
@@ -107,10 +109,14 @@ class PhysicalRecoveryObserver:
 
     def _pending(self, conn):
         tenant, app, op = self.plan.tenant_id, self.plan.application_id, self.deployment.operation_id
-        ownership = conn.execute("""SELECT owner_id,epoch,valid_until,mode FROM sova_control.app_execution
+        ownership = conn.execute("""SELECT owner_id,epoch,valid_until,mode,proof_digest,recovery_effects
+            FROM sova_control.app_execution
             WHERE tenant_id=%s AND application_id=%s AND operation_id=%s AND valid_until<=clock_timestamp()""",
             (tenant, app, op)).fetchone()
-        if ownership is None or ownership[0] is None or ownership[3] != "mutate" or pod_owner(ownership[0]) is None:
+        if ownership is None:
+            return None
+        owner, epoch, expires_at, mode, preceding_proof, recovery_effects = ownership
+        if pod_owner(owner) is None or mode not in (ExecutionMode.MUTATE, ExecutionMode.RECONCILE):
             return None
         rows = conn.execute("""SELECT operation_id,fingerprint,command_document,status FROM sova_control.effects
             WHERE tenant_id=%s AND application_id=%s AND status IN ('prepared','in_flight','unknown') LIMIT 2""",
@@ -120,9 +126,15 @@ class PhysicalRecoveryObserver:
         _, fingerprint, raw, _ = rows[0]
         command = EffectCommand.from_document(raw)
         if (command.step_id not in (PROMOTE, ROUTE) or command.fingerprint != fingerprint
-                or command != self.plan.command(command.step_id, operation_id=op, epoch=ownership[1])):
+                or command != self.plan.command(command.step_id, operation_id=op, epoch=command.fencing_epoch)):
             raise ContractError("Pending dispatch differs from the guarded recovery")
-        return PendingDispatch(*ownership[:3], command)
+        if mode == ExecutionMode.MUTATE and command.fencing_epoch != epoch:
+            raise ContractError("Pending dispatch differs from its mutation epoch")
+        if mode == ExecutionMode.RECONCILE and (
+                command.fencing_epoch >= epoch or recovery_effects != [fingerprint]
+                or type(preceding_proof) is not str or not re.fullmatch(r"[a-f0-9]{64}", preceding_proof)):
+            return None
+        return PendingDispatch(owner, epoch, expires_at, command, mode, preceding_proof)
 
     def publish_once(self):
         binding, route = self.deployment.binding, self.deployment.route
