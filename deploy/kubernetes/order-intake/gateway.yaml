@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sova-intake-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app.kubernetes.io/name: sova-intake-gateway}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: sova-intake-gateway, app.kubernetes.io/part-of: sova-order-intake}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: stage-private-inputs
+          image: sova-service
+          command: [python, /staging/stage.py]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: stage, mountPath: /staging, readOnly: true}
+            - {name: projected, mountPath: /projected, readOnly: true}
+            - {name: private, mountPath: /run/sova/intake}
+      containers:
+        - name: gateway
+          image: sova-service
+          command: [python, -m, sova.qualification.order_gateway]
+          args: [--intake-only, --bind, 0.0.0.0, --listen, "8443", --config, /run/sova/intake/config.json, --cert, /run/sova/intake/tls.crt, --key, /run/sova/intake/tls.key]
+          ports: [{name: https, containerPort: 8443}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 384Mi}
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import httpx, ssl; ca=ssl.create_default_context(cafile='/run/sova/intake/gateway-ca.pem'); httpx.get('https://localhost:8443/readyz', verify=ca, trust_env=False, timeout=3).raise_for_status()"
+            timeoutSeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import httpx, ssl; ca=ssl.create_default_context(cafile='/run/sova/intake/gateway-ca.pem'); httpx.get('https://localhost:8443/healthz', verify=ca, trust_env=False, timeout=3).raise_for_status()"
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+            periodSeconds: 15
+          volumeMounts:
+            - {name: private, mountPath: /run/sova/intake, readOnly: true}
+      volumes:
+        - name: stage
+          configMap: {name: sova-order-intake-private-staging}
+        - name: projected
+          secret:
+            secretName: sova-intake-gateway
+            defaultMode: 0440
+            items:
+              - {key: config.json, path: config.json}
+              - {key: intake-dsn, path: intake-dsn}
+              - {key: db-ca.pem, path: db-ca.pem}
+              - {key: client-token, path: client-token}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: gateway-ca.pem, path: gateway-ca.pem}
+        - name: private
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sova-intake-gateway
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: sova-intake-gateway}
+  ports: [{name: https, port: 443, targetPort: https, protocol: TCP}]

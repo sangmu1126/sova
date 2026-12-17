@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sova-intake-dispatcher
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: sova-intake-dispatcher}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: sova-intake-dispatcher, app.kubernetes.io/part-of: sova-order-intake}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: stage-private-inputs
+          image: sova-service
+          command: [python, /staging/stage.py]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: stage, mountPath: /staging, readOnly: true}
+            - {name: projected, mountPath: /projected, readOnly: true}
+            - {name: private, mountPath: /run/sova/intake}
+      containers:
+        - name: dispatcher
+          image: sova-service
+          command: [python, -m, sova.qualification.order_intake_worker]
+          args: [--config, /run/sova/intake/config.json]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          readinessProbe:
+            exec:
+              command: [python, -m, sova.qualification.order_intake_worker, --config, /run/sova/intake/config.json, --check-ready]
+            timeoutSeconds: 7
+            periodSeconds: 10
+          volumeMounts:
+            - {name: private, mountPath: /run/sova/intake, readOnly: true}
+      volumes:
+        - name: stage
+          configMap: {name: sova-order-intake-private-staging}
+        - name: projected
+          secret:
+            secretName: sova-intake-dispatcher
+            defaultMode: 0440
+            items:
+              - {key: config.json, path: config.json}
+              - {key: intake-dsn, path: intake-dsn}
+              - {key: db-ca.pem, path: db-ca.pem}
+              - {key: upstream-token, path: upstream-token}
+              - {key: upstream-ca.pem, path: upstream-ca.pem}
+        - name: private
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}

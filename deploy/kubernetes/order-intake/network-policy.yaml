@@ -1,0 +1,8 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sova-order-intake-default-deny
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: sova-order-intake}
+  policyTypes: [Ingress, Egress]
