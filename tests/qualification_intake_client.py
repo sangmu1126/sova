@@ -293,6 +293,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_journal_thread_cpu_ms = None
             first_journal_queue_ms = None
             first_journal_transaction_wall_ms = None
+            first_journal_before_commit_ms = None
+            first_journal_sqlite_commit_ms = None
+            first_journal_commit_thread_cpu_ms = None
             first_journal_resume_ms = None
             if journal is not None:
                 intent = OrderIntent(key, "load-test", key, "12.34")
@@ -323,22 +326,35 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                                    receipt=receipt, upload_sent_ns=upload)
 
             def begin_first_attempt():
+                boundary_ns = None
+                boundary_cpu_ns = None
+
+                def measure_commit_boundary():
+                    nonlocal boundary_ns, boundary_cpu_ns
+                    boundary_ns = time.monotonic_ns()
+                    boundary_cpu_ns = time.thread_time_ns()
+
                 started_ns = time.monotonic_ns()
-                before_cpu = time.thread_time_ns()
-                attempt_id = journal.begin_offered(intent, offered_ns=offered_ns)
-                cpu_ms = (time.thread_time_ns() - before_cpu) / 1_000_000
-                return attempt_id, started_ns, time.monotonic_ns(), cpu_ms
+                started_cpu_ns = time.thread_time_ns()
+                attempt_id = journal.begin_offered(intent, offered_ns=offered_ns, before_commit=measure_commit_boundary)
+                committed_ns = time.monotonic_ns()
+                committed_cpu_ns = time.thread_time_ns()
+                return (attempt_id, started_ns, boundary_ns, committed_ns,
+                        (committed_cpu_ns - started_cpu_ns) / 1_000_000,
+                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000)
 
             for attempt in range(3):
                 attempt_id = None
                 if journal is not None:
                     if attempt == 0:
                         queued_ns = time.monotonic_ns()
-                        attempt_id, began_ns, committed_ns, first_journal_thread_cpu_ms = await journal_call(
-                            begin_first_attempt)
+                        (attempt_id, began_ns, boundary_ns, committed_ns, first_journal_thread_cpu_ms,
+                         first_journal_commit_thread_cpu_ms) = await journal_call(begin_first_attempt)
                         resumed_ns = time.monotonic_ns()
                         first_journal_commit_ms = (resumed_ns - queued_ns) / 1_000_000
                         first_journal_transaction_wall_ms = (committed_ns - began_ns) / 1_000_000
+                        first_journal_before_commit_ms = (boundary_ns - began_ns) / 1_000_000
+                        first_journal_sqlite_commit_ms = (committed_ns - boundary_ns) / 1_000_000
                         if journal_worker is not None:
                             first_journal_queue_ms = (began_ns - queued_ns) / 1_000_000
                             first_journal_resume_ms = (resumed_ns - committed_ns) / 1_000_000
@@ -409,6 +425,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_journal_thread_cpu_ms": first_journal_thread_cpu_ms,
                 "first_journal_queue_ms": first_journal_queue_ms,
                 "first_journal_transaction_wall_ms": first_journal_transaction_wall_ms,
+                "first_journal_before_commit_ms": first_journal_before_commit_ms,
+                "first_journal_sqlite_commit_ms": first_journal_sqlite_commit_ms,
+                "first_journal_commit_thread_cpu_ms": first_journal_commit_thread_cpu_ms,
                 "first_journal_resume_ms": first_journal_resume_ms,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
                 "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),

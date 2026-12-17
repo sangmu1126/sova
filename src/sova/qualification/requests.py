@@ -282,8 +282,11 @@ class RequestJournal:
             raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
         return created_ns
 
-    def begin_offered(self, intent, *, offered_ns):
-        """Commit the offer, intent and first attempt together before sending."""
+    def begin_offered(self, intent, *, offered_ns, before_commit=None):
+        """Commit the offer, intent and first attempt together before sending.
+
+        The optional timing probe runs after writing the records and before committing.
+        """
         self._validate_offer_time(offered_ns)
         if not isinstance(intent, OrderIntent):
             raise ValueError("A typed order intent is required")
@@ -302,7 +305,10 @@ class RequestJournal:
                 raise ValueError("A submission must follow its registered offer in the original clock domain")
             if created_ns > start:
                 raise ValueError("Monotonic clock regressed")
-            return self._append_attempt(identifier(intent.request_id), "submit", start)
+            attempt_id = self._append_attempt(identifier(intent.request_id), "submit", start)
+            if before_commit is not None:
+                before_commit()
+        return attempt_id
 
     def upload_timestamp(self):
         if not self.captures_uploads:

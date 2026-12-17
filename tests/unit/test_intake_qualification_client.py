@@ -219,7 +219,11 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
             clock_reads.append(round(loop.time() * 1_000_000_000) + 10_000_000)
             return clock_reads[-1]
 
-        journal = SimpleNamespace(begin_offered=lambda *args, **kwargs: "attempt", upload_timestamp=timestamp,
+        def begin_offered(_intent, *, offered_ns, before_commit):
+            before_commit()
+            return "attempt"
+
+        journal = SimpleNamespace(begin_offered=begin_offered, upload_timestamp=timestamp,
                                   finish=lambda attempt, **kwargs: recorded.append(kwargs["upload_sent_ns"]))
         timings, _ = await observe_intake("https://localhost", tls=True, headers={}, count=1, interval=.0625,
                                           accepted=lambda: None, confirmed=lambda order: None, journal=journal,
@@ -275,12 +279,20 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         waiting = asyncio.Event()
         begin = journal.begin_offered
 
-        def delayed_begin(*args, **kwargs):
+        def delayed_begin(intent, *, offered_ns, before_commit):
             assert get_ident() != loop_thread
             loop.call_soon_threadsafe(waiting.set)
             if not release.wait(2):
                 raise TimeoutError("The event loop could not run while the journal worker waited")
-            return begin(*args, **kwargs)
+
+            def check_boundary():
+                assert journal.db.in_transaction
+                assert journal.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+                with closing(RequestJournal(path, read_only=True)) as reader:
+                    assert reader.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+                before_commit()
+
+            return begin(intent, offered_ns=offered_ns, before_commit=check_boundary)
 
         loop_thread = get_ident()
         journal.begin_offered = delayed_begin
@@ -298,6 +310,10 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
                   timing["first_journal_resume_ms"])
         assert all(stage >= 0 for stage in stages)
         assert timing["first_journal_commit_ms"] == pytest.approx(sum(stages), abs=.000001, rel=0)
+        before_commit, commit = (timing["first_journal_before_commit_ms"], timing["first_journal_sqlite_commit_ms"])
+        assert 0 <= before_commit and 0 <= commit
+        assert timing["first_journal_transaction_wall_ms"] == pytest.approx(before_commit + commit, abs=.000001, rel=0)
+        assert 0 <= timing["first_journal_commit_thread_cpu_ms"] <= timing["first_journal_thread_cpu_ms"]
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
     with ThreadPoolExecutor(max_workers=1) as worker:
