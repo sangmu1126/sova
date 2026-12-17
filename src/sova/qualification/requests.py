@@ -218,7 +218,7 @@ class RequestJournal:
         if found:
             if any(found[k] != v for k, v in document.items()):
                 raise ValueError("Request ID already binds another intent")
-            return
+            return found["created_ns"]
         same_key = self.db.execute(
             "SELECT amount FROM requests WHERE customer=? AND idempotency_key=?",
             (intent.customer, intent.idempotency_key)).fetchall()
@@ -226,8 +226,9 @@ class RequestJournal:
             raise ValueError("Idempotency key already binds another amount")
         if same_key:
             raise ValueError("Business key already belongs to another logical request")
-        self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)",
-                        (*document.values(), self.clock_id, self._now()))
+        created_ns = self._now()
+        self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)", (*document.values(), self.clock_id, created_ns))
+        return created_ns
 
     def record_offer(self, intent, *, offered_ns):
         with self.db:
@@ -236,19 +237,25 @@ class RequestJournal:
     def _record_offer(self, intent, offered_ns):
         if not self.captures_uploads or type(offered_ns) is not int or not 0 <= offered_ns < 2**63:
             raise ValueError("A bounded local offer timestamp requires an upload journal")
-        self._record_request(intent)
+        created_ns = self._record_request(intent)
         inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
             SELECT request_id,clock_id,? FROM requests WHERE request_id=? AND clock_id=?
             AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)
             ON CONFLICT DO NOTHING RETURNING 1""", (offered_ns, intent.request_id, self.clock_id)).fetchone()
         if inserted is None:
             raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
+        return created_ns
 
     def begin_offered(self, intent, *, offered_ns):
         """Commit the offer, intent and first attempt together before sending."""
         with self.db:
-            self._record_offer(intent, offered_ns)
-            return self._begin_attempt(intent.request_id, "submit")
+            created_ns = self._record_offer(intent, offered_ns)
+            start = self._now()
+            if offered_ns > start:
+                raise ValueError("A submission must follow its registered offer in the original clock domain")
+            if created_ns > start:
+                raise ValueError("Monotonic clock regressed")
+            return self._append_attempt(identifier(intent.request_id), "submit", start)
 
     def upload_timestamp(self):
         if not self.captures_uploads:
@@ -262,7 +269,6 @@ class RequestJournal:
     def _begin_attempt(self, request_id, kind):
         if kind not in ("submit", "lookup"):
             raise ValueError("Unknown attempt kind")
-        attempt_id = uuid4().hex
         start = self._now()
         request = self.db.execute("SELECT clock_id,created_ns FROM requests WHERE request_id=?",
                                   (identifier(request_id),)).fetchone()
@@ -278,6 +284,10 @@ class RequestJournal:
             raise ValueError("Lookup requires a previously recorded submission attempt")
         if request["clock_id"] == self.clock_id and start < request["created_ns"]:
             raise ValueError("Monotonic clock regressed")
+        return self._append_attempt(request_id, kind, start)
+
+    def _append_attempt(self, request_id, kind, start):
+        attempt_id = uuid4().hex
         self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
                         (attempt_id, request_id, kind, self.clock_id, start))
         return attempt_id

@@ -275,7 +275,8 @@ def test_a_timeout_can_have_committed_and_never_leaks_its_error(journal):
 
 
 @pytest.mark.parametrize("exclusive_wal", [False, True])
-def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal):
+@pytest.mark.parametrize("pre_recorded", [False, True])
+def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal, pre_recorded):
     clock = [1_000_000]
     journal = RequestJournal.create(tmp_path / "offered.sqlite", run_id="r", tenant_id="t",
                                     profile_digest="a" * 64, clock=lambda: clock[0], capture_uploads=True,
@@ -291,10 +292,15 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal):
         snapshot = journal.snapshot()
         assert not (snapshot["requests"] or snapshot["offers"] or snapshot["attempts"])
         clock[0] = 3_000_000
+        if pre_recorded:
+            journal.request(INTENT)
+        clock[0] = 4_000_000
         statements = []
         journal.db.set_trace_callback(statements.append)
         attempt = journal.begin_offered(INTENT, offered_ns=2_000_000)
         assert statements.count("COMMIT") == 1
+        assert not any(statement.startswith(("SELECT clock_id,created_ns FROM requests",
+                                             "SELECT clock_id,offered_ns FROM offers")) for statement in statements)
         with pytest.raises(ValueError, match="only be recorded once"):
             journal.begin_offered(INTENT, offered_ns=2_000_000)
         assert journal.db.execute("PRAGMA synchronous").fetchone()[0] == 2
@@ -310,6 +316,8 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal):
         snapshot = reopened.snapshot()
         assert len(snapshot["requests"]) == len(snapshot["offers"]) == len(snapshot["attempts"]) == 1
         assert snapshot["attempts"][0]["attempt_id"] == attempt and not snapshot["outcomes"]
+        assert snapshot["requests"][0]["created_ns"] == (3_000_000 if pre_recorded else 4_000_000)
+        assert snapshot["attempts"][0]["started_ns"] == 4_000_000
     finally:
         reopened.close()
 
