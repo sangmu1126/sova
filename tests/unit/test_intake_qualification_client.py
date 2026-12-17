@@ -109,7 +109,8 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
     asyncio.run(exercise())
 
 
-def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypatch):
+@pytest.mark.parametrize("protocol", ["http11", "http2"])
+def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypatch, protocol):
     class Client:
         def __init__(self, **kwargs):
             pass
@@ -122,9 +123,11 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
 
         async def post(self, url, *, extensions, **kwargs):
             trace = extensions["trace"]
-            await trace("http11.send_request_headers.started", {})
-            await trace("http11.send_request_body.complete", {})
-            await trace("http11.send_request_body.complete", {})
+            await trace(f"{protocol}.send_request_headers.started", {})
+            await trace(f"{protocol}.send_request_headers.complete", {})
+            await trace(f"{protocol}.send_request_body.started", {})
+            await trace(f"{protocol}.send_request_body.complete", {})
+            await trace(f"{protocol}.send_request_body.complete", {})
             return httpx.Response(400, json={"error": "test refusal"})
 
     async def exercise():
@@ -144,7 +147,12 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         assert timing["first_upload_delay_ms"] == pytest.approx(
             timing["launch_delay_ms"] + timing["first_upload_from_launch_ms"], abs=.001, rel=0,
         )
-        assert timing["first_upload_http_send_ms"] >= 9
+        assert timing["first_upload_http_body_ms"] >= 9
+        assert timing["first_upload_http_send_ms"] == pytest.approx(
+            timing["first_upload_http_headers_ms"] + timing["first_upload_http_body_gap_ms"]
+            + timing["first_upload_http_body_ms"],
+            abs=.001, rel=0,
+        )
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     asyncio.run(exercise())

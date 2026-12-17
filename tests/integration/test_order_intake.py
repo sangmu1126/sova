@@ -1232,6 +1232,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
         ("http_headers_start_to_body_sent", "first_upload_http_send_ms", timings),
+        ("http_header_send", "first_upload_http_headers_ms", timings),
+        ("http_header_complete_to_body_start", "first_upload_http_body_gap_ms", timings),
+        ("http_body_send", "first_upload_http_body_ms", timings),
         ("launch_to_acceptance", "elapsed_ms", timings),
         ("acceptance_to_confirmation", "completion_after_ack_ms", settled),
         ("scheduled_to_confirmation", "completion_from_offer_ms", settled),
@@ -1256,7 +1259,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_journal_commit_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
-                "first_upload_tls_ms", "first_upload_http_send_ms",
+                "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
+                "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
                   "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
@@ -1377,6 +1381,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert stages["initial_journal_thread_cpu"]["samples"] == (count if capture_client else 0)
     assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)
+    for timing in timings.values():
+        if timing["first_upload_delay_ms"] is not None:
+            segments = ("first_upload_http_headers_ms", "first_upload_http_body_gap_ms", "first_upload_http_body_ms")
+            assert all(timing[segment] is not None for segment in segments)
+            assert abs(sum(timing[segment] for segment in segments) - timing["first_upload_http_send_ms"]) <= .001
     tls_handshakes = stages["tls_handshake"]["samples"]
     assert tls_handshakes <= stages["tcp_connect"]["samples"]
     assert tls_handshakes or prewarm_writers

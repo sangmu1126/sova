@@ -28,6 +28,10 @@ FIRST_UPLOAD_EVENTS = {
     "connection.start_tls.complete": "tls_complete",
     "http11.send_request_headers.started": "headers_started",
     "http2.send_request_headers.started": "headers_started",
+    "http11.send_request_headers.complete": "headers_complete",
+    "http2.send_request_headers.complete": "headers_complete",
+    "http11.send_request_body.started": "body_started",
+    "http2.send_request_body.started": "body_started",
     "http11.send_request_body.complete": "body_complete",
     "http2.send_request_body.complete": "body_complete",
 }
@@ -317,6 +321,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     await asyncio.sleep(paused + (number % 11) / 50)
             first_sent_at = first_upload_events.get("body_complete")
             headers_at = first_upload_events.get("headers_started")
+            headers_complete = first_upload_events.get("headers_complete")
+            body_started = first_upload_events.get("body_started")
             tcp_at = first_upload_events.get("tcp_started")
             transport_start = tcp_at if tcp_at is not None else headers_at
             timing = {
@@ -338,6 +344,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_tls_ms": elapsed_ms(first_upload_events.get("tls_started"),
                                                   first_upload_events.get("tls_complete")),
                 "first_upload_http_send_ms": elapsed_ms(headers_at, first_sent_at),
+                "first_upload_http_headers_ms": elapsed_ms(headers_at, headers_complete),
+                "first_upload_http_body_gap_ms": elapsed_ms(headers_complete, body_started),
+                "first_upload_http_body_ms": elapsed_ms(body_started, first_sent_at),
             }
             if collection_overlap is not None and sent_ns is not None and sent_ns - offered_ns > interval_ns:
                 launched_ns = round(started * 1_000_000_000)
