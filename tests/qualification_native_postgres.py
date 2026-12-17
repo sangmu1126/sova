@@ -1612,7 +1612,7 @@ def main(argv=None):
             if args.intake_cloud_pair:
                 report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
             if args.capture_intake_client_evidence:
-                from qualification_intake_client import OFFERS_PER_CALLBACK_LIMIT, readback_first_uploads
+                from qualification_intake_client import readback_first_uploads
                 from sova.qualification.requests import reconcile
 
                 raw_client = (output / "intake-client-evidence.json").read_bytes()
@@ -1622,7 +1622,6 @@ def main(argv=None):
                 interval_ns = round(interval * 1_000_000_000)
                 workload_sha = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
                 expected_execution = {"client_processes": intake_clients, "prewarm_writers": args.prewarm_intake_writers,
-                                      "offers_per_callback_limit": OFFERS_PER_CALLBACK_LIMIT,
                                       "batch_status": args.batch_intake_status,
                                       "status_start_delay_ms": args.intake_status_start_delay_ms,
                                       "split_status_pool": args.split_status_pool,

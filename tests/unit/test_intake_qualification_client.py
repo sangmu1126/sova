@@ -9,7 +9,6 @@ import pytest
 import qualification_linux_intake as linux_intake
 
 from qualification_intake_client import (
-    OFFERS_PER_CALLBACK_LIMIT,
     launch_offered_slots,
     linux_cpu_cgroup,
     linux_cpu_counters,
@@ -106,37 +105,6 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
         assert [row[0] for row in rows] == list(slots)
         assert all(due == start + number * .01 and due <= awake <= launched
                    for number, due, awake, launched in rows)
-
-    asyncio.run(exercise())
-
-
-def test_overdue_offers_dispatch_in_bounded_groups_without_rescheduling_slots():
-    async def exercise():
-        loop = asyncio.get_running_loop()
-        start, interval = loop.time() - 10, 0.0625
-        slots = range(2 * OFFERS_PER_CALLBACK_LIMIT + 2)
-        batches, pending, launched = [], [], []
-
-        def record_batch():
-            batches.append(len(pending))
-            pending.clear()
-
-        class MeasuredTasks:
-            def create_task(self, coroutine):
-                if not pending:
-                    loop.call_soon(record_batch)
-                pending.append(None)
-                tasks.create_task(coroutine)
-
-        async def submit(number, due, awake):
-            assert due == start + interval * number
-            assert due <= awake <= loop.time()
-            launched.append(number)
-
-        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
-            await launch_offered_slots(MeasuredTasks(), submit, slots, start=start, interval=interval)
-        assert launched == list(slots)
-        assert batches == [OFFERS_PER_CALLBACK_LIMIT, OFFERS_PER_CALLBACK_LIMIT, 2]
 
     asyncio.run(exercise())
 

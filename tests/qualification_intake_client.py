@@ -31,7 +31,6 @@ FIRST_UPLOAD_EVENTS = {
     "http11.send_request_body.complete": "body_complete",
     "http2.send_request_body.complete": "body_complete",
 }
-OFFERS_PER_CALLBACK_LIMIT = 4
 
 
 def elapsed_ms(start, end):
@@ -151,22 +150,17 @@ async def launch_offered_slots(tasks, submit, slots, *, start, interval):
         nonlocal timer
         if offered.done():
             return
-        # A delayed callback can find several ready offers. Dispatch a bounded
-        # number before yielding back to network completions and status polls.
-        for _ in range(OFFERS_PER_CALLBACK_LIMIT):
-            awake = loop.time()
-            if awake < due:
-                break
-            tasks.create_task(submit(number, due, awake))
-            number = next(numbers, None)
-            if number is None:
-                offered.set_result(None)
-                return
-            due = start + interval * number
-        if due <= loop.time():
-            timer = loop.call_soon(offer, number, due)
-        else:
+        awake = loop.time()
+        if awake < due:
             timer = loop.call_at(due, offer, number, due)
+            return
+        tasks.create_task(submit(number, due, awake))
+        following = next(numbers, None)
+        if following is None:
+            offered.set_result(None)
+        else:
+            next_due = start + interval * following
+            timer = loop.call_at(next_due, offer, following, next_due)
 
     first_due = start + interval * first
     timer = loop.call_at(first_due, offer, first, first_due)
