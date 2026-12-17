@@ -371,7 +371,9 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 
 독립 검증자는 `python -m sova.qualification measure-publish-telemetry-window`로 측정, 서명, 등록 API 제출을 한 번에 실행할 수 있다. `--program`, `--contract`, `--run-binding`으로 같은 실행을 지정하고 `--metrics-backend`, `--issuer`, `--key-id`, `--key-file`을 등록 값으로 둔다. `--report-output`과 `--output`은 서로 다른 비공개 원문·서명 보존 경로다.
 
-`--publication-profile`에는 `origin`, `network_address`, `ca_file`, `ca_sha256`, `bearer_token_file`, `program_sha256`을 넣고 파일을 `--publication-profile-sha256`으로 고정한다. 등록한 사설 주소에 연결하고 TLS 이름과 CA를 확인한다. 토큰에는 증거 제출 권한이 있어야 한다. 응답이 유실되면 유효 시간 안에 `publish-telemetry-window --signed-file`로 같은 서명 파일을 제출할 수 있다. 영수증은 증거 ID·자료 해시·프로그램 해시·실행 미승인 상태를 대조한다. `0`은 `PASS` 제출 확인, `3`은 `UNKNOWN` 제출 확인, `2`는 제출 확인 실패 또는 입력 오류다.
+`--publication-profile`에는 `origin`, `network_address`, `ca_file`, `ca_sha256`, `bearer_token_file`, `program_sha256`을 넣고 파일을 `--publication-profile-sha256`으로 고정한다. 등록한 사설 주소에 연결하고 TLS 이름과 CA를 확인한다. 토큰에는 증거 제출 권한이 있어야 한다. 응답이 유실되면 유효 시간 안에 `publish-telemetry-window --signed-file`로 같은 서명 파일을 제출할 수 있다. 영수증은 증거 ID·자료 해시·프로그램 해시·실행 미승인 상태를 대조한다. `0`은 `PASS` 제출 확인, `3`은 `FAIL` 또는 `UNKNOWN` 제출 확인, `2`는 제출 확인 실패 또는 입력 오류다.
+
+등록된 양쪽 관측 구간을 대조해 HTTP 5xx를 확인하면 `FAIL`로 서명한다. `require_success_only`를 켠 경우 확인된 HTTP 2xx 이외의 상태도 실패에 포함한다. 수집 누락과 기준을 판단하기에 불충분한 관측은 `UNKNOWN`으로 남긴다. 더 최신인 `FAIL` 또는 `UNKNOWN`이 게시되면 앞선 `PASS`가 유효기간 안에 있어도 전환 근거로 사용하지 않는다. 실패·미확인 증거에는 비공개 관측 보고서의 지문만 포함한다.
 
 `ba924da`의 실제 TLS API·Prometheus·PostgreSQL에서 측정부터 제출까지 확인했다. 같은 서명 파일을 다시 제출했을 때 동일한 영수증이 돌아왔다. 다른 등록 해시와 감사 전용 토큰은 거부했다. 실제 시험의 SHA-256은 `7eea9d07d413d884db7e9a705f68c2fc43d583745dcd4f99164d57cc08551c7e`이다.
 
