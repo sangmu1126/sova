@@ -51,10 +51,23 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 96Mi}
             limits: {memory: 256Mi}
-          readinessProbe:
+          startupProbe:
             tcpSocket: {port: metrics}
             timeoutSeconds: 2
             periodSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -m
+                - sova.qualification.order_intake_observer
+                - --config
+                - /run/sova/intake/config.json
+                - --check
+            timeoutSeconds: 5
+            periodSeconds: 15
+            failureThreshold: 1
           livenessProbe:
             tcpSocket: {port: metrics}
             timeoutSeconds: 2

@@ -62,6 +62,7 @@
 
 - `sova-intake-observer` Secret의 `config.json`에 같은 `tenant`, `run`, `intake` 설정과 `require_metrics_projection: true`를 넣는다. 관측기 배포는 이 값이 없거나 `false`이면 시작을 거부한다. 배포 전에 스키마를 갱신하고 별도의 `metrics_only=True, dispatch=False` 로그인을 등록한다. `intake-dsn`은 이 로그인과 `db-ca.pem`을 사용한다. 이미 주문 조회를 위해 등록한 로그인은 접수 스키마의 해당 역할을 유지하므로 관측기에 전용 로그인을 새로 발급한다.
 - `tls.crt`와 `tls.key`에는 `sova-intake-observer.<namespace>.svc.cluster.local`의 서버 인증서와 키를 넣는다. `collector-ca.pem`에는 이 관측을 수집할 Prometheus의 클라이언트 인증서를 발급한 전용 CA만 넣는다. 수집기 키는 관측 Pod에 마운트하지 않는다.
+- 준비 상태는 주문 행을 집계하지 않고 현재 주 DB에서 해당 실행에 필요한 읽기 권한을 확인한다. 관측 자격이 회수되거나 과도한 권한이 추가되면 Pod가 준비 상태를 잃고 Service 대상에서 빠진다. 실행 중인 관측기는 자격이 회복되면 다시 준비 상태로 돌아온다. [Kubernetes 준비·생존 검사](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
 - 기본 차단 정책에 등록한 수집기 Pod에서 관측기로 TCP 9444, 관측기에서 DB TLS와 클러스터 DNS로 연결하는 규칙을 추가한다. DNS 이름, 서버 CA, 수집기 클라이언트 인증서를 Prometheus의 HTTPS `/metrics` 대상에 등록한다. [Prometheus 수집 설정](../../observability/metrics/README.md#주문-대기-상태-수집)
 - Kubernetes 준비 확인은 리스너를 확인한다. DB 연결이나 권한에 문제가 생기면 `/metrics`가 `503`을 반환해 Prometheus가 `up=0`으로 기록한다. 주문이 0건일 때는 신선한 표본에서 0을 읽는다.
 

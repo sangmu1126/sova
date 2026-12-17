@@ -22,10 +22,14 @@ _METRICS = (
 )
 
 
-def collect(config):
+def open_observation(config):
     if type(config) is not dict or set(config) - {"require_metrics_projection"} != {"tenant", "run", "intake"}:
         raise ValueError("Exact queue observer configuration required")
-    with closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"])) as store:
+    return closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"]))
+
+
+def collect(config):
+    with open_observation(config) as store:
         observation = store.queue_observation(require_projection=config.get("require_metrics_projection", False))
     lines = []
     for (suffix, help_text), value in zip(_METRICS, observation, strict=True):
@@ -57,7 +61,9 @@ def scrape_application(config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--serve", action="store_true", help="Serve fresh scrapes over mutually authenticated TLS")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--serve", action="store_true", help="Serve fresh scrapes over mutually authenticated TLS")
+    mode.add_argument("--check", action="store_true", help="Check the scoped metrics login without counting orders")
     parser.add_argument("--require-metrics-projection", action="store_true",
                         help="Require an explicit metrics-only PostgreSQL login configuration")
     parser.add_argument("--host", default="127.0.0.1")
@@ -67,7 +73,7 @@ def main():
     args = parser.parse_args()
     try:
         config = json_document(private_text(args.config, limit=8192), 8192)
-        if args.require_metrics_projection and (
+        if (args.require_metrics_projection or args.check) and (
             type(config) is not dict or config.get("require_metrics_projection") is not True
         ):
             parser.error("The order observer requires require_metrics_projection=true")
@@ -84,6 +90,11 @@ def main():
             return
         if args.cert_file or args.key_file or args.client_ca_file:
             parser.error("TLS arguments require --serve")
+        if args.check:
+            with open_observation(config) as store:
+                if not store.queue_observation_ready():
+                    raise ValueError("Registered metrics-only order observation required")
+            return
         report = collect(config)
     except (OSError, ValueError, PostgresError):
         parser.exit(1, "Registered order queue observation unavailable\n")

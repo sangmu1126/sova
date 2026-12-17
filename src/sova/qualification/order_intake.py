@@ -36,6 +36,25 @@ _COUNTER_ACTIVE = """(SELECT count(*)=2 FROM pg_trigger WHERE tgrelid='sova_orde
     AND tgname IN ('order_intake_count_rows','order_intake_count_truncate')
     AND tgenabled IN ('O','A') AND tgfoid='sova_order_intake.maintain_run_totals()'::regprocedure)"""
 
+_QUEUE_OBSERVATION = f"""WITH caller AS (
+    SELECT sova_order_intake.metrics_projection_role(%s,%s) AS projected
+), observation AS (
+    SELECT statement_timestamp() AS sampled_at FROM caller
+    WHERE NOT pg_is_in_recovery() AND {_RLS_ACTIVE}
+      AND sova_order_intake.run_allowed(%s,%s,false)
+      AND NOT sova_order_intake.admission_allowed(%s,%s)
+      AND NOT sova_order_intake.run_allowed(%s,%s,true)
+      AND (NOT %s OR projected)
+      AND CASE WHEN projected THEN
+        NOT has_table_privilege('sova_order_intake.orders','SELECT') AND NOT EXISTS (
+          SELECT 1 FROM pg_attribute
+          WHERE attrelid='sova_order_intake.orders'::regclass AND attnum>0 AND NOT attisdropped
+            AND has_column_privilege(attrelid,attnum,'SELECT') IS DISTINCT FROM (attname=ANY(%s::name[]))
+        ) ELSE has_table_privilege('sova_order_intake.orders','SELECT') END
+      AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE,REFERENCES')
+      AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
+)"""
+
 
 def open_intake(config, *, tenant, run):
     if (type(config) is not dict or set(config) - {"pool_connections", "status_pool_connections"}
@@ -234,30 +253,21 @@ class PostgresOrderIntake:
                                                         'ready_at','receipt','served_by'))
                 )""", self.scope).fetchone()[0]
 
+    def queue_observation_ready(self):
+        """Check the registered observer's grants without reading order rows."""
+        with self.connect() as conn:
+            self._configure_transaction(conn, read_only=True)
+            return conn.execute(f"{_QUEUE_OBSERVATION} SELECT EXISTS (SELECT 1 FROM observation)",
+                                (*self.scope, *self.scope, *self.scope, *self.scope, True,
+                                 list(_METRICS_COLUMNS))).fetchone()[0]
+
     def queue_observation(self, *, require_projection=False):
         """Return aggregate queue health from a dedicated read-only primary login."""
         if type(require_projection) is not bool:
             raise ContractError("Explicit order observation privilege required")
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=True)
-            result = conn.execute(f"""WITH caller AS (
-                SELECT sova_order_intake.metrics_projection_role(%s,%s) AS projected
-            ), observation AS (
-                SELECT statement_timestamp() AS sampled_at FROM caller
-                WHERE NOT pg_is_in_recovery() AND {_RLS_ACTIVE}
-                  AND sova_order_intake.run_allowed(%s,%s,false)
-                  AND NOT sova_order_intake.admission_allowed(%s,%s)
-                  AND NOT sova_order_intake.run_allowed(%s,%s,true)
-                  AND (NOT %s OR projected)
-                  AND CASE WHEN projected THEN
-                    NOT has_table_privilege('sova_order_intake.orders','SELECT') AND NOT EXISTS (
-                      SELECT 1 FROM pg_attribute
-                      WHERE attrelid='sova_order_intake.orders'::regclass AND attnum>0 AND NOT attisdropped
-                        AND has_column_privilege(attrelid,attnum,'SELECT') IS DISTINCT FROM (attname=ANY(%s::name[]))
-                    ) ELSE has_table_privilege('sova_order_intake.orders','SELECT') END
-                  AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE,REFERENCES')
-                  AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
-            ), classified AS (
+            result = conn.execute(f"""{_QUEUE_OBSERVATION}, classified AS (
                 SELECT accepted_at, CASE
                     WHEN state IN ('pending','leased') AND (expires_at<=sampled_at
                          OR (attempts>=%s AND (lease_until IS NULL OR lease_until<=sampled_at))) THEN 'review'

@@ -263,6 +263,7 @@ def test_queue_observer_projection_keeps_order_details_out_of_the_database_login
     outside.accept(OrderIntent("outside", "other", "local-other-key", "17.34"))
     other_tenant.accept(OrderIntent("same-run", "other", "other-tenant-key", "18.00"))
     assert metrics.queue_observation(require_projection=True)[1:4] == (1, 0, 0)
+    assert metrics.queue_observation_ready() and not observer.queue_observation_ready()
     with metrics.connect() as conn:
         assert conn.execute("SELECT tenant_id,run_id FROM sova_order_intake.orders").fetchall() == [(tenant, run)]
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -276,9 +277,11 @@ def test_queue_observer_projection_keeps_order_details_out_of_the_database_login
             bind_order_intake_role(admin, metrics_role, tenant=tenant, run=run, dispatch=False, observe_only=True)
         identifier = sql.Identifier(metrics_role)
         admin.execute(sql.SQL("GRANT SELECT (amount) ON sova_order_intake.orders TO {}").format(identifier))
+        assert not metrics.queue_observation_ready()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             metrics.queue_observation(require_projection=True)
         admin.execute(sql.SQL("REVOKE SELECT (amount) ON sova_order_intake.orders FROM {}").format(identifier))
+        assert metrics.queue_observation_ready()
         assert metrics.queue_observation(require_projection=True)[1:4] == (1, 0, 0)
         admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (metrics_role,))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -312,6 +315,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                "--client-ca-file", str(certificate / "ca.pem")]
     log = tmp_path / "order-scrape.log"
     log.touch(mode=0o600)
+    readiness = [sys.executable, "-m", "sova.qualification.order_intake_observer", "--config", str(config), "--check"]
     image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
     scrape_evidence = None
 
@@ -335,6 +339,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                             pytest.fail("Queue observer listener did not start")
                         time.sleep(.04)
                 assert response.status_code == 200
+                subprocess.run(readiness, check=True, timeout=6)
                 assert response.headers["content-type"] == "text/plain; version=0.0.4; charset=utf-8"
                 assert response.headers["cache-control"] == "no-store"
                 assert "sova_order_intake_accepted_orders 1.000000" in response.text
@@ -396,6 +401,10 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 lost = allowed.get(origin + "/metrics")
                 assert lost.status_code == 503 and lost.content == b""
                 assert lost.headers["cache-control"] == "no-store"
+                unready = subprocess.run(readiness, capture_output=True, timeout=6)
+                assert (unready.returncode, unready.stdout, unready.stderr) == (
+                    1, b"", b"Registered order queue observation unavailable\n",
+                )
                 if scrape_evidence is not None:
                     expect_sample("up", "0")
                     expect_sample("sova_order_intake_accepted_orders", None)
@@ -406,6 +415,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
                     bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False, metrics_only=True)
                 assert allowed.get(origin + "/metrics").status_code == 200
+                subprocess.run(readiness, check=True, timeout=6)
                 if scrape_evidence is not None:
                     expect_sample("up", "1")
                     expect_sample("sova_order_intake_accepted_orders", "1")
