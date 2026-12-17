@@ -110,10 +110,13 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
 
 
 @pytest.mark.parametrize("protocol", ["http11", "http2"])
-def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypatch, protocol):
+@pytest.mark.parametrize("single_writer_connection", [False, True])
+def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypatch, protocol, single_writer_connection):
+    connection_limits = []
+
     class Client:
-        def __init__(self, **kwargs):
-            pass
+        def __init__(self, *, limits, **kwargs):
+            connection_limits.append(limits)
 
         async def __aenter__(self):
             return self
@@ -141,8 +144,13 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         journal = SimpleNamespace(begin_offered=lambda *args, **kwargs: "attempt", upload_timestamp=timestamp,
                                   finish=lambda attempt, **kwargs: recorded.append(kwargs["upload_sent_ns"]))
         timings, _ = await observe_intake("https://localhost", tls=True, headers={}, count=1, interval=.0625,
-                                          accepted=lambda: None, confirmed=lambda order: None, journal=journal)
+                                          accepted=lambda: None, confirmed=lambda order: None, journal=journal,
+                                          client_count=4, single_writer_connection=single_writer_connection)
         timing = timings["cutover-000"]
+        expected = 1 if single_writer_connection else 4
+        writer, status = connection_limits
+        assert writer.max_connections == writer.max_keepalive_connections == timing["writer_connection_limit"] == expected
+        assert status.max_connections == 2
         assert len(clock_reads) == 1 and recorded == clock_reads
         assert timing["first_upload_delay_ms"] == pytest.approx(
             timing["launch_delay_ms"] + timing["first_upload_from_launch_ms"], abs=.001, rel=0,

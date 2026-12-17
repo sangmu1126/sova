@@ -904,12 +904,15 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     separate_dispatchers = independent and os.environ.get("SOVA_TEST_INDEPENDENT_DISPATCHERS") == "1"
     separate_client = separate_dispatchers and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_CLIENT") == "1"
     prewarm_writers = separate_client and os.environ.get("SOVA_TEST_PREWARM_INTAKE_WRITERS") == "1"
+    single_writer_connection = os.environ.get("SOVA_TEST_SINGLE_INTAKE_WRITER_CONNECTION") == "1"
     clients = os.environ.get("SOVA_TEST_INTAKE_CLIENT_PROCESSES")
     if clients is None:
         clients = "2" if os.environ.get("SOVA_TEST_PARALLEL_INTAKE_CLIENTS") == "1" else "1"
     if clients not in ("1", "2", "4"):
         pytest.fail("An exact bound on independent client processes is required")
     client_count = int(clients) if separate_client else 1
+    assert separate_client or not single_writer_connection
+    writer_connection_limit = 1 if single_writer_connection else 16 // client_count
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
     reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
     native_cpus = []
@@ -930,6 +933,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                                  "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
                                  "split_status_pool": split_status, "independent_gateway": separate_gateway,
                                  "native_cpu_affinity": registered_affinity}
+        if single_writer_connection:
+            workload["execution"]["writer_connection_limit"] = writer_connection_limit
     if exclusive_wal:
         assert capture_client
         workload["journal_mode"] = "exclusive-wal"
@@ -1051,7 +1056,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         nonlocal linux_clock_evidence, native_affinity
         body = {"entry": entry, "ca_file": ca, "headers": headers, "count": count,
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
-                "prewarm_writer": prewarm_writers, "status_start_delay_ms": status_start_delay_ms}
+                "prewarm_writer": prewarm_writers, "single_writer_connection": single_writer_connection,
+                "status_start_delay_ms": status_start_delay_ms}
         if capture_client:
             body["journal_profile_digest"] = workload_digest
             body["exclusive_journal_wal"] = exclusive_wal
@@ -1265,6 +1271,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
+    assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,
@@ -1276,6 +1283,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "linux_client_cpu_counters": linux_cpu_evidence,
                "native_linux_cpu_affinity": native_affinity,
                "writer_health_reads_before_offers": client_count if prewarm_writers else 0,
+               "writer_connection_limit": writer_connection_limit,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),
                "first_attempt_uploads_within_interval": on_time_uploads,

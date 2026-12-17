@@ -276,6 +276,8 @@ def main(argv=None):
                         help="Offset the first receipt poll without changing the arrival schedule")
     parser.add_argument("--prewarm-intake-writers", action="store_true",
                         help="Measure established HTTPS writers after a health read on each test client")
+    parser.add_argument("--single-intake-writer-connection", action="store_true",
+                        help="Measure one HTTPS writer connection per client without changing scheduled arrivals")
     parser.add_argument("--independent-intake-gateway", action="store_true",
                         help="Run the deployed intake CLI in its own local HTTPS process")
     parser.add_argument("--capture-intake-client-evidence", action="store_true",
@@ -364,6 +366,8 @@ def main(argv=None):
         parser.error("Order Harbor qualification requires the independently enrolled order artifact")
     if (args.prewarm_intake_writers or args.independent_intake_gateway) and args.suite != "intake":
         parser.error("Writer prewarming and the independent intake gateway require the intake suite")
+    if args.single_intake_writer_connection and args.suite != "intake":
+        parser.error("The writer connection limit requires the intake suite")
     if args.capture_intake_client_evidence and (args.suite != "intake" or args.intake_linux_client_image):
         parser.error("Client evidence capture requires the intake suite with native client processes")
     if args.exclusive_intake_journal_wal and not args.capture_intake_client_evidence:
@@ -377,6 +381,7 @@ def main(argv=None):
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
+    writer_connection_limit = 1 if args.single_intake_writer_connection else 16 // intake_clients
     available_cpus = []
     reserved = args.intake_client_cpu_count
     if reserved:
@@ -1092,6 +1097,7 @@ def main(argv=None):
                              SOVA_TEST_BATCH_INTAKE_STATUS="1" if args.batch_intake_status else "0",
                              SOVA_TEST_INTAKE_STATUS_START_DELAY_MS=str(args.intake_status_start_delay_ms),
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
+                             SOVA_TEST_SINGLE_INTAKE_WRITER_CONNECTION="1" if args.single_intake_writer_connection else "0",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
@@ -1608,6 +1614,7 @@ def main(argv=None):
             confirmation = datetime.fromisoformat(pause_events["route_confirmed_at"])
             pause_upper_bound_ms = write_admission_pause_bound_ms((dispatch, confirmation))
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
+            report["writer_connection_limit"] = proof["writer_connection_limit"]
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
             if args.intake_cloud_pair:
                 report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
@@ -1627,9 +1634,12 @@ def main(argv=None):
                                       "split_status_pool": args.split_status_pool,
                                       "independent_gateway": args.independent_intake_gateway,
                                       "native_cpu_affinity": expected_affinity}
+                if args.single_intake_writer_connection:
+                    expected_execution["writer_connection_limit"] = writer_connection_limit
                 report["intake_execution_reconciled"] = (
                     workload.get("execution") == expected_execution
                     and proof["client_processes"] == intake_clients
+                    and proof["writer_connection_limit"] == writer_connection_limit
                     and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
                     and proof["batch_status"] is args.batch_intake_status
                     and proof["status_start_delay_ms"] == args.intake_status_start_delay_ms
@@ -1750,6 +1760,7 @@ def main(argv=None):
                 report["passed"]
                 and set(stopped) == expected_local
                 and proof["client_processes"] == intake_clients
+                and proof["writer_connection_limit"] == writer_connection_limit
                 and proof["writer_health_reads_before_offers"] == (intake_clients if args.prewarm_intake_writers else 0)
                 and proof["independent_intake_gateway"] is args.independent_intake_gateway
                 and proof["intake_gateway_cleaned_up"] is args.independent_intake_gateway

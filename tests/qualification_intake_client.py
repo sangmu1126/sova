@@ -206,12 +206,14 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
-                         status_start_delay_ms=0, journal=None, collection_overlap=None):
+                         single_writer_connection=False, status_start_delay_ms=0, journal=None, collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
+    writer_connection_limit = 1 if single_writer_connection else 16 // client_count
     async with (
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
-                          limits=httpx.Limits(max_connections=16 // client_count)) as writer,
+                          limits=httpx.Limits(max_connections=writer_connection_limit,
+                                              max_keepalive_connections=writer_connection_limit)) as writer,
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=8 // client_count)) as reader,
     ):
@@ -327,6 +329,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             transport_start = tcp_at if tcp_at is not None else headers_at
             timing = {
                 "offered_slot": number,
+                "writer_connection_limit": writer_connection_limit,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
                 "launch_delay_ms": elapsed_ms(offered_at, started),
                 "scheduler_wake_delay_ms": elapsed_ms(offered_at, awake),
