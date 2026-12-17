@@ -9,7 +9,13 @@ import pytest
 import qualification_linux_intake as linux_intake
 
 from qualification_intake_client import (
-    OFFERS_PER_CALLBACK_LIMIT, launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, observe_collection_windows, poll_status_batches,
+    OFFERS_PER_CALLBACK_LIMIT,
+    launch_offered_slots,
+    linux_cpu_cgroup,
+    linux_cpu_counters,
+    observe_collection_windows,
+    observe_intake,
+    poll_status_batches,
     readback_first_uploads,
 )
 
@@ -132,6 +138,47 @@ def test_overdue_offers_dispatch_in_bounded_groups_without_rescheduling_slots():
         assert launched == list(slots)
         assert batches == [OFFERS_PER_CALLBACK_LIMIT, OFFERS_PER_CALLBACK_LIMIT, 2]
 
+    asyncio.run(exercise())
+
+
+def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypatch):
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def post(self, url, *, extensions, **kwargs):
+            trace = extensions["trace"]
+            await trace("http11.send_request_headers.started", {})
+            await trace("http11.send_request_body.complete", {})
+            await trace("http11.send_request_body.complete", {})
+            return httpx.Response(400, json={"error": "test refusal"})
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        clock_reads, recorded = [], []
+
+        def timestamp():
+            clock_reads.append(round(loop.time() * 1_000_000_000) + 10_000_000)
+            return clock_reads[-1]
+
+        journal = SimpleNamespace(begin_offered=lambda *args, **kwargs: "attempt", upload_timestamp=timestamp,
+                                  finish=lambda attempt, **kwargs: recorded.append(kwargs["upload_sent_ns"]))
+        timings, _ = await observe_intake("https://localhost", tls=True, headers={}, count=1, interval=.0625,
+                                          accepted=lambda: None, confirmed=lambda order: None, journal=journal)
+        timing = timings["cutover-000"]
+        assert len(clock_reads) == 1 and recorded == clock_reads
+        assert timing["first_upload_delay_ms"] == pytest.approx(
+            timing["launch_delay_ms"] + timing["first_upload_from_launch_ms"], abs=.001, rel=0,
+        )
+        assert timing["first_upload_http_send_ms"] >= 9
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
     asyncio.run(exercise())
 
 

@@ -1368,6 +1368,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert stages["scheduled_to_launch"]["samples"] == stages["launch_to_acceptance"]["samples"] == count
     assert stages["acceptance_to_confirmation"]["samples"] == stages["scheduled_to_confirmation"]["samples"] == count
     assert stages["launch_to_first_upload"]["samples"] == len(uploads)
+    if capture_client:
+        assert all(
+            abs(timing["launch_delay_ms"] + timing["first_upload_from_launch_ms"]
+                - timing["first_upload_delay_ms"]) <= .001
+            for timing in timings.values() if timing["first_upload_delay_ms"] is not None
+        ), "First upload timing must reconcile with the journal within one microsecond"
     assert stages["initial_journal_commit"]["samples"] == (count if capture_client else 0)
     assert stages["initial_journal_thread_cpu"]["samples"] == (count if capture_client else 0)
     assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])

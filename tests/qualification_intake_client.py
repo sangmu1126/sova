@@ -255,9 +255,12 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             async def trace_first_upload(event, _details):
                 nonlocal sent_ns
                 if stage := FIRST_UPLOAD_EVENTS.get(event):
-                    first_upload_events.setdefault(stage, loop.time())
-                    if journal is not None and stage == "body_complete" and sent_ns is None:
-                        sent_ns = journal.upload_timestamp()
+                    if journal is not None and stage == "body_complete":
+                        if sent_ns is None:
+                            sent_ns = journal.upload_timestamp()
+                            first_upload_events[stage] = sent_ns / 1_000_000_000
+                    else:
+                        first_upload_events.setdefault(stage, loop.time())
 
             def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
                 status = response.status_code if response is not None else None
