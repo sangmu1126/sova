@@ -33,6 +33,7 @@ spec:
           command: [python, -m, sova.qualification.order_intake_observer]
           args:
             - --serve
+            - --require-metrics-projection
             - --config
             - /run/sova/intake/config.json
             - --host

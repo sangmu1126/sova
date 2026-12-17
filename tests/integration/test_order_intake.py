@@ -306,7 +306,8 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
         port = reserved.getsockname()[1]
     origin = f"https://127.0.0.1:{port}"
     command = [sys.executable, "-m", "sova.qualification.order_intake_observer", "--config", str(config),
-               "--serve", "--port", str(port), "--cert-file", str(certificate / "server/server.pem"),
+               "--serve", "--require-metrics-projection", "--port", str(port),
+               "--cert-file", str(certificate / "server/server.pem"),
                "--key-file", str(certificate / "server/server-key.pem"),
                "--client-ca-file", str(certificate / "ca.pem")]
     log = tmp_path / "order-scrape.log"

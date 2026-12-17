@@ -58,6 +58,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     parser.add_argument("--serve", action="store_true", help="Serve fresh scrapes over mutually authenticated TLS")
+    parser.add_argument("--require-metrics-projection", action="store_true",
+                        help="Require an explicit metrics-only PostgreSQL login configuration")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=9444, type=int)
     for option in ("cert-file", "key-file", "client-ca-file"):
@@ -65,6 +67,10 @@ def main():
     args = parser.parse_args()
     try:
         config = json_document(private_text(args.config, limit=8192), 8192)
+        if args.require_metrics_projection and (
+            type(config) is not dict or config.get("require_metrics_projection") is not True
+        ):
+            parser.error("The order observer requires require_metrics_projection=true")
         if args.serve:
             import uvicorn
 
