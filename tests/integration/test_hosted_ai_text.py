@@ -22,7 +22,7 @@ import pytest
 
 from ai_quality_samples import (CANDIDATE_CLASSIFICATION_PREFIX, CANDIDATE_CLASSIFICATION_SUFFIX,
                                 MODEL_QUALITY_PROFILES, MULTILINGUAL_TICKETS, MULTILINGUAL_TICKETS_HOLDOUT,
-                                MULTILINGUAL_TICKETS_TRANSFER)
+                                MULTILINGUAL_TICKETS_PRIMARY_REQUEST, MULTILINGUAL_TICKETS_TRANSFER)
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, OPENAI_SCOPE
 from sova.adapters.postgres_ai_dispatch import PostgresAIDispatch
@@ -1046,7 +1046,8 @@ def test_local_model_quality_for_synthetic_ticket_classification(postgres_databa
     if multilingual:
         candidate_sets = {"multilingual-exact-54": MULTILINGUAL_TICKETS,
                           "multilingual-holdout-27": MULTILINGUAL_TICKETS_HOLDOUT,
-                          "multilingual-transfer-18": MULTILINGUAL_TICKETS_TRANSFER}
+                          "multilingual-transfer-18": MULTILINGUAL_TICKETS_TRANSFER,
+                          "multilingual-primary-request-18": MULTILINGUAL_TICKETS_PRIMARY_REQUEST}
         candidate = profile in candidate_sets
         tickets = candidate_sets.get(profile, MULTILINGUAL_TICKETS)
         cases = tuple((locale, text, label) for locale, labels in tickets.items()

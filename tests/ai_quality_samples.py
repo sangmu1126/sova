@@ -8,6 +8,7 @@ MODEL_QUALITY_PROFILES = {
     "multilingual-exact-54": (54, 12, "pass"),
     "multilingual-holdout-27": (27, 12, "pass"),
     "multilingual-transfer-18": (18, 12, "pass"),
+    "multilingual-primary-request-18": (18, 12, "pass"),
 }
 
 CANDIDATE_CLASSIFICATION_PREFIX = (
@@ -200,6 +201,52 @@ MULTILINGUAL_TICKETS_TRANSFER = {
         "other": (
             "削除した会話がタブレットの検索結果にまだ出てきます。",
             "モバイルデータ通信中だけ画像のサムネイル表示を止められますか。",
+        ),
+    },
+}
+
+
+MULTILINGUAL_TICKETS_PRIMARY_REQUEST = {
+    "en": {
+        "login": (
+            "I need to download a tax receipt, but first can you help me get past the sign-in screen?",
+            "The renewal was paid on time. Please restore my account access after I lost my phone.",
+        ),
+        "billing": (
+            "I can sign in just fine. Why has the fee reversal still not reached my bank?",
+            "Resetting my password worked. Please correct the sales tax on our renewal invoice.",
+        ),
+        "other": (
+            "The invoice was paid. Can I make the app text larger?",
+            "I can sign in on both devices. How do I pin a conversation to the top?",
+        ),
+    },
+    "ko": {
+        "login": (
+            "정산 자료를 내려받고 싶은데 먼저 로그인에 쓰던 인증 수단을 복구해 주세요.",
+            "월 이용료는 이미 냈습니다. 계정에 다시 들어갈 수 있도록 잠금을 풀어 주세요.",
+        ),
+        "billing": (
+            "로그인은 정상인데 취소한 결제 금액이 계좌로 돌아오지 않았어요. 진행 상황을 확인해 주세요.",
+            "비밀번호는 재설정했습니다. 지난달 영수증에 찍힌 부가세 금액을 정정해 주세요.",
+        ),
+        "other": (
+            "결제 문제는 해결됐습니다. 채팅 화면의 글자 크기를 키우려면 어떻게 하나요?",
+            "로그인은 이제 됩니다. 특정 대화를 목록 맨 위에 고정할 수 있나요?",
+        ),
+    },
+    "ja": {
+        "login": (
+            "領収書を取りたいのですが、まず使えなくなったログイン用の認証を復旧してください。",
+            "月額料金は支払い済みです。サインインできるようアカウントのロックを解除してください。",
+        ),
+        "billing": (
+            "ログインはできますが、取り消した支払いが口座にまだ戻っていません。状況を確認してください。",
+            "パスワードは再設定できました。更新時の請求書の消費税額を訂正してください。",
+        ),
+        "other": (
+            "支払いは済みました。画面の文字を大きくする方法を教えてください。",
+            "サインインはもうできます。会話を一覧の一番上に固定する方法はありますか。",
         ),
     },
 }
