@@ -213,12 +213,12 @@ class RequestJournal:
         if not isinstance(intent, OrderIntent):
             raise ValueError("A typed order intent is required")
         document = asdict(intent)
-        found = self.db.execute("SELECT * FROM requests WHERE request_id=?",
+        found = self.db.execute("SELECT customer,idempotency_key,amount,clock_id,created_ns FROM requests WHERE request_id=?",
                                 (intent.request_id,)).fetchone()
         if found:
-            if any(found[k] != v for k, v in document.items()):
+            if any(found[k] != document[k] for k in ("customer", "idempotency_key", "amount")):
                 raise ValueError("Request ID already binds another intent")
-            return found["created_ns"]
+            return found["created_ns"], found["clock_id"]
         same_key = self.db.execute(
             "SELECT amount FROM requests WHERE customer=? AND idempotency_key=?",
             (intent.customer, intent.idempotency_key)).fetchall()
@@ -228,7 +228,7 @@ class RequestJournal:
             raise ValueError("Business key already belongs to another logical request")
         created_ns = self._now()
         self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?)", (*document.values(), self.clock_id, created_ns))
-        return created_ns
+        return created_ns, self.clock_id
 
     def record_offer(self, intent, *, offered_ns):
         with self.db:
@@ -237,11 +237,14 @@ class RequestJournal:
     def _record_offer(self, intent, offered_ns):
         if not self.captures_uploads or type(offered_ns) is not int or not 0 <= offered_ns < 2**63:
             raise ValueError("A bounded local offer timestamp requires an upload journal")
-        created_ns = self._record_request(intent)
+        created_ns, request_clock = self._record_request(intent)
         inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
-            SELECT request_id,clock_id,? FROM requests WHERE request_id=? AND clock_id=?
-            AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=requests.request_id)
-            ON CONFLICT DO NOTHING RETURNING 1""", (offered_ns, intent.request_id, self.clock_id)).fetchone()
+            SELECT :request_id,:request_clock,:offered_ns WHERE :request_clock=:active_clock
+            AND NOT EXISTS (SELECT 1 FROM attempts WHERE request_id=:request_id)
+            ON CONFLICT DO NOTHING RETURNING 1""", {
+                "request_id": intent.request_id, "request_clock": request_clock,
+                "offered_ns": offered_ns, "active_clock": self.clock_id,
+            }).fetchone()
         if inserted is None:
             raise ValueError("An offer can only be recorded once before transmission in its original clock domain")
         return created_ns
@@ -303,7 +306,8 @@ class RequestJournal:
             raise ValueError("A transport error cannot assert an HTTP response")
         if error == "invalid_receipt" and (status is None or not 200 <= status < 300):
             raise ValueError("An invalid receipt must describe a successful response")
-        row = self.db.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+        row = self.db.execute("""SELECT a.clock_id,a.started_ns,a.kind,r.customer,r.idempotency_key,r.amount
+            FROM attempts a JOIN requests r USING (request_id) WHERE a.attempt_id=?""", (attempt_id,)).fetchone()
         if row is None or row["clock_id"] != self.clock_id:
             raise ValueError("Attempt must finish in its original clock domain")
         ended = self._now()
@@ -314,9 +318,7 @@ class RequestJournal:
             or not row["started_ns"] <= upload_sent_ns <= ended
         ):
             raise ValueError("Upload timestamp must be from the same submission clock and attempt")
-        request = dict(self.db.execute("SELECT * FROM requests WHERE request_id=?",
-                                      (row["request_id"],)).fetchone())
-        if receipt is not None and measured_receipt(receipt, request, kind=row["kind"], status=status) is None:
+        if receipt is not None and measured_receipt(receipt, row, kind=row["kind"], status=status) is None:
             raise ValueError("Receipt does not match the request")
         if receipt is not None and error is not None:
             raise ValueError("A receipt needs a successful HTTP outcome")
