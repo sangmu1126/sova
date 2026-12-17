@@ -389,7 +389,7 @@ def main():
                                  root / "tests/handoff_support.py", root / "tests/postgres_business.py",
                                  root / "src/sova/adapters/postgres_offline_copy.py",
                                  root / "src/sova/adapters/postgres_sequences.py",
-                                 root / "src/sova/adapters/sql/postgres_order_intake_v1.sql"])
+                                 *sorted((root / "src/sova/adapters/sql").glob("postgres_order_intake_v*.sql"))])
         if args.independent_business:
             measured_sources.extend([root / "src/sova/adapters/postgres_logical_replication.py",
                                      root / "tests/qualification_fixture_placement.py"])

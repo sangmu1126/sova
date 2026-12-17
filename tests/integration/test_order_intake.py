@@ -434,16 +434,19 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
     tenant, run = "intake-upgrade", uuid4().hex
     intake, writer = intake_roles(tenant, run, pool_connections=1)
     dispatch, worker = intake_roles(tenant, run, dispatch=True, pool_connections=1)
+    observe, observer = intake_roles(tenant, run, observe_only=True, pool_connections=1)
     foreign, other = intake_roles(tenant, uuid4().hex)
     dsn, _ = postgres_database
     with psycopg.connect(dsn, autocommit=True) as admin:
         with admin.transaction():
             for policy in ("registered_read", "registered_intake", "registered_dispatch"):
                 admin.execute(sql.SQL("DROP POLICY {} ON sova_order_intake.orders").format(sql.Identifier(policy)))
+            admin.execute("DROP FUNCTION sova_order_intake.admission_allowed(text,text)")
+            admin.execute("ALTER TABLE sova_order_intake.run_roles DROP COLUMN can_accept")
             admin.execute("DROP TRIGGER order_intake_count_rows ON sova_order_intake.orders")
             admin.execute(migration_sql("postgres_order_intake_v1.sql"))
             admin.execute("ALTER TABLE sova_order_intake.orders ALTER COLUMN admission_xid DROP DEFAULT")
-            for login in (writer, worker, other):
+            for login in (writer, worker, observer, other):
                 admin.execute(sql.SQL("REVOKE EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) FROM {}")
                               .format(sql.Identifier(login)))
         earlier = OrderIntent("upgrade", "buyer", "before", "12.00")
@@ -460,6 +463,10 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
             old_dispatch_backend = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
 
         install_order_intake(admin)
+        assert intake.admission_ready() and dispatch.dispatch_ready() and not observe.admission_ready()
+        assert observe.status(previous_id, earlier.customer) == accepted
+        with pytest.raises(ContractError, match="another scope or duty"):
+            bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False)
         assert intake.accept(earlier) == accepted
         assert admin.execute("SELECT total FROM sova_order_intake.run_totals WHERE tenant_id=%s AND run_id=%s",
                              (tenant, run)).fetchone() == (1,)
@@ -599,6 +606,34 @@ def test_role_bound_durable_intake_counts_only_committed_rows_under_the_storage_
         admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (role,))
     with intake.connect() as conn:
         assert conn.execute("SELECT sova_order_intake.registered_total(%s,%s)", parameters).fetchone() == (None,)
+
+
+def test_registered_intake_duty_cannot_change_or_be_overridden_by_an_insert_grant(intake_roles, postgres_database):
+    tenant, run = "intake-duties", uuid4().hex
+    intake, intake_role = intake_roles(tenant, run)
+    observer, observer_role = intake_roles(tenant, run, observe_only=True)
+    dispatcher, dispatcher_role = intake_roles(tenant, run, dispatch=True)
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        for role, dispatch, observe_only in ((intake_role, False, False), (observer_role, False, True),
+                                             (dispatcher_role, True, False)):
+            bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch, observe_only=observe_only)
+        for role, dispatch, observe_only in ((intake_role, False, True), (observer_role, False, False),
+                                             (dispatcher_role, False, False)):
+            with pytest.raises(ContractError, match="another scope or duty"):
+                bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch, observe_only=observe_only)
+        admin.execute(sql.SQL("GRANT INSERT (tenant_id,run_id,customer,idempotency_key,amount,expires_at) "
+                              "ON sova_order_intake.orders TO {}").format(sql.Identifier(observer_role)))
+
+    assert intake.admission_ready()
+    assert dispatcher.dispatch_ready()
+    assert not observer.admission_ready()
+    receipt = intake.accept(OrderIntent("test", "buyer", "original", "2.00"))
+    assert observer.status(UUID(hex=receipt["acceptance_id"]), "buyer") == receipt
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        observer.accept(OrderIntent("test", "buyer", "overridden", "2.00"))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"), observer.connect() as conn:
+        conn.execute("""INSERT INTO sova_order_intake.orders (tenant_id,run_id,customer,idempotency_key,amount,expires_at)
+                        VALUES (%s,%s,'buyer','direct',2,clock_timestamp()+interval '1 minute')""", (tenant, run))
 
 
 def test_role_bound_durable_intake_claim_skips_deferred_and_expired_orders(intake_roles, postgres_database):

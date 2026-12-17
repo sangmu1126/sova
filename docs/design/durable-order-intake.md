@@ -15,6 +15,7 @@
 
 - 접수 DB는 변경할 업무 출발지·목적지 밖에 둔다. PostgreSQL의 쓰기 내구성, 복제와 장애 복구는 접수 스토어의 별도 계약으로 검증한다.
 - DB 소유자가 `install_order_intake(connection)`으로 스키마를 적용한 뒤 `bind_order_intake_role(connection, role, tenant=..., run=..., dispatch=...)`로 접수 로그인과 실행 로그인을 나눠 등록한다. 이 함수는 그룹 상속, 관리 권한, 역할 재사용을 거부한다. 두 로그인은 다른 실행의 행을 사용할 수 없다. 운영 자격 증명에는 서로 다른 DB 사용자를 발급한다.
+- 접수·집행·읽기 전용 관측을 DB 등록에 각각 고정한다. 용도를 바꾸려면 새 DB 로그인을 등록한다. 스키마를 먼저 갱신한 뒤 새 앱과 등록 도구를 배포한다. 갱신은 기존 계정명과 OID가 일치하고 접수 열의 삽입 권한이 정확할 때만 기존 접수 권한을 이어 준다. 갱신 전 권한을 회수했거나 필요한 권한이 일부만 있는 계정은 새 접수 로그인으로 교체한다.
 - HTTPS 업무 주소, CA, 테넌트·실행, 업스트림 자격 파일을 정상 진입점에 등록한다. 접수 경로를 열려면 기존 설정에 `client_token_file`과 `intake`를 추가한다. `intake`에는 DB 연결 파일인 `dsn_file`, 최대 접수 건수인 `capacity`, 업무 완료 대기인 `window_seconds`를 지정한다.
 - `python -m sova.qualification.order_gateway --config <비공개 설정> --listen <포트> --cert <인증서> --key <키>`로 진입점을 실행한다. DB에는 `sslmode=verify-full`, 신뢰 CA와 로그인 자격을 지정한다. 서로 다른 자격과 고정 HTTPS 주소를 사용하고 파일 권한을 소유자 전용으로 제한한다.
 - `python -m sova.qualification.order_intake_worker --config <실행자 비공개 설정>`은 같은 업무 경로와 테넌트·실행, 집행 DB 로그인으로 접수 건을 처리한다. 먼저 기존 결과를 조회하며 등록된 업무 앱에서 확인한 404만 새 쓰기 시도를 허용한다. 일시 오류 중에는 일정 간격으로 상태를 다시 읽는다. 쓰기 승인·원본 차단·대상 인계는 기존 컷오버 실행기의 책임이다.

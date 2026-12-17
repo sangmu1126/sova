@@ -118,15 +118,16 @@ def install_order_intake(conn):
         conn.execute(migration_sql("postgres_order_intake_v3.sql"))
         conn.execute(migration_sql("postgres_order_intake_v4.sql"))
         conn.execute(migration_sql("postgres_order_intake_v5.sql"))
+        conn.execute(migration_sql("postgres_order_intake_v6.sql"))
 
 
 def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):
     """Use dedicated roles for ingestion, dispatch or independent observation."""
     who = sql.Identifier(identifier(role))
-    binding = identifier(tenant), identifier(run), dispatch
     if (len(role.encode()) > 63 or type(dispatch) is not bool or type(observe_only) is not bool
             or (dispatch and observe_only)):
         raise ContractError("Dedicated intake login and explicit permission required")
+    binding = identifier(tenant), identifier(run), dispatch, not (dispatch or observe_only)
     with conn.transaction():
         conn.execute(_LOCK_INTAKE_REGISTRATION)
         valid = conn.execute("""SELECT oid, rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
@@ -138,15 +139,17 @@ def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=Fa
             FROM pg_roles WHERE rolname=%s""", (role,)).fetchone()
         if not valid or not valid[1]:
             raise ContractError("Dedicated, non-owner intake login required")
-        conn.execute("""INSERT INTO sova_order_intake.run_roles VALUES (%s,%s,%s,%s,%s)
+        conn.execute("""INSERT INTO sova_order_intake.run_roles
+                (role_name,role_oid,tenant_id,run_id,can_dispatch,can_accept) VALUES (%s,%s,%s,%s,%s,%s)
             ON CONFLICT DO NOTHING""", (role, valid[0], *binding))
-        current = conn.execute("""SELECT role_oid,tenant_id,run_id,can_dispatch FROM sova_order_intake.run_roles
+        current = conn.execute("""SELECT role_oid,tenant_id,run_id,can_dispatch,can_accept FROM sova_order_intake.run_roles
             WHERE role_name=%s""", (role,)).fetchone()
         if current != (valid[0], *binding):
             raise ContractError("Intake login already belongs to another scope or duty")
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sova_order_intake TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.run_allowed(text,text,boolean) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.admission_allowed(text,text) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.registered_total(text,text) TO {}").format(who))
         conn.execute(sql.SQL("GRANT SELECT ON sova_order_intake.orders TO {}").format(who))
         if dispatch:
@@ -194,7 +197,7 @@ class PostgresOrderIntake:
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=True)
             return conn.execute(f"""SELECT NOT pg_is_in_recovery() AND current_setting('fsync')='on'
-                AND {_RLS_ACTIVE} AND {_COUNTER_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)
+                AND {_RLS_ACTIVE} AND {_COUNTER_ACTIVE} AND sova_order_intake.admission_allowed(%s,%s)
                 AND has_table_privilege('sova_order_intake.orders','SELECT')
                 AND NOT has_table_privilege('sova_order_intake.orders','INSERT,DELETE,TRUNCATE,TRIGGER')
                 AND NOT has_any_column_privilege('sova_order_intake.orders','UPDATE')
@@ -282,7 +285,7 @@ class PostgresOrderIntake:
             # Take the same lock as the storage trigger in a separate statement.
             # The subsequent read gets a new snapshot after any earlier insert commits.
             _, allowed = conn.execute(f"""SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s)),
-                {_RLS_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,false)""", (*self.scope, *self.scope)
+                {_RLS_ACTIVE} AND sova_order_intake.admission_allowed(%s,%s)""", (*self.scope, *self.scope)
             ).fetchone()
             if not allowed:
                 raise psycopg.errors.InsufficientPrivilege("Active row security and a registered intake login are required")
