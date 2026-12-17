@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import hmac
 import json
 import re
@@ -83,22 +83,25 @@ class _UpstreamRetryWindow:
             self.changed.notify_all()
 
 
-def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, transport=None,
+def order_gateway(origin=None, *, ca_file=None, bearer_token=None, tenant, run, capacity=8, transport=None,
                   intake=None, client_token=None, client_customer=None):
     """Serve bounded synchronous orders and optional durable acceptance."""
-    origin = fixed_origin(origin)
-    if urlsplit(origin).scheme != "https":
-        raise ValueError("Registered HTTPS upstream required")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", bearer_token):
-        raise ValueError("A scoped order credential is required")
+    if origin is None:
+        if intake is None or client_customer is None or ca_file is not None or bearer_token is not None:
+            raise ValueError("An intake-only gateway requires a bound customer and no upstream credential")
+    else:
+        origin = fixed_origin(origin)
+        if urlsplit(origin).scheme != "https":
+            raise ValueError("Registered HTTPS upstream required")
+        if not isinstance(bearer_token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", bearer_token):
+            raise ValueError("A scoped order credential is required")
     if client_token is not None and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", client_token):
         raise ValueError("A scoped client credential is required")
-    if intake is not None and (client_token is None or hmac.compare_digest(client_token, bearer_token)):
-        raise ValueError("Durable intake requires a client credential separate from the upstream credential")
     if client_customer is not None:
         identifier(client_customer)
-        if client_token is None or hmac.compare_digest(client_token, bearer_token):
-            raise ValueError("A bound customer requires a separate client credential")
+    if (intake is not None or client_customer is not None) and (
+            client_token is None or (bearer_token is not None and hmac.compare_digest(client_token, bearer_token))):
+        raise ValueError("Durable intake and bound customers require a separate client credential")
     supplied_credential = ("Bearer " + (client_token if client_token is not None else bearer_token)).encode()
     identifier(tenant)
     identifier(run)
@@ -106,8 +109,9 @@ def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, tra
         raise ValueError("A bounded gateway capacity is required")
     if intake is not None and (not isinstance(intake, PostgresOrderIntake) or intake.scope != (tenant, run)):
         raise ValueError("Durable intake must match the registered order scope")
-    context = ssl.create_default_context(cafile=ca_file)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context = ssl.create_default_context(cafile=ca_file) if origin is not None else None
+    if context is not None:
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     @asynccontextmanager
     async def lifespan(app):
@@ -116,16 +120,16 @@ def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, tra
         # Wait slots and active connections are separate bounds. Reopening a
         # route must not dispatch all waiting requests into the DB at once.
         connections = min(capacity, UPSTREAM_CONNECTIONS)
-        async with httpx.AsyncClient(
-            verify=context, trust_env=False, follow_redirects=False,
-            limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections,
-                                keepalive_expiry=3),
-            transport=transport,
-        ) as client:
-            app.state.upstream = client
-            app.state.slots = asyncio.Semaphore(capacity)
-            app.state.connections = asyncio.Semaphore(connections)
-            app.state.retry_window = _UpstreamRetryWindow()
+        async with AsyncExitStack() as clients:
+            if context is not None:
+                app.state.upstream = await clients.enter_async_context(httpx.AsyncClient(
+                    verify=context, trust_env=False, follow_redirects=False,
+                    limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections,
+                                        keepalive_expiry=3), transport=transport,
+                ))
+                app.state.slots = asyncio.Semaphore(capacity)
+                app.state.connections = asyncio.Semaphore(connections)
+                app.state.retry_window = _UpstreamRetryWindow()
             app.state.intake_admissions = asyncio.Semaphore(INTAKE_ACTIVE_ADMISSIONS)
             app.state.intake_queue = asyncio.Semaphore(INTAKE_ACTIVE_ADMISSIONS + INTAKE_WAITING_ADMISSIONS)
             app.state.intake_lookups = asyncio.Semaphore(4)
@@ -276,6 +280,9 @@ def order_gateway(origin, *, ca_file, bearer_token, tenant, run, capacity=8, tra
                 response.headers["retry-after"] = "1"
             return response
 
+    if origin is None:
+        return app
+
     @app.api_route("/orders", methods=["GET", "POST"])
     async def orders(request: Request):
         error = authorization_error(request)
@@ -379,23 +386,32 @@ def main():
     parser.add_argument("--listen", type=int, required=True)
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
+    parser.add_argument("--intake-only", action="store_true")
+    parser.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     parser.add_argument("--keepalive-seconds", type=int, default=5,
-                        help="Bound the idle lifetime of connections to this loopback gateway")
+                        help="Bound the lifetime of idle gateway connections")
     args = parser.parse_args()
     if not 5 <= args.keepalive_seconds <= 65:
         parser.error("Gateway keep-alive must be from 5 to 65 seconds")
+    if args.bind != "127.0.0.1" and not args.intake_only:
+        parser.error("A non-loopback listener requires intake-only mode")
     config = json.loads(private_text(args.config))
-    base = {"origin", "ca_file", "token_file", "tenant", "run"}
-    intake_configuration = base | {"intake", "client_token_file"}
-    if type(config) is not dict or set(config) not in (base, intake_configuration, intake_configuration | {"client_customer"}):
+    intake_fields = {"tenant", "run", "intake", "client_token_file"}
+    upstream = {"origin", "ca_file", "token_file"}
+    if args.intake_only:
+        allowed = (intake_fields | {"client_customer"},)
+    else:
+        allowed = (upstream | {"tenant", "run"}, upstream | intake_fields,
+                   upstream | intake_fields | {"client_customer"})
+    if type(config) is not dict or set(config) not in allowed:
         raise ValueError("Exact isolated order gateway configuration required")
-    token = private_text(config.pop("token_file"), limit=256).strip()
+    token = None if args.intake_only else private_text(config.pop("token_file"), limit=256).strip()
     if "intake" in config:
         config["client_token"] = private_text(config.pop("client_token_file"), limit=256).strip()
         config["intake"] = open_intake(config["intake"], tenant=config["tenant"], run=config["run"])
     try:
         uvicorn.run(
-            order_gateway(**config, bearer_token=token), host="127.0.0.1", port=args.listen,
+            order_gateway(**config, bearer_token=token), host=args.bind, port=args.listen,
             ssl_certfile=args.cert, ssl_keyfile=args.key, server_header=False,
             access_log=False, proxy_headers=False, timeout_graceful_shutdown=20,
             timeout_keep_alive=args.keepalive_seconds,

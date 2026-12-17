@@ -206,6 +206,23 @@ class PostgresOrderIntake:
                                                        'amount','expires_at'))
                 )""", self.scope).fetchone()[0]
 
+    def dispatch_ready(self):
+        """Check that the current login can settle this run without admitting orders."""
+        with self.connect() as conn:
+            self._configure_transaction(conn, read_only=True)
+            return conn.execute(f"""SELECT NOT pg_is_in_recovery() AND current_setting('fsync')='on'
+                AND {_RLS_ACTIVE} AND sova_order_intake.run_allowed(%s,%s,true)
+                AND has_table_privilege('sova_order_intake.orders','SELECT')
+                AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
+                AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_attribute
+                    WHERE attrelid='sova_order_intake.orders'::regclass AND attnum>0 AND NOT attisdropped
+                      AND has_column_privilege(attrelid,attnum,'UPDATE')
+                          IS DISTINCT FROM (attname IN ('state','attempts','lease_token','lease_until',
+                                                        'ready_at','receipt','served_by'))
+                )""", self.scope).fetchone()[0]
+
     def queue_observation(self):
         """Return aggregate queue health from a dedicated read-only primary login."""
         with self.connect() as conn:

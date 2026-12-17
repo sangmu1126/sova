@@ -62,13 +62,18 @@ class OrderIntakeDispatcher:
         return "review"
 
 
-async def run(config, *, once):
+async def run(config, *, once, check_ready=False):
     if type(config) is not dict or set(config) != {"origin", "ca_file", "token_file", "tenant", "run", "intake"}:
         raise ValueError("Exact dispatcher configuration required")
     context = ssl.create_default_context(cafile=config["ca_file"])
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     token = private_text(config["token_file"], limit=256).strip()
     with closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"])) as store:
+        if check_ready:
+            try:
+                return 0 if await asyncio.to_thread(store.dispatch_ready) else 1
+            except PostgresError:
+                return 1
         if store.pool is not None:
             await asyncio.to_thread(store.pool.wait, 5)
         async with httpx.AsyncClient(verify=context, trust_env=False, follow_redirects=False,
@@ -95,9 +100,11 @@ async def run(config, *, once):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--once", action="store_true")
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument("--once", action="store_true")
+    execution.add_argument("--check-ready", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(asyncio.run(run(json.loads(private_text(args.config)), once=args.once)))
+    raise SystemExit(asyncio.run(run(json.loads(private_text(args.config)), once=args.once, check_ready=args.check_ready)))
 
 
 if __name__ == "__main__":

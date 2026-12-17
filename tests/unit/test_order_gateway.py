@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from sova.qualification import order_gateway as gateway
+from sova.qualification.order_intake import PostgresOrderIntake
 
 TOKEN = "b" * 32
 HEADERS = {
@@ -18,6 +19,24 @@ HEADERS = {
 }
 ORDER = {"customer": "customer", "amount": "12.34"}
 RECEIPT = ORDER | {"idempotency_key": "order-key", "order_id": 7, "result": "confirmed"}
+
+
+def test_intake_only_gateway_has_no_order_write_route_or_upstream_credential(monkeypatch):
+    intake = PostgresOrderIntake(lambda: None, tenant="tenant", run="trial")
+    accepted = {"state": "accepted", "acceptance_id": "a" * 32}
+    monkeypatch.setattr(intake, "accept", lambda intent: accepted)
+
+    with pytest.raises(ValueError, match="no upstream credential"):
+        gateway.order_gateway(bearer_token="c" * 32, intake=intake, client_token=TOKEN,
+                              client_customer="customer", tenant="tenant", run="trial")
+
+    app = gateway.order_gateway(intake=intake, client_token=TOKEN, client_customer="customer",
+                                tenant="tenant", run="trial")
+    with TestClient(app) as client:
+        assert client.post("/orders", headers=HEADERS, json=ORDER).status_code == 404
+        assert client.post("/order-intake", headers=HEADERS, json=ORDER | {"customer": "other"}).status_code == 403
+        response = client.post("/order-intake", headers=HEADERS, json=ORDER)
+        assert response.status_code == 202 and response.headers["location"] == "/order-intake/" + "a" * 32
 
 
 @pytest.fixture
