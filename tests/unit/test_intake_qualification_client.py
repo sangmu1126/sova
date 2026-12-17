@@ -205,6 +205,8 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         assert writer.max_connections == writer.max_keepalive_connections == timing["writer_connection_limit"] == expected
         assert status.max_connections == 2
         assert len(clock_reads) == 1 and recorded == clock_reads
+        assert 0 <= timing["first_journal_transaction_wall_ms"] <= timing["first_journal_commit_ms"]
+        assert timing["first_journal_queue_ms"] is timing["first_journal_resume_ms"] is None
         assert timing["other_writer_calls_at_first_post"] == 0
         assert timing["first_response_headers_ms"] >= 0
         assert timing["first_upload_delay_ms"] == pytest.approx(
@@ -266,6 +268,10 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
                 release.set()
         timing = workload.result()[0]["cutover-000"]
         assert timing["first_upload_delay_ms"] is not None and len(sent) == 1
+        stages = (timing["first_journal_queue_ms"], timing["first_journal_transaction_wall_ms"],
+                  timing["first_journal_resume_ms"])
+        assert all(stage >= 0 for stage in stages)
+        assert timing["first_journal_commit_ms"] == pytest.approx(sum(stages), abs=.000001, rel=0)
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
     with ThreadPoolExecutor(max_workers=1) as worker:
