@@ -322,7 +322,8 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal, pr
         reopened.close()
 
 
-def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path):
+@pytest.mark.parametrize("defer_checkpoint", [False, True])
+def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path, defer_checkpoint):
     from sova.domain.contracts import ContractError
     from sova.qualification.client_completion_runtime import snapshot_journals
 
@@ -332,13 +333,17 @@ def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path):
 import os
 import sys
 from time import monotonic_ns
-from sova.qualification.requests import OrderIntent, RequestJournal
+from sova.qualification.requests import OrderIntent, RequestJournal, wal_checkpoint_pages
 journal = RequestJournal.create(sys.argv[1], run_id="r", tenant_id="t", profile_digest="a" * 64,
-                                capture_uploads=True, exclusive_wal=True)
+                                capture_uploads=True, exclusive_wal=True, defer_wal_checkpoint=sys.argv[2] == "True")
 journal.begin_offered(OrderIntent("r", "c", "i", "12.34"), offered_ns=monotonic_ns())
+state = journal.wal_checkpoint_state()
+assert state["synchronous"] == 2
+if sys.argv[2] == "True":
+    assert state["checkpoint_pages"] == wal_checkpoint_pages(state["page_bytes"])
 os._exit(0)
 """
-    subprocess.run([sys.executable, "-c", writer, str(path)], check=True, timeout=10)
+    subprocess.run([sys.executable, "-c", writer, str(path), str(defer_checkpoint)], check=True, timeout=10)
     assert path.with_name(path.name + "-wal").is_file()
     with pytest.raises(ContractError, match="sealed as a standalone SQLite database"):
         snapshot_journals([path])
@@ -348,6 +353,14 @@ os._exit(0)
     snapshot = snapshot_journals([path])
     assert len(snapshot["requests"]) == len(snapshot["offers"]) == len(snapshot["attempts"]) == 1
     assert not snapshot["outcomes"]
+
+
+def test_checkpoint_option_requires_exclusive_wal_before_creating_a_file(tmp_path):
+    path = tmp_path / "requests.sqlite"
+    with pytest.raises(ValueError, match="dedicated WAL journal"):
+        RequestJournal.create(path, run_id="r", tenant_id="t", profile_digest="a" * 64,
+                              capture_uploads=True, defer_wal_checkpoint=True)
+    assert not path.exists()
 
 
 def test_upload_journal_keeps_the_registered_offer_and_transport_event(tmp_path):

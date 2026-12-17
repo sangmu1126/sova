@@ -108,6 +108,13 @@ CREATE TABLE uploads (
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), sent_ns INTEGER NOT NULL);
 """
 
+DEFERRED_WAL_BYTES = 128 * 1024**2
+
+
+def wal_checkpoint_pages(page_bytes):
+    # One 32-byte file header followed by frames with a 24-byte header.
+    return (DEFERRED_WAL_BYTES - 32) // (page_bytes + 24)
+
 
 class RequestJournal:
     """Single-tenant/run SQLite file in an owner-controlled local directory.
@@ -117,7 +124,8 @@ class RequestJournal:
     edit the file; use the existing evidence signer for operational publication.
     """
 
-    def __init__(self, path, *, clock=time.monotonic_ns, read_only=False, _exclusive_wal=False):
+    def __init__(self, path, *, clock=time.monotonic_ns, read_only=False, _exclusive_wal=False,
+                 _defer_wal_checkpoint=False):
         self.path = Path(path)
         if self.path.is_symlink() or not self.path.is_file():
             raise ValueError("An existing regular journal file is required")
@@ -137,6 +145,13 @@ class RequestJournal:
             self.db.execute("PRAGMA query_only=ON" if read_only else "PRAGMA synchronous=FULL")
             if not read_only and self.db.execute("PRAGMA synchronous").fetchone()[0] != 2:
                 raise ValueError("The request journal requires fully synchronized commits")
+            if _defer_wal_checkpoint:
+                if not _exclusive_wal:
+                    raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
+                page_bytes = self.db.execute("PRAGMA page_size").fetchone()[0]
+                pages = wal_checkpoint_pages(page_bytes)
+                if self.db.execute(f"PRAGMA wal_autocheckpoint={pages}").fetchone()[0] != pages:
+                    raise ValueError("The dedicated journal could not set its WAL checkpoint threshold")
             rows = self.db.execute("SELECT document FROM metadata").fetchall()
             if len(rows) != 1:
                 raise ValueError("Invalid journal metadata")
@@ -155,11 +170,13 @@ class RequestJournal:
 
     @classmethod
     def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns, capture_uploads=False,
-               exclusive_wal=False):
+               exclusive_wal=False, defer_wal_checkpoint=False):
         if type(capture_uploads) is not bool or type(exclusive_wal) is not bool:
             raise ValueError("Explicit upload observation setting required")
         if exclusive_wal and not capture_uploads:
             raise ValueError("Exclusive WAL requires a dedicated upload journal")
+        if type(defer_wal_checkpoint) is not bool or (defer_wal_checkpoint and not exclusive_wal):
+            raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
         scope = {"version": 2 if capture_uploads else 1, "run_id": identifier(run_id),
                  "tenant_id": identifier(tenant_id), "profile_digest": profile_digest}
         if not isinstance(profile_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", profile_digest):
@@ -178,7 +195,20 @@ class RequestJournal:
                 for verb in ("UPDATE", "DELETE"):
                     db.execute(f"CREATE TRIGGER {table}_{verb} BEFORE {verb} ON {table} "
                                "BEGIN SELECT RAISE(ABORT, 'append only'); END")
-        return cls(path, clock=clock, _exclusive_wal=exclusive_wal)
+        return cls(path, clock=clock, _exclusive_wal=exclusive_wal, _defer_wal_checkpoint=defer_wal_checkpoint)
+
+    def wal_checkpoint_state(self):
+        if not self._exclusive_wal:
+            raise ValueError("WAL checkpoint readback requires a dedicated WAL journal")
+        wal = self.path.with_name(self.path.name + "-wal")
+        try:
+            wal_bytes = wal.stat().st_size
+        except FileNotFoundError:
+            wal_bytes = 0
+        return {"page_bytes": self.db.execute("PRAGMA page_size").fetchone()[0],
+                "checkpoint_pages": self.db.execute("PRAGMA wal_autocheckpoint").fetchone()[0],
+                "synchronous": self.db.execute("PRAGMA synchronous").fetchone()[0],
+                "wal_bytes": wal_bytes}
 
     def close(self):
         try:

@@ -897,6 +897,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
+    defer_wal_checkpoint = os.environ.get("SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
     use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
@@ -932,9 +933,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
         pytest.fail("Intake journal worker requires captured client evidence")
+    if defer_wal_checkpoint and not exclusive_wal:
+        pytest.fail("Deferred checkpointing requires a dedicated WAL journal")
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
                 "customer": "load-test", "amount": "12.34"}
-    client_journal_modes = []
+    client_journal_modes, client_wal_states = [], []
     if capture_client:
         workload["execution"] = {"client_processes": client_count, "prewarm_writers": prewarm_writers,
                                  "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
@@ -946,6 +949,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["prewarm_writer_pool"] = True
         if offload_journal:
             workload["execution"]["offload_journal"] = True
+        if defer_wal_checkpoint:
+            workload["execution"]["defer_wal_checkpoint"] = True
     if exclusive_wal:
         assert capture_client
         workload["journal_mode"] = "exclusive-wal"
@@ -1074,6 +1079,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if capture_client:
             body["journal_profile_digest"] = workload_digest
             body["exclusive_journal_wal"] = exclusive_wal
+            if defer_wal_checkpoint:
+                body["defer_wal_checkpoint"] = True
             if offload_journal:
                 body["offload_journal"] = True
         root = Path(__file__).resolve().parents[2]
@@ -1152,6 +1159,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
                 if capture_client:
                     client_journal_modes.append((events_dir / f"client-{shard}.journal-mode").read_text())
+                    if exclusive_wal:
+                        client_wal_states.append(json.loads((events_dir / f"client-{shard}.journal-wal").read_text()))
                     journal_readback = events_dir / f"client-{shard}.journal-worker"
                     if journal_readback.is_file() != offload_journal:
                         raise RuntimeError("The intake client did not prove its registered journal execution mode")
@@ -1307,6 +1316,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,
                "client_journal_modes": client_journal_modes,
+               "client_wal_states": client_wal_states,
                "client_runtime": "linux-containers" if linux_image else "native-processes" if separate_client else "same-process",
                "linux_client_image": linux_image,
                "linux_client_clock_boundaries": linux_clock_evidence,

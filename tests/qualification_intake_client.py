@@ -513,11 +513,14 @@ def main():
     cpu = config.pop("reserved_native_cpu", None)
     profile_digest = config.pop("journal_profile_digest", None)
     exclusive_wal = config.pop("exclusive_journal_wal", False)
+    defer_wal_checkpoint = config.pop("defer_wal_checkpoint", False)
     offload_journal = config.pop("offload_journal", False)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
     if type(exclusive_wal) is not bool or (exclusive_wal and (profile_digest is None or clock != "native")):
         raise ValueError("Exclusive WAL requires a native upload journal")
+    if type(defer_wal_checkpoint) is not bool or (defer_wal_checkpoint and not exclusive_wal):
+        raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
     journal_cpus = None
@@ -582,14 +585,15 @@ def main():
         measure_cpu = sys.platform == "linux"
         before = linux_cpu_counters() if measure_cpu else {}
         headers = config["headers"]
-        mode = None
+        mode = wal_state = None
         collections = observe_collection_windows() if profile_digest is not None and clock == "native" else nullcontext()
         with ExitStack() as owned_journal, collections as collection_overlap:
             worker = capture = None
             if profile_digest is not None:
                 create = partial(RequestJournal.create, directory / f"client-{shard}.sqlite",
                                  run_id=headers["x-qualification-run"], tenant_id=headers["x-qualification-tenant"],
-                                 profile_digest=profile_digest, capture_uploads=True, exclusive_wal=exclusive_wal)
+                                 profile_digest=profile_digest, capture_uploads=True, exclusive_wal=exclusive_wal,
+                                 defer_wal_checkpoint=defer_wal_checkpoint)
                 if offload_journal:
                     worker = owned_journal.enter_context(ThreadPoolExecutor(max_workers=1))
                     if journal_cpus is not None:
@@ -610,12 +614,18 @@ def main():
                                            journal_worker=worker, collection_overlap=collection_overlap)
             if journal_cpus is not None and worker.submit(os.sched_getaffinity, 0).result() != journal_cpus:
                 raise RuntimeError("The journal worker CPU placement changed during the trial")
+            if exclusive_wal:
+                wal_state = (capture.wal_checkpoint_state() if worker is None
+                             else worker.submit(capture.wal_checkpoint_state).result())
         if offload_journal:
             with (directory / f"client-{shard}.journal-worker").open("x") as output:
                 json.dump(sorted(journal_cpus) if journal_cpus is not None else None, output)
         if mode is not None:
             with (directory / f"client-{shard}.journal-mode").open("x") as output:
                 output.write(mode)
+        if wal_state is not None:
+            with (directory / f"client-{shard}.journal-wal").open("x") as output:
+                json.dump(wal_state, output)
         if cpu is not None and os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation changed during the trial")
         if measure_cpu:
