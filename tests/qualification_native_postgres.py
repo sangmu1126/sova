@@ -526,7 +526,7 @@ def main(argv=None):
     if args.suite == "intake":
         tests = ("tests/integration/test_order_intake.py",)
         selector = ("logical-independent-servers or status_pool_saturation or pooled_intake_checks or gateway_readiness "
-                    "or role_bound_durable_intake or status_batch or conflicting_role_defaults "
+                    "or role_bound_durable_intake or registered_intake_duty or status_batch or conflicting_role_defaults "
                     "or scope_policy_upgrade or preserves_the_case or queue_observer or http_accepts_while or restart_recovers "
                     "or retry_near_intake_deadline")
         count, interval = INTAKE_LOAD_PROFILES[args.profile]
@@ -539,7 +539,8 @@ def main(argv=None):
         else:
             tests = ("tests/integration/test_order_intake.py",)
             selector = ("status_batch or scope_policy_upgrade or preserves_the_case or retry_near_intake_deadline "
-                        "or pooled_intake_checks or gateway_readiness or queue_observer or role_bound_durable_intake")
+                        "or pooled_intake_checks or gateway_readiness or queue_observer or role_bound_durable_intake "
+                        "or registered_intake_duty")
         if args.alert_runtime:
             binding = json.loads(args.alert_runtime.read_text())
             image = binding.get("prometheus", "") if type(binding) is dict else ""
@@ -827,6 +828,8 @@ def main(argv=None):
         "qualification_intake_client.py", "handoff_drive.py",
     )]
     sources.extend(repo / test for test in tests)
+    if args.suite in ("intake", "intake-status"):
+        sources.extend(sorted((repo / "src/sova/adapters/sql").glob("postgres_order_intake_v*.sql")))
     if args.suite == "intake":
         sources.append(repo / "tests/qualification_orders.py")
     if args.suite == "service-runtime":
