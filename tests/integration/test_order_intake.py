@@ -257,10 +257,14 @@ def test_queue_observer_projection_keeps_order_details_out_of_the_database_login
     metrics, metrics_role = intake_roles(tenant, run, metrics_only=True, pool_connections=1)
     observer, _ = intake_roles(tenant, run, observe_only=True)
     outside, _ = intake_roles(tenant, uuid4().hex)
+    other_tenant, _ = intake_roles("other-intake-metrics", run)
     order = OrderIntent("original", "buyer", "local-first-key", "12.34")
     intake.accept(order)
     outside.accept(OrderIntent("outside", "other", "local-other-key", "17.34"))
+    other_tenant.accept(OrderIntent("same-run", "other", "other-tenant-key", "18.00"))
     assert metrics.queue_observation(require_projection=True)[1:4] == (1, 0, 0)
+    with metrics.connect() as conn:
+        assert conn.execute("SELECT tenant_id,run_id FROM sova_order_intake.orders").fetchall() == [(tenant, run)]
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         observer.queue_observation(require_projection=True)
     for column in ("acceptance_id", "idempotency_key", "customer", "amount", "receipt"):
