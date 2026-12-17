@@ -1241,6 +1241,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("http_header_send", "first_upload_http_headers_ms", timings),
         ("http_header_complete_to_body_start", "first_upload_http_body_gap_ms", timings),
         ("http_body_send", "first_upload_http_body_ms", timings),
+        ("http_response_headers", "first_response_headers_ms", timings),
         ("launch_to_acceptance", "elapsed_ms", timings),
         ("acceptance_to_confirmation", "completion_after_ack_ms", settled),
         ("scheduled_to_confirmation", "completion_from_offer_ms", settled),
@@ -1252,12 +1253,15 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             "max_ms": round(points[-1], 2) if points else None,
         }
     transport = Counter()
+    overlapping_writer_calls = Counter()
     missed_uploads = []
     for timing in sorted(timings.values(), key=lambda sample: sample["offered_slot"]):
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
         outcome = "unobserved" if delay is None else "late" if delay > interval_ms else "in_interval"
         transport[f"{connection}_{outcome}"] += 1
+        if timing["other_writer_calls_at_first_post"] > 0:
+            overlapping_writer_calls[outcome] += 1
         if outcome != "in_interval" and len(missed_uploads) < 32:
             missed_uploads.append({field: timing[field] for field in (
                 "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
@@ -1267,6 +1271,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
                 "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
+                "other_writer_calls_at_first_post", "first_response_headers_ms",
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
                   "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
@@ -1290,6 +1295,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "maximum_first_upload_delay_ms": max_upload_delay,
                "client_stage_latency": stages,
                "first_upload_transport_counts": dict(transport),
+               "first_uploads_with_overlapping_writer_calls": dict(overlapping_writer_calls),
                "missed_first_upload_samples": missed_uploads,
                "missed_first_upload_samples_truncated": count - on_time_uploads > len(missed_uploads),
                "offered_schedule_met": (len(timings) == on_time_uploads == count

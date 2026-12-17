@@ -21,7 +21,7 @@ from sova.qualification.order_intake import MAX_STATUS_IDS
 from sova.qualification.requests import OrderIntent, RequestJournal
 
 
-FIRST_UPLOAD_EVENTS = {
+FIRST_ATTEMPT_EVENTS = {
     "connection.connect_tcp.started": "tcp_started",
     "connection.connect_tcp.complete": "tcp_complete",
     "connection.start_tls.started": "tls_started",
@@ -34,6 +34,10 @@ FIRST_UPLOAD_EVENTS = {
     "http2.send_request_body.started": "body_started",
     "http11.send_request_body.complete": "body_complete",
     "http2.send_request_body.complete": "body_complete",
+    "http11.receive_response_headers.started": "response_headers_started",
+    "http2.receive_response_headers.started": "response_headers_started",
+    "http11.receive_response_headers.complete": "response_headers_complete",
+    "http2.receive_response_headers.complete": "response_headers_complete",
 }
 
 
@@ -220,6 +224,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         loop = asyncio.get_running_loop()
         interval_ns = round(interval * 1_000_000_000)
         timings = {}
+        writer_calls_in_progress = 0
         queue = asyncio.Queue() if batch_status else None
 
         def count_status_request(order):
@@ -239,28 +244,30 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             return await future
 
         async def user_order(number, offered_at, awake):
+            nonlocal writer_calls_in_progress
             started = loop.time()
             offered_ns = round(offered_at * 1_000_000_000)
             key = f"cutover-{number:03d}"
             statuses, refused = [], []
             admitted = None
-            first_upload_events = {}
+            first_attempt_events = {}
             writer_called_at = None
+            other_writer_calls_at_first_post = None
             sent_ns = None
             first_journal_commit_ms = None
             first_journal_thread_cpu_ms = None
             if journal is not None:
                 intent = OrderIntent(key, "load-test", key, "12.34")
 
-            async def trace_first_upload(event, _details):
+            async def trace_first_attempt(event, _details):
                 nonlocal sent_ns
-                if stage := FIRST_UPLOAD_EVENTS.get(event):
+                if stage := FIRST_ATTEMPT_EVENTS.get(event):
                     if journal is not None and stage == "body_complete":
                         if sent_ns is None:
                             sent_ns = journal.upload_timestamp()
-                            first_upload_events[stage] = sent_ns / 1_000_000_000
+                            first_attempt_events[stage] = sent_ns / 1_000_000_000
                     else:
-                        first_upload_events.setdefault(stage, loop.time())
+                        first_attempt_events.setdefault(stage, loop.time())
 
             def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
                 status = response.status_code if response is not None else None
@@ -287,11 +294,16 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 try:
                     if attempt == 0:
                         writer_called_at = loop.time()
-                    response = await writer.post(
-                        entry + "/order-intake", headers=headers | {"idempotency-key": key},
-                        json={"customer": "load-test", "amount": "12.34"},
-                        extensions={"trace": trace_first_upload} if attempt == 0 else None,
-                    )
+                        other_writer_calls_at_first_post = writer_calls_in_progress
+                    writer_calls_in_progress += 1
+                    try:
+                        response = await writer.post(
+                            entry + "/order-intake", headers=headers | {"idempotency-key": key},
+                            json={"customer": "load-test", "amount": "12.34"},
+                            extensions={"trace": trace_first_attempt} if attempt == 0 else None,
+                        )
+                    finally:
+                        writer_calls_in_progress -= 1
                     statuses.append(response.status_code)
                     if journal is not None:
                         body = None
@@ -321,15 +333,16 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     paused = 1
                 if attempt < 2:
                     await asyncio.sleep(paused + (number % 11) / 50)
-            first_sent_at = first_upload_events.get("body_complete")
-            headers_at = first_upload_events.get("headers_started")
-            headers_complete = first_upload_events.get("headers_complete")
-            body_started = first_upload_events.get("body_started")
-            tcp_at = first_upload_events.get("tcp_started")
+            first_sent_at = first_attempt_events.get("body_complete")
+            headers_at = first_attempt_events.get("headers_started")
+            headers_complete = first_attempt_events.get("headers_complete")
+            body_started = first_attempt_events.get("body_started")
+            tcp_at = first_attempt_events.get("tcp_started")
             transport_start = tcp_at if tcp_at is not None else headers_at
             timing = {
                 "offered_slot": number,
                 "writer_connection_limit": writer_connection_limit,
+                "other_writer_calls_at_first_post": other_writer_calls_at_first_post,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
                 "launch_delay_ms": elapsed_ms(offered_at, started),
                 "scheduler_wake_delay_ms": elapsed_ms(offered_at, awake),
@@ -343,13 +356,15 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
                 "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
-                "first_upload_tcp_ms": elapsed_ms(tcp_at, first_upload_events.get("tcp_complete")),
-                "first_upload_tls_ms": elapsed_ms(first_upload_events.get("tls_started"),
-                                                  first_upload_events.get("tls_complete")),
+                "first_upload_tcp_ms": elapsed_ms(tcp_at, first_attempt_events.get("tcp_complete")),
+                "first_upload_tls_ms": elapsed_ms(first_attempt_events.get("tls_started"),
+                                                  first_attempt_events.get("tls_complete")),
                 "first_upload_http_send_ms": elapsed_ms(headers_at, first_sent_at),
                 "first_upload_http_headers_ms": elapsed_ms(headers_at, headers_complete),
                 "first_upload_http_body_gap_ms": elapsed_ms(headers_complete, body_started),
                 "first_upload_http_body_ms": elapsed_ms(body_started, first_sent_at),
+                "first_response_headers_ms": elapsed_ms(first_attempt_events.get("response_headers_started"),
+                                                        first_attempt_events.get("response_headers_complete")),
             }
             if collection_overlap is not None and sent_ns is not None and sent_ns - offered_ns > interval_ns:
                 launched_ns = round(started * 1_000_000_000)

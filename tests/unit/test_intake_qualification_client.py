@@ -131,6 +131,8 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
             await trace(f"{protocol}.send_request_body.started", {})
             await trace(f"{protocol}.send_request_body.complete", {})
             await trace(f"{protocol}.send_request_body.complete", {})
+            await trace(f"{protocol}.receive_response_headers.started", {})
+            await trace(f"{protocol}.receive_response_headers.complete", {})
             return httpx.Response(400, json={"error": "test refusal"})
 
     async def exercise():
@@ -152,6 +154,8 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         assert writer.max_connections == writer.max_keepalive_connections == timing["writer_connection_limit"] == expected
         assert status.max_connections == 2
         assert len(clock_reads) == 1 and recorded == clock_reads
+        assert timing["other_writer_calls_at_first_post"] == 0
+        assert timing["first_response_headers_ms"] >= 0
         assert timing["first_upload_delay_ms"] == pytest.approx(
             timing["launch_delay_ms"] + timing["first_upload_from_launch_ms"], abs=.001, rel=0,
         )
@@ -163,6 +167,37 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         )
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
+    asyncio.run(exercise())
+
+
+def test_first_posts_record_other_writer_calls_without_serializing_arrivals(monkeypatch):
+    async def exercise():
+        second_posted = asyncio.Event()
+
+        class Client:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return None
+
+            async def post(self, url, *, headers, **kwargs):
+                if headers["idempotency-key"] == "cutover-000":
+                    await second_posted.wait()
+                else:
+                    second_posted.set()
+                return httpx.Response(400, json={"error": "test refusal"})
+
+        monkeypatch.setattr(httpx, "AsyncClient", Client)
+        async with asyncio.timeout(2):
+            timings, _ = await observe_intake("https://localhost", tls=True, headers={}, count=2, interval=.01,
+                                              accepted=lambda: None, confirmed=lambda order: None)
+        assert timings["cutover-000"]["other_writer_calls_at_first_post"] == 0
+        assert timings["cutover-001"]["other_writer_calls_at_first_post"] == 1
+
     asyncio.run(exercise())
 
 
