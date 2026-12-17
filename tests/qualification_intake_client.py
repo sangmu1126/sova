@@ -1,7 +1,9 @@
 """A fixed-rate HTTPS intake client, optionally isolated in its own process."""
 
 import asyncio
-from contextlib import closing, nullcontext
+from collections import deque
+from contextlib import closing, contextmanager, nullcontext
+import gc
 from hashlib import sha256
 import json
 import os
@@ -9,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import ssl
 import sys
+from threading import get_ident
 import time
 
 import httpx
@@ -32,6 +35,39 @@ FIRST_UPLOAD_EVENTS = {
 
 def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
+
+
+@contextmanager
+def observe_collection_windows(*, clock=time.monotonic_ns, limit=256):
+    """Retain a bounded history of GC time on this load client's event-loop thread."""
+    windows = deque(maxlen=limit)
+    thread = get_ident()
+    started = None
+    discarded_until = 0
+
+    def record(phase, _info):
+        nonlocal started, discarded_until
+        if get_ident() != thread:
+            return
+        if phase == "start":
+            started = clock()
+        elif phase == "stop" and started is not None:
+            finished = clock()
+            if len(windows) == windows.maxlen:
+                discarded_until = windows[0][1]
+            windows.append((started, finished))
+            started = None
+
+    def overlap_ms(start_ns, end_ns):
+        if start_ns < discarded_until:
+            return None
+        return sum(max(0, min(end_ns, stop) - max(start_ns, start)) for start, stop in windows) / 1_000_000
+
+    gc.callbacks.append(record)
+    try:
+        yield overlap_ms
+    finally:
+        gc.callbacks.remove(record)
 
 
 def readback_first_uploads(journal, *, count, interval_ns):
@@ -166,7 +202,7 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
-                         status_start_delay_ms=0, journal=None):
+                         status_start_delay_ms=0, journal=None, collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     async with (
@@ -176,6 +212,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                           limits=httpx.Limits(max_connections=8 // client_count)) as reader,
     ):
         loop = asyncio.get_running_loop()
+        interval_ns = round(interval * 1_000_000_000)
         timings = {}
         queue = asyncio.Queue() if batch_status else None
 
@@ -202,6 +239,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             statuses, refused = [], []
             admitted = None
             first_upload_events = {}
+            writer_called_at = None
             sent_ns = None
             first_journal_commit_ms = None
             first_journal_thread_cpu_ms = None
@@ -238,6 +276,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     else:
                         attempt_id = journal.begin(key)
                 try:
+                    if attempt == 0:
+                        writer_called_at = loop.time()
                     response = await writer.post(
                         entry + "/order-intake", headers=headers | {"idempotency-key": key},
                         json={"customer": "load-test", "amount": "12.34"},
@@ -275,6 +315,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_sent_at = first_upload_events.get("body_complete")
             headers_at = first_upload_events.get("headers_started")
             tcp_at = first_upload_events.get("tcp_started")
+            transport_start = tcp_at if tcp_at is not None else headers_at
             timing = {
                 "offered_slot": number,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
@@ -287,12 +328,18 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_tcp_started": tcp_at is not None,
                 "first_journal_commit_ms": first_journal_commit_ms,
                 "first_journal_thread_cpu_ms": first_journal_thread_cpu_ms,
-                "first_upload_launch_to_transport_ms": elapsed_ms(started, tcp_at if tcp_at is not None else headers_at),
+                "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
+                "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),
+                "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_upload_events.get("tcp_complete")),
                 "first_upload_tls_ms": elapsed_ms(first_upload_events.get("tls_started"),
                                                   first_upload_events.get("tls_complete")),
                 "first_upload_http_send_ms": elapsed_ms(headers_at, first_sent_at),
             }
+            if collection_overlap is not None and sent_ns is not None and sent_ns - offered_ns > interval_ns:
+                launched_ns = round(started * 1_000_000_000)
+                timing["event_loop_gc_before_launch_ms"] = collection_overlap(offered_ns, launched_ns)
+                timing["event_loop_gc_after_launch_ms"] = collection_overlap(launched_ns, sent_ns)
             timings[key] = timing
             if admitted is None:
                 return key, None
@@ -465,13 +512,15 @@ def main():
             capture_uploads=True, exclusive_wal=exclusive_wal,
         ))
         mode = None
-        with journal as capture:
+        collections = observe_collection_windows() if profile_digest is not None and clock == "native" else nullcontext()
+        with journal as capture, collections as collection_overlap:
             if capture is not None:
                 mode = capture.db.execute("PRAGMA journal_mode").fetchone()[0]
                 if mode != ("wal" if exclusive_wal else "delete"):
                     raise RuntimeError("The client opened an unexpected durable journal mode")
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
-                                           synchronize_start=synchronize_start, journal=capture)
+                                           synchronize_start=synchronize_start, journal=capture,
+                                           collection_overlap=collection_overlap)
         if mode is not None:
             with (directory / f"client-{shard}.journal-mode").open("x") as output:
                 output.write(mode)

@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import qualification_linux_intake as linux_intake
 
 from qualification_intake_client import (
-    launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, poll_status_batches, readback_first_uploads,
+    launch_offered_slots, linux_cpu_cgroup, linux_cpu_counters, observe_collection_windows, poll_status_batches,
+    readback_first_uploads,
 )
 
 
@@ -24,6 +26,27 @@ def test_intake_reads_linux_cpu_counters_from_owned_client(tmp_path):
     thread.write_text("malformed counters\n")
     group.write_text("usage_usec -1213\nnr_throttled 3\nthrottled_usec unknown\n")
     assert linux_cpu_counters(thread=thread, group=group) == {"cgroup_throttled_periods": 3}
+
+
+def test_collection_overlap_is_clipped_and_eviction_is_unavailable(monkeypatch):
+    import qualification_intake_client
+
+    hooks = SimpleNamespace(callbacks=[])
+    monkeypatch.setattr(qualification_intake_client, "gc", hooks)
+    clock = iter([2_000_000, 4_000_000, 6_000_000, 9_000_000, 11_000_000, 13_000_000])
+    with observe_collection_windows(clock=lambda: next(clock), limit=2) as overlap:
+        callback, = hooks.callbacks
+        callback("stop", {})  # collection started before registration
+        for _ in range(2):
+            callback("start", {})
+            callback("stop", {})
+        assert overlap(3_000_000, 8_000_000) == 3
+        callback("start", {})
+        callback("stop", {})
+        assert overlap(3_000_000, 8_000_000) is None
+        assert overlap(4_000_000, 12_000_000) == 4
+        assert overlap(9_000_000, 11_000_000) == 0
+    assert hooks.callbacks == []
 
 
 @pytest.mark.parametrize(("text", "relative"), [

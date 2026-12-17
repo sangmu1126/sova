@@ -1219,6 +1219,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("initial_journal_commit", "first_journal_commit_ms", timings),
         ("initial_journal_thread_cpu", "first_journal_thread_cpu_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
+        ("launch_to_http_client", "first_upload_launch_to_client_call_ms", timings),
+        ("http_client_to_transport", "first_upload_client_call_to_transport_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
         ("http_headers_start_to_body_sent", "first_upload_http_send_ms", timings),
@@ -1245,9 +1247,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "scheduler_wake_delay_ms", "wake_to_launch_ms",
                 "first_journal_commit_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
+                "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms",
             )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
-                  "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms")})
+                  "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
+                  "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
+                  "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,
