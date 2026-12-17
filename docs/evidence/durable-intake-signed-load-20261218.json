@@ -1,0 +1,21 @@
+{
+  "all_scheduled_slots_verified": true,
+  "artifacts_sha256": {
+    "durable-order-independent-arrivals.json": "e759a8bf3cf5a7edcd18ace4392c5f59020ef8d65dcf8eda3c5b81a92c5b1aee",
+    "intake-client-evidence.json": "1d2e2d6189fa5d903bd73b5c2144aa37d6da36b10a76632ac108630a88ffacdb",
+    "intake-program-client-report.json": "e875e6096e91016d83488e780b2ceb73852edb43fff0845ba3b4d677f8394496",
+    "intake-program-signed-receipt.json": "fea3e5f65fa5b85a186605e0df5913f84b2d02c66b8a70c2816f6bb0ee52e3da",
+    "run.json": "1c0fbd8de54a80c7862775f1f1ba0291152c0ca3948f3f044013697ccf8e415e"
+  },
+  "clients": 4,
+  "database_files_removed": true,
+  "late_requests": 7,
+  "off_schedule_journal_refused": true,
+  "orders": 3600,
+  "pause_upper_bound_ms": 1374,
+  "signed_result": "fail",
+  "signed_run_state": "incomplete",
+  "slots_per_client": 900,
+  "source": "fbb4c69d85b56323feb386bb12e4e98611f49152",
+  "worst_first_send_ms": 147.176334
+}
