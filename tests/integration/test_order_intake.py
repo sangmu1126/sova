@@ -77,14 +77,15 @@ def intake_roles(postgres_database, tmp_path):
         install_order_intake(admin)
 
     def create(tenant, run, *, dispatch=False, capacity=50, window=120, pool_connections=0,
-               status_pool_connections=0, role_prefix="intake_", observe_only=False):
+               status_pool_connections=0, role_prefix="intake_", observe_only=False, metrics_only=False):
         role = role_prefix + uuid4().hex
         password = uuid4().hex
         with psycopg.connect(dsn, autocommit=True) as admin:
             admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)))
             registered.append((role, tenant, run))
-            bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch, observe_only=observe_only)
+            bind_order_intake_role(admin, role, tenant=tenant, run=run, dispatch=dispatch,
+                                   observe_only=observe_only, metrics_only=metrics_only)
         path = tmp_path / role
         path.touch(mode=0o600)
         parameters = conninfo_to_dict(dsn, user=role, password=password)
@@ -250,16 +251,46 @@ def test_queue_observer_exports_only_current_bound_aggregates(intake_roles, post
         assert (revoked.returncode, revoked.stdout, revoked.stderr) == unavailable
 
 
+def test_queue_observer_projection_keeps_order_details_out_of_the_database_login(intake_roles, postgres_database):
+    tenant, run = "intake-metrics", uuid4().hex
+    intake, _ = intake_roles(tenant, run)
+    metrics, metrics_role = intake_roles(tenant, run, metrics_only=True, pool_connections=1)
+    observer, _ = intake_roles(tenant, run, observe_only=True)
+    outside, _ = intake_roles(tenant, uuid4().hex)
+    order = OrderIntent("original", "buyer", "local-first-key", "12.34")
+    intake.accept(order)
+    outside.accept(OrderIntent("outside", "other", "local-other-key", "17.34"))
+    assert metrics.queue_observation(require_projection=True)[1:4] == (1, 0, 0)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        observer.queue_observation(require_projection=True)
+    for column in ("acceptance_id", "idempotency_key", "customer", "amount", "receipt"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), metrics.connect() as conn:
+            conn.execute(sql.SQL("SELECT {} FROM sova_order_intake.orders").format(sql.Identifier(column)))
+
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        with pytest.raises(ContractError, match="another scope or duty"):
+            bind_order_intake_role(admin, metrics_role, tenant=tenant, run=run, dispatch=False, observe_only=True)
+        identifier = sql.Identifier(metrics_role)
+        admin.execute(sql.SQL("GRANT SELECT (amount) ON sova_order_intake.orders TO {}").format(identifier))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            metrics.queue_observation(require_projection=True)
+        admin.execute(sql.SQL("REVOKE SELECT (amount) ON sova_order_intake.orders FROM {}").format(identifier))
+        assert metrics.queue_observation(require_projection=True)[1:4] == (1, 0, 0)
+        admin.execute("DELETE FROM sova_order_intake.run_roles WHERE role_name=%s", (metrics_role,))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            metrics.queue_observation(require_projection=True)
+
+
 def test_queue_observer_https_scrapes_require_identity_and_current_database_access(intake_roles, postgres_database, tmp_path):
     tenant, run = "queue-scrape-" + uuid4().hex, uuid4().hex
     intake, _ = intake_roles(tenant, run)
-    _, observer = intake_roles(tenant, run, observe_only=True)
+    _, observer = intake_roles(tenant, run, metrics_only=True)
     foreign, _ = intake_roles(tenant, uuid4().hex)
     intake.accept(OrderIntent("test", "private-customer", "one-order", "19.00"))
     foreign.accept(OrderIntent("test", "another-customer", "separate-order", "20.00"))
     config = tmp_path / "scrape.json"
     config.touch(mode=0o600)
-    config.write_text(json.dumps({"tenant": tenant, "run": run, "intake": {
+    config.write_text(json.dumps({"tenant": tenant, "run": run, "require_metrics_projection": True, "intake": {
         "dsn_file": str(tmp_path / observer), "capacity": 50, "window_seconds": 120,
     }}))
     certificate, unrelated = tmp_path / "scrape-tls", tmp_path / "unrelated-tls"
@@ -368,7 +399,7 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
                                        "source": "prometheus_order_intake", "authorizes_execution": False}
                     scrape_evidence["revocation_marked_unavailable_and_old_samples_hidden"] = True
                 with psycopg.connect(postgres_database[0], autocommit=True) as admin:
-                    bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False, observe_only=True)
+                    bind_order_intake_role(admin, observer, tenant=tenant, run=run, dispatch=False, metrics_only=True)
                 assert allowed.get(origin + "/metrics").status_code == 200
                 if scrape_evidence is not None:
                     expect_sample("up", "1")
@@ -449,6 +480,8 @@ def test_scope_policy_upgrade_preserves_existing_registrations_and_enforces_role
             for policy in ("registered_read", "registered_intake", "registered_dispatch"):
                 admin.execute(sql.SQL("DROP POLICY {} ON sova_order_intake.orders").format(sql.Identifier(policy)))
             admin.execute("DROP FUNCTION sova_order_intake.admission_allowed(text,text)")
+            admin.execute("DROP FUNCTION sova_order_intake.metrics_projection_role(text,text)")
+            admin.execute("ALTER TABLE sova_order_intake.run_roles DROP COLUMN metrics_only")
             admin.execute("ALTER TABLE sova_order_intake.run_roles DROP COLUMN can_accept")
             admin.execute("DROP TRIGGER order_intake_count_rows ON sova_order_intake.orders")
             admin.execute(migration_sql("postgres_order_intake_v1.sql"))

@@ -30,6 +30,7 @@ class IntakeLeaseLost(ContractError):
 
 _MAX_ATTEMPTS = 16
 _FIELDS = "acceptance_id,customer,idempotency_key,amount,state,receipt,served_by,expires_at,attempts,lease_until"
+_METRICS_COLUMNS = ("tenant_id", "run_id", "state", "accepted_at", "expires_at", "attempts", "lease_until")
 _RLS_ACTIVE = "pg_catalog.row_security_active('sova_order_intake.orders'::regclass)"
 _COUNTER_ACTIVE = """(SELECT count(*)=2 FROM pg_trigger WHERE tgrelid='sova_order_intake.orders'::regclass
     AND tgname IN ('order_intake_count_rows','order_intake_count_truncate')
@@ -119,15 +120,16 @@ def install_order_intake(conn):
         conn.execute(migration_sql("postgres_order_intake_v4.sql"))
         conn.execute(migration_sql("postgres_order_intake_v5.sql"))
         conn.execute(migration_sql("postgres_order_intake_v6.sql"))
+        conn.execute(migration_sql("postgres_order_intake_v7.sql"))
 
 
-def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False):
+def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=False, metrics_only=False):
     """Use dedicated roles for ingestion, dispatch or independent observation."""
     who = sql.Identifier(identifier(role))
-    if (len(role.encode()) > 63 or type(dispatch) is not bool or type(observe_only) is not bool
-            or (dispatch and observe_only)):
+    duties = (dispatch, observe_only, metrics_only)
+    if len(role.encode()) > 63 or any(type(duty) is not bool for duty in duties) or sum(duties) > 1:
         raise ContractError("Dedicated intake login and explicit permission required")
-    binding = identifier(tenant), identifier(run), dispatch, not (dispatch or observe_only)
+    binding = identifier(tenant), identifier(run), dispatch, not any(duties), metrics_only
     with conn.transaction():
         conn.execute(_LOCK_INTAKE_REGISTRATION)
         valid = conn.execute("""SELECT oid, rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
@@ -140,9 +142,10 @@ def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=Fa
         if not valid or not valid[1]:
             raise ContractError("Dedicated, non-owner intake login required")
         conn.execute("""INSERT INTO sova_order_intake.run_roles
-                (role_name,role_oid,tenant_id,run_id,can_dispatch,can_accept) VALUES (%s,%s,%s,%s,%s,%s)
+                (role_name,role_oid,tenant_id,run_id,can_dispatch,can_accept,metrics_only) VALUES (%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT DO NOTHING""", (role, valid[0], *binding))
-        current = conn.execute("""SELECT role_oid,tenant_id,run_id,can_dispatch,can_accept FROM sova_order_intake.run_roles
+        current = conn.execute("""SELECT role_oid,tenant_id,run_id,can_dispatch,can_accept,metrics_only
+            FROM sova_order_intake.run_roles
             WHERE role_name=%s""", (role,)).fetchone()
         if current != (valid[0], *binding):
             raise ContractError("Intake login already belongs to another scope or duty")
@@ -150,6 +153,11 @@ def bind_order_intake_role(conn, role, *, tenant, run, dispatch, observe_only=Fa
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.run_allowed(text,text,boolean) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.admitted_scope(boolean) TO {}").format(who))
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.admission_allowed(text,text) TO {}").format(who))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.metrics_projection_role(text,text) TO {}").format(who))
+        if metrics_only:
+            columns = sql.SQL(",").join(map(sql.Identifier, _METRICS_COLUMNS))
+            conn.execute(sql.SQL("GRANT SELECT ({}) ON sova_order_intake.orders TO {}").format(columns, who))
+            return
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sova_order_intake.registered_total(text,text) TO {}").format(who))
         conn.execute(sql.SQL("GRANT SELECT ON sova_order_intake.orders TO {}").format(who))
         if dispatch:
@@ -226,18 +234,28 @@ class PostgresOrderIntake:
                                                         'ready_at','receipt','served_by'))
                 )""", self.scope).fetchone()[0]
 
-    def queue_observation(self):
+    def queue_observation(self, *, require_projection=False):
         """Return aggregate queue health from a dedicated read-only primary login."""
+        if type(require_projection) is not bool:
+            raise ContractError("Explicit order observation privilege required")
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=True)
-            result = conn.execute(f"""WITH observation AS (
-                SELECT statement_timestamp() AS sampled_at
+            result = conn.execute(f"""WITH caller AS (
+                SELECT sova_order_intake.metrics_projection_role(%s,%s) AS projected
+            ), observation AS (
+                SELECT statement_timestamp() AS sampled_at FROM caller
                 WHERE NOT pg_is_in_recovery() AND {_RLS_ACTIVE}
                   AND sova_order_intake.run_allowed(%s,%s,false)
                   AND NOT sova_order_intake.admission_allowed(%s,%s)
                   AND NOT sova_order_intake.run_allowed(%s,%s,true)
-                  AND has_table_privilege('sova_order_intake.orders','SELECT')
-                  AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE')
+                  AND (NOT %s OR projected)
+                  AND CASE WHEN projected THEN
+                    NOT has_table_privilege('sova_order_intake.orders','SELECT') AND NOT EXISTS (
+                      SELECT 1 FROM pg_attribute
+                      WHERE attrelid='sova_order_intake.orders'::regclass AND attnum>0 AND NOT attisdropped
+                        AND has_column_privilege(attrelid,attnum,'SELECT') IS DISTINCT FROM (attname=ANY(%s::name[]))
+                    ) ELSE has_table_privilege('sova_order_intake.orders','SELECT') END
+                  AND NOT has_any_column_privilege('sova_order_intake.orders','INSERT,UPDATE,REFERENCES')
                   AND NOT has_table_privilege('sova_order_intake.orders','DELETE,TRUNCATE,TRIGGER')
             ), classified AS (
                 SELECT accepted_at, CASE
@@ -253,7 +271,8 @@ class PostgresOrderIntake:
                    count(*) FILTER (WHERE stage='confirmed'),
                    greatest(0,extract(epoch FROM sampled_at-min(accepted_at) FILTER (WHERE stage='accepted')))
             FROM observation LEFT JOIN classified ON true GROUP BY sampled_at""",
-                (*self.scope, *self.scope, *self.scope, _MAX_ATTEMPTS, *self.scope)).fetchone()
+                (*self.scope, *self.scope, *self.scope, *self.scope, require_projection,
+                 list(_METRICS_COLUMNS), _MAX_ATTEMPTS, *self.scope)).fetchone()
         if result is None:
             raise psycopg.errors.InsufficientPrivilege("Registered read-only order observation required")
         return result

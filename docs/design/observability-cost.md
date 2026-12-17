@@ -343,6 +343,8 @@ Azure 시험에는 합성 공급자 응답을 사용했다. Azure 로그인·실
 
 `python -m sova.qualification.order_intake_observer --config <파일>`은 하나의 등록 실행에서 접수 후 처리 중, 검토 필요, 확정 상태의 주문 수와 가장 오래된 처리 대기 시간을 읽는다. 설정에는 `tenant`, `run`, `intake`를 넣으며 `bind_order_intake_role(..., observe_only=True, dispatch=False)`로 등록한 별도 DB 로그인을 사용한다. 조회는 실제 행 보안이 적용된 TLS 주 서버에서만 실행한다. 주문 ID·금액·고객·영수증·등록 식별자는 계측 출력에 들어가지 않는다. [Prometheus 텍스트 형식](https://prometheus.io/docs/instrumenting/exposition_formats/)
 
+새 관측기는 `metrics_only=True, dispatch=False`로 등록한 전용 로그인과 `require_metrics_projection: true` 설정을 사용한다. PostgreSQL은 이 로그인에 집계에 쓰는 범위·상태·시간·임대 열만 허용한다. 로그인에 주문 원문의 열이나 주문을 변경할 권한이 부여되면 관측기는 지표 발행을 거부한다. 전체 조회 권한이 있는 기존 계정으로는 이 설정을 사용할 수 없다. [PostgreSQL 열 수준 권한](https://www.postgresql.org/docs/17/sql-grant.html)
+
 `6510019`에서 같은 관측을 실제 Prometheus와 mTLS로 연결했다. 수집기 인증서를 제시하지 않거나 별도 CA의 인증서를 쓰면 TLS 연결이 거부됐다. 허용된 Prometheus는 등록한 실행의 접수 1건을 수집했다. DB 조회 권한 회수 뒤 `up`이 0이 됐고 기존 업무 표본은 최신 쿼리에서 빠졌다. 같은 권한을 다시 등록하면 표본과 `up=1`을 다시 조회할 수 있었다. TLS PostgreSQL과 주문 관측 9개 시험이 통과했고 DB·관측 프로세스·Prometheus를 회수했다. 원문 `local-dev-records/sova-dec15-next.dGIJIc/queue-prometheus.yd0RJx/results`의 실행 및 수집 증거 SHA-256은 각각 `15040817e5788e7277e7a60034e9fbf2f4e044ec04e11462bde6e088f09c7576`, `44f830c8dbc61e64498de5eab4ccd87ffd49fe545711e8d31bc71e12d0c23930`다. [수집기 배포](../../deploy/observability/metrics/README.md#주문-대기-상태-수집)
 
 출력은 현재 주문 수의 게이지와 DB 관측 시각을 담는다. 예전 텍스트를 재사용하는 수집 환경에서는 `sova_order_intake_observed_timestamp_seconds`로 관측의 나이를 판정한다. 권한 누락·회수 또는 DB 오류가 발생하면 명령은 실패하고 지표를 발행하지 않는다. 지표의 0과 관측 실패는 별도로 처리한다. 수집기 설치와 경보 경로는 고객 배포에서 연결한다.

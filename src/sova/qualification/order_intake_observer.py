@@ -23,10 +23,10 @@ _METRICS = (
 
 
 def collect(config):
-    if type(config) is not dict or set(config) != {"tenant", "run", "intake"}:
+    if type(config) is not dict or set(config) - {"require_metrics_projection"} != {"tenant", "run", "intake"}:
         raise ValueError("Exact queue observer configuration required")
     with closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"])) as store:
-        observation = store.queue_observation()
+        observation = store.queue_observation(require_projection=config.get("require_metrics_projection", False))
     lines = []
     for (suffix, help_text), value in zip(_METRICS, observation, strict=True):
         name = f"sova_order_intake_{suffix}"
