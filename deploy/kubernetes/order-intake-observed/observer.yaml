@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sova-intake-observer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: sova-intake-observer}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: sova-intake-observer, app.kubernetes.io/part-of: sova-order-intake}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: stage-private-inputs
+          image: sova-service
+          command: [python, /staging/stage.py]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: stage, mountPath: /staging, readOnly: true}
+            - {name: projected, mountPath: /projected, readOnly: true}
+            - {name: private, mountPath: /run/sova/intake}
+      containers:
+        - name: observer
+          image: sova-service
+          command: [python, -m, sova.qualification.order_intake_observer]
+          args:
+            - --serve
+            - --config
+            - /run/sova/intake/config.json
+            - --host
+            - 0.0.0.0
+            - --port
+            - "9444"
+            - --cert-file
+            - /run/sova/intake/tls.crt
+            - --key-file
+            - /run/sova/intake/tls.key
+            - --client-ca-file
+            - /run/sova/intake/collector-ca.pem
+          ports: [{name: metrics, containerPort: 9444}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          readinessProbe:
+            tcpSocket: {port: metrics}
+            timeoutSeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: metrics}
+            timeoutSeconds: 2
+            periodSeconds: 10
+          volumeMounts:
+            - {name: private, mountPath: /run/sova/intake, readOnly: true}
+      volumes:
+        - name: stage
+          configMap: {name: sova-order-intake-private-staging}
+        - name: projected
+          secret:
+            secretName: sova-intake-observer
+            defaultMode: 0440
+            items:
+              - {key: config.json, path: config.json}
+              - {key: intake-dsn, path: intake-dsn}
+              - {key: db-ca.pem, path: db-ca.pem}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: collector-ca.pem, path: collector-ca.pem}
+        - name: private
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sova-intake-observer
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: sova-intake-observer}
+  ports: [{name: metrics, port: 9444, targetPort: metrics}]

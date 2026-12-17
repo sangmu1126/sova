@@ -59,7 +59,7 @@ python -m sova.qualification.order_intake_observer --serve \
   --client-ca-file /tls/prometheus-scrape-client-ca.pem
 ```
 
-수집기를 다른 Pod에서 실행할 때는 서비스의 사설 주소에 바인드하고 네트워크 정책에서 수집기만 허용한다. `queue-observer.internal`은 서버 인증서가 포함하는 이름으로 교체한다. 예시의 15초 수집 간격은 운영자의 탐지 목표에 맞춰 결정한다.
+Kubernetes에서는 주문 접수 배포의 관측 구성을 사용한다. 수집기만 네트워크 정책으로 허용하고 `queue-observer.internal`은 서버 인증서가 포함하는 Service 이름으로 바꾼다. 예시의 5초 수집 간격은 운영자의 탐지 목표에 맞춰 결정한다. [Kubernetes 관측 구성](../../kubernetes/order-intake/README.md#주문-대기-지표-추가)
 
 ```yaml
 scrape_configs:
