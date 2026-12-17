@@ -1,0 +1,16 @@
+{
+  "audit_api_denial_cases": {
+    "foreign_tenant": 403,
+    "registrar": 403,
+    "unauthenticated": 401,
+    "unregistered_app": 404
+  },
+  "database_readiness_roles_separated": true,
+  "metrics_initially_empty_and_current": true,
+  "metrics_query_rejects_missing_certificate_and_scrape_identity": true,
+  "namespace_cleanup": true,
+  "only_registered_mtls_collector_accepted": true,
+  "packaged_manifest_source": "f6b78c0880d5e6128dadcdfc852bef34175ad23a",
+  "packaged_observer_ready": true,
+  "packaged_rendered_manifest_sha256": "95edec73dc963cee9b52a2f05cccfba1857aadc5a27b68917faceb97f329b6f0"
+}

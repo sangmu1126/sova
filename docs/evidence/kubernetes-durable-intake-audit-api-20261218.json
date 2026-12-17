@@ -1,0 +1,88 @@
+{
+  "accepted_after_promotion_before_route_transfer": 1,
+  "accepted_during_database_unavailability": 2,
+  "accepted_orders_deferred_before_route_transfer": true,
+  "actual_promotion_dispatches": 1,
+  "all_buffered_receipts_confirmed_over_https": true,
+  "audit_api_denial_cases": {
+    "foreign_tenant": 403,
+    "registrar": 403,
+    "unauthenticated": 401,
+    "unregistered_app": 404
+  },
+  "audit_api_order_queue": {
+    "initial": {
+      "accepted_orders": 0,
+      "authorizes_execution": false,
+      "confirmed_orders": 0,
+      "review_orders": 0,
+      "state": "observed"
+    },
+    "observer_restored": {
+      "accepted_orders": 0,
+      "authorizes_execution": false,
+      "confirmed_orders": 3,
+      "review_orders": 0,
+      "state": "observed"
+    },
+    "observer_revoked": {
+      "authorizes_execution": false,
+      "state": "unavailable"
+    },
+    "source_unavailable": {
+      "accepted_orders": 2,
+      "authorizes_execution": false,
+      "confirmed_orders": 0,
+      "review_orders": 0,
+      "state": "observed"
+    },
+    "target_confirmed": {
+      "accepted_orders": 0,
+      "authorizes_execution": false,
+      "confirmed_orders": 3,
+      "review_orders": 0,
+      "state": "observed"
+    }
+  },
+  "buffered_orders_confirmed_on_target": 3,
+  "database_readiness_roles_separated": true,
+  "duplicate_acceptance_and_amount_conflict_verified": true,
+  "duplicate_acknowledged_without_new_mutation": true,
+  "elapsed_seconds_from_wal_observation": 52.864,
+  "fenced_before_dispatch": true,
+  "first_message_acknowledged": true,
+  "https_route_transferred": true,
+  "independent_gateway_readback": true,
+  "maximum_observed_intake_response_ms": 61.053,
+  "metrics_confirmed_orders_after_target_activation": true,
+  "metrics_confirmed_queue_during_source_outage": true,
+  "metrics_initially_empty_and_current": true,
+  "metrics_query_rejects_missing_certificate_and_scrape_identity": true,
+  "metrics_role_revocation_and_readmission_verified": true,
+  "namespace_cleanup": true,
+  "natural_retirement_without_database_clock_override": true,
+  "network_policy_gateway_upstream_denied": true,
+  "observer_signed_evidence": 2,
+  "only_registered_mtls_collector_accepted": true,
+  "original_and_new_orders_preserved_without_duplicates": true,
+  "original_timeline": 1,
+  "packaged_direct_write_route_absent": true,
+  "packaged_manifest_source": "f6b78c0880d5e6128dadcdfc852bef34175ad23a",
+  "packaged_observer_ready": true,
+  "packaged_private_files_verified": true,
+  "packaged_rendered_manifest_sha256": "33de9a14cd64e6889f6a466c0a0357a666cfee5e2caf95f2d028f5a045dfe8ee",
+  "packaged_service_tls_verified": true,
+  "postgresql_physically_promoted": true,
+  "promoted_timeline": 2,
+  "recovered_original_effect": true,
+  "recovery_epochs": [
+    2,
+    3
+  ],
+  "sqs_implementation": "Moto HTTP emulator",
+  "worker_exit_codes": [
+    0,
+    75,
+    75
+  ]
+}

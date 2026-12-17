@@ -1288,3 +1288,20 @@ Sova `a1d5accec85dbbbb78079ec7efd4f9777b67d402`에서 만든 시험 이미지 di
 PostgreSQL의 실제 승격은 한 번이었고 세 주문은 목적지에서 중복 없이 확정됐다. 큐는 Moto를 사용했고 EC2 상태는 실제 출발지 DB 종료에 결속한 시험 응답이었다. 이번 검증은 실행 경로와 Prometheus 조회를 포함한다. 고객 수집기와 콘솔에서의 운영 인수는 별도로 확인해야 한다. 전용 네임스페이스·노드·이미지와 수집기 태그를 회수했다. 네이티브 TLS PostgreSQL 역할·상태 조회 시험 15개도 통과했고 시험 DB를 정리했다. 새 클라우드 자원은 없다.
 
 관측을 포함한 시험 런타임 이미지는 `sha256:a0548dfa7317dd399d4b06a2380fe124ad209e83c8e2003e7908cd453baa2db5`, Prometheus 이미지는 `sha256:c523006440e714e0e53405b77e9f6ee668871d9855fc1c853fd43f5b990c34d2`다. 실행, 자원 회수, 네이티브 회귀 보고서 SHA-256은 각각 `c42c7c504f933b58d1709968d9aebd6d92688a334a662392235aec0d2e2b96e8`, `e5369e5fbec3b82dff99f8bd70164f638bd7bd9e9b3a9799260936a0c34997e0`, `e8abbf036786e366bec25ae17d84f304e3ed09eff30591f5af9f0014170af8a7`다. [같은 실행의 관측 결과](../evidence/kubernetes-durable-intake-observation-20261218.json)
+
+### 12월 18일 · 복구 실행의 주문 상태를 감사 API로 조회
+
+`dfecd8d1aa97a94fc9627f9dd465ee633fd48dfe`를 전용 ARM64 kind에 실행하고 실제 TLS PostgreSQL 복구, 관측 Pod, Prometheus와 HTTPS 감사 API를 연결했다. Prometheus의 조회 포트는 조회 전용 mTLS 자격을 받았다. 인증서 없는 요청과 스크레이프용 자격의 조회는 차단했다. 감사 API 인증에는 시험용 OIDC 발급자가 서명한 토큰을 사용했다. 미인증 `401`, 등록자·다른 테넌트 감사자 `403`, 미등록 앱 `404`를 확인했다.
+
+| 같은 복구 실행의 구간 | 등록된 앱에 대한 감사 API |
+| --- | --- |
+| 출발지 종료 뒤 | 대기 2건, 확정 0건 |
+| 목적지 활성화 뒤 | 대기 0건, 확정 3건 |
+| 관측 로그인 회수 | `unavailable`로 응답하고 주문 수치를 숨김 |
+| 같은 관측 로그인 재등록 | 대기 0건, 확정 3건 |
+
+모든 응답은 실행 승인 권한을 부여하지 않았다. PostgreSQL의 실제 승격은 한 번이었고 복구 중 접수한 세 주문은 목적지에서 확정됐다. 모의 큐인 Moto와 실제 출발지 DB 중지에 결속한 EC2 상태 응답을 사용했다. 첫 실행은 Prometheus가 초기 집계를 수집하고 API가 범위 밖 요청을 거부하는 단계까지 확인했지만, 초기 감사 조회를 제한 시간 안에 확인하지 못했다. 같은 소스 재실행에서 전체 흐름을 확인했으며 첫 실패의 원인은 미확정이다. 두 실행의 전용 네임스페이스·노드·이미지 태그를 회수했다.
+
+같은 Prometheus 이미지와 네이티브 TLS PostgreSQL의 기존 감사 조회 시험 15개가 통과했다. 콘솔의 `c7a52599`는 관측이 미확인이면 수치를 감추고 5초 뒤 다시 조회한다. 콘솔 단위 시험 184개와 빌드가 통과했다. Kubernetes 복구 시험은 감사 API까지 검증했으며 같은 복구 실행의 브라우저 확인은 남아 있다. 시험용 DB와 수집기를 회수했고 새 클라우드 자원은 없다.
+
+성공·첫 실패·성공 실행의 자원 회수·네이티브 시험 원문의 SHA-256은 각각 `139850c091ae6a9cf97bfdc3ec58e7e82876c5188a4fd6a00ac1a59526435e95`, `d84eb565ba15668bcb0a19ec35dc6dcfccf763335e0c4110aec3610a8cf40e0d`, `e5369e5fbec3b82dff99f8bd70164f638bd7bd9e9b3a9799260936a0c34997e0`, `1b5e84a378c548c0aaaa3454df396b95af352ac2c2e52e83894d9243e5c99b6a`다. [복구 실행의 감사 API 결과](../evidence/kubernetes-durable-intake-audit-api-20261218.json) · [첫 실행 결과](../evidence/kubernetes-durable-intake-audit-api-initial-20261218.json)
