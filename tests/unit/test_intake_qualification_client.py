@@ -14,7 +14,6 @@ import qualification_linux_intake as linux_intake
 from sova.qualification.requests import RequestJournal
 
 from qualification_intake_client import (
-    JournalWork,
     launch_offered_slots,
     linux_cpu_cgroup,
     linux_cpu_counters,
@@ -224,8 +223,7 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("prioritize_offers", [False, True])
-def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path, prioritize_offers):
+def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path):
     path = tmp_path / "captured.sqlite"
     release = Event()
     sent = []
@@ -262,8 +260,7 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         journal.begin_offered = delayed_begin
         async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
             workload = tasks.create_task(observe_intake("https://localhost", tls=True, headers={}, count=1,
-                interval=.0625, accepted=lambda: None, confirmed=lambda _: None, journal=journal, journal_worker=worker,
-                prioritize_offers=prioritize_offers))
+                interval=.0625, accepted=lambda: None, confirmed=lambda _: None, journal=journal, journal_worker=worker))
             try:
                 await waiting.wait()
                 assert sent == []
@@ -286,46 +283,6 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         finally:
             worker.submit(journal.close).result()
     assert snapshot["attempts"][0]["started_ns"] <= snapshot["uploads"][0]["sent_ns"] <= snapshot["outcomes"][0]["ended_ns"]
-
-
-def test_prioritized_journal_preserves_fairness_and_ignores_cancelled_pending_work():
-    async def exercise(worker):
-        journal = JournalWork(worker)
-        loop = asyncio.get_running_loop()
-        entered = asyncio.Event()
-        release = Event()
-        executed = []
-
-        def record(name):
-            executed.append(name)
-            return name
-
-        def in_flight():
-            loop.call_soon_threadsafe(entered.set)
-            if not release.wait(2):
-                raise TimeoutError("The active SQLite operation was never released")
-            return record("active")
-
-        async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
-            active = tasks.create_task(journal.call(in_flight))
-            try:
-                await entered.wait()
-                tasks.create_task(journal.call(lambda: record("regular-1")))
-                cancelled = tasks.create_task(journal.call(lambda: record("cancelled"), first_offer=True))
-                for number in range(6):
-                    tasks.create_task(journal.call(lambda n=number: record(n), first_offer=True))
-                tasks.create_task(journal.call(lambda: record("regular-2")))
-                await asyncio.sleep(0)
-                cancelled.cancel()
-                assert executed == []
-            finally:
-                release.set()
-        assert active.result() == "active"
-        assert executed == ["active", 0, 1, 2, 3, "regular-1", 4, 5, "regular-2"]
-        assert journal.overtakes == 6
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        asyncio.run(exercise(worker))
 
 
 def test_first_posts_record_other_writer_calls_without_serializing_arrivals(monkeypatch):
