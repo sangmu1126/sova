@@ -5,13 +5,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-source_root = Path("/projected").resolve()
+projection = Path("/projected").resolve()
+source_root = (projection / "..data").resolve(strict=True)
+if source_root.parent != projection or not source_root.is_dir():
+    raise SystemExit("Invalid private intake input generation")
 destination = Path("/run/sova/intake")
-for key in sorted(source_root.iterdir()):
-    if key.name.startswith("."):
-        continue
-    source = key.resolve(strict=True)
-    if not source.is_relative_to(source_root) or not source.is_file():
+for source in sorted(source_root.iterdir()):
+    if source.is_symlink() or not source.is_file():
         raise SystemExit("Invalid private intake input")
     with source.open("rb") as stream:
         value = stream.read(65537)
@@ -21,4 +21,4 @@ for key in sorted(source_root.iterdir()):
         output.write(value)
         output.flush()
         os.fchmod(output.fileno(), 0o600)
-    os.replace(output.name, destination / key.name)
+    os.replace(output.name, destination / source.name)
