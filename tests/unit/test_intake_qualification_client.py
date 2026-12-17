@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import qualification_intake_client as intake_client
 import qualification_linux_intake as linux_intake
 from sova.qualification.requests import RequestJournal
 
@@ -346,11 +347,12 @@ def test_batch_counts_one_dispatched_request_if_its_first_waiter_cancels():
             queue.put_nowait((first, "first", first_waiter))
             queue.put_nowait((second, "second", second_waiter))
             poller = asyncio.create_task(poll_status_batches(
-                queue, client, "https://intake.fixture", {"x-order-customer": "buyer"}, attempts.append,
+                queue, client, "https://intake.fixture", {"x-order-customer": "buyer"},
+                lambda order, size: attempts.append((order, size)),
             ))
             try:
                 await asyncio.wait_for(started.wait(), timeout=2)
-                assert attempts == ["first"]
+                assert attempts == [("first", 2)]
                 first_waiter.cancel()
                 release.set()
                 response, row = await asyncio.wait_for(second_waiter, timeout=2)
@@ -358,5 +360,34 @@ def test_batch_counts_one_dispatched_request_if_its_first_waiter_cancels():
             finally:
                 poller.cancel()
                 await asyncio.gather(poller, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
+def test_full_status_batch_dispatches_without_waiting_for_the_window(monkeypatch):
+    monkeypatch.setattr(intake_client, "MAX_STATUS_IDS", 2)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        ids = ("a" * 32, "b" * 32, "c" * 32)
+        waiters = [loop.create_future() for _ in ids]
+        waiters[0].cancel()
+        for key, future in zip(ids, waiters, strict=True):
+            queue.put_nowait((key, key, future))
+        calls = []
+
+        async def respond(url, *, headers, json):
+            assert json == {"acceptance_ids": list(ids[1:])}
+            return httpx.Response(200, json={"orders": [{"acceptance_id": key, "customer": "buyer"} for key in ids[1:]]})
+
+        poller = asyncio.create_task(poll_status_batches(queue, SimpleNamespace(post=respond), "https://intake.fixture",
+            {"x-order-customer": "buyer"}, lambda order, size: calls.append((order, size)), wait_ms=500))
+        try:
+            await asyncio.sleep(0)
+            assert calls == [(ids[1], 2)] and all(future.done() for future in waiters)
+        finally:
+            poller.cancel()
+            await asyncio.gather(poller, return_exceptions=True)
 
     asyncio.run(exercise())

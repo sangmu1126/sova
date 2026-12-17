@@ -180,19 +180,27 @@ async def launch_offered_slots(tasks, submit, slots, *, start, interval):
         timer.cancel()
 
 
-async def poll_status_batches(queue, reader, entry, headers, on_request):
+async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait_ms=25):
     while True:
-        group = [await queue.get()]
-        await asyncio.sleep(.025)
-        while len(group) < MAX_STATUS_IDS and not queue.empty():
-            group.append(queue.get_nowait())
+        first = await queue.get()
+        if first[2].done():
+            continue
+        group = [first]
+        try:
+            async with asyncio.timeout(wait_ms / 1000):
+                while len(group) < MAX_STATUS_IDS:
+                    pending = await queue.get()
+                    if not pending[2].done():
+                        group.append(pending)
+        except TimeoutError:
+            pass
         group = [(key, order, future) for key, order, future in group if not future.done()]
         if not group:
             continue
         keys = [key for key, _, _ in group]
         response, orders = None, {}
         try:
-            on_request(group[0][1])
+            on_request(group[0][1], len(keys))
             response = await reader.post(entry + "/order-intake/status", headers=headers, json={"acceptance_ids": keys})
             if response.status_code == 200:
                 body = response.json()
@@ -213,9 +221,12 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
-                         journal=None, journal_worker=None, collection_overlap=None):
+                         status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
+    if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
+                                             or not 1 <= status_batch_wait_ms <= 500):
+        raise ValueError("A bounded status batching wait requires batched polling")
     writer_connection_limit = 1 if single_writer_connection else 16 // client_count
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
@@ -237,8 +248,11 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 return method(*args, **kwargs)
             return await loop.run_in_executor(journal_worker, partial(method, *args, **kwargs))
 
-        def count_status_request(order):
+        def count_status_request(order, ids=1):
             timings[order]["status_http_requests"] += 1
+            timings[order]["status_http_requested_ids"] += ids
+            if ids > 1:
+                timings[order]["status_http_multi_order_requests"] += 1
 
         async def lookup(acceptance_uri, order):
             if queue is None:
@@ -402,6 +416,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             failed_polls = 0
             pause = retry_delay(admitted, 1) + status_start_delay_ms / 1000
             timing["status_http_requests"] = 0
+            timing["status_http_requested_ids"] = 0
+            timing["status_http_multi_order_requests"] = 0
             while deadline - loop.time() > pause:
                 await asyncio.sleep(pause)
                 attempt_id = await journal_call(journal.begin, key, kind="lookup") if journal is not None else None
@@ -475,7 +491,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 final[key] = result
 
         batcher = asyncio.create_task(
-            poll_status_batches(queue, reader, entry, headers, count_status_request),
+            poll_status_batches(queue, reader, entry, headers, count_status_request, wait_ms=status_batch_wait_ms or 25),
         ) if batch_status else None
         try:
             async with asyncio.TaskGroup() as tasks:

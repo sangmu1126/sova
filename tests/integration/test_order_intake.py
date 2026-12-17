@@ -900,6 +900,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     defer_wal_checkpoint = os.environ.get("SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
+    status_batch_wait = os.environ.get("SOVA_TEST_INTAKE_STATUS_BATCH_WAIT_MS")
+    status_batch_wait_ms = int(status_batch_wait) if status_batch_wait else None
     use_intake_pool = independent and os.environ.get("SOVA_TEST_INTAKE_STORE_POOL") == "1"
     split_status = use_intake_pool and os.environ.get("SOVA_TEST_SPLIT_STATUS_POOL") == "1"
     separate_gateway = independent and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY") == "1"
@@ -947,6 +949,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["writer_connection_limit"] = writer_connection_limit
         if prewarm_writer_pool:
             workload["execution"]["prewarm_writer_pool"] = True
+        if status_batch_wait_ms is not None:
+            workload["execution"]["status_batch_wait_ms"] = status_batch_wait_ms
         if offload_journal:
             workload["execution"]["offload_journal"] = True
         if defer_wal_checkpoint:
@@ -1059,7 +1063,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             try:
                 return await observe_intake(entry, tls=tls, headers=headers, count=count, interval=interval,
                                             accepted=accepted, confirmed=confirmed, batch_status=batch_status,
-                                            status_start_delay_ms=status_start_delay_ms)
+                                            status_start_delay_ms=status_start_delay_ms, status_batch_wait_ms=status_batch_wait_ms)
             finally:
                 if running is not None:
                     running.cancel()
@@ -1074,6 +1078,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "interval": interval, "events_directory": str(events_dir), "batch_status": batch_status,
                 "prewarm_writer": prewarm_writers, "single_writer_connection": single_writer_connection,
                 "status_start_delay_ms": status_start_delay_ms}
+        if status_batch_wait_ms is not None:
+            body["status_batch_wait_ms"] = status_batch_wait_ms
         if prewarm_writer_pool:
             body["prewarm_writer_pool"] = True
         if capture_client:
@@ -1361,7 +1367,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "order_submission_retries": sum(len(item["attempt_statuses"]) - 1 for item in timings.values()),
                "unavailable_status_polls": sum(item.get("unavailable_status_polls", 0) for item in timings.values()),
                "status_http_requests": sum(item.get("status_http_requests", 0) for item in timings.values()),
+               "status_http_requested_ids": sum(item.get("status_http_requested_ids", 0) for item in timings.values()),
+               "status_http_multi_order_requests": sum(item.get("status_http_multi_order_requests", 0) for item in timings.values()),
                "batch_status": batch_status,
+               "status_batch_wait_ms": (status_batch_wait_ms or 25) if batch_status else None,
                "status_start_delay_ms": status_start_delay_ms,
                "client_completion_wait_ms": waits,
                "pause_to_activation_ms": round(adapter_pause_ms, 2) if adapter_pause_ms is not None else None,

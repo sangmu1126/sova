@@ -274,6 +274,8 @@ def main(argv=None):
                         help="Collect pending confirmations through the bounded status endpoint")
     parser.add_argument("--intake-status-start-delay-ms", type=int, default=0,
                         help="Offset the first receipt poll without changing the arrival schedule")
+    parser.add_argument("--intake-status-batch-wait-ms", type=int,
+                        help="Bound how long one poll waits to collect other order IDs before sending")
     parser.add_argument("--prewarm-intake-writers", action="store_true",
                         help="Measure established HTTPS writers after a health read on each test client")
     parser.add_argument("--prewarm-intake-writer-pool", action="store_true",
@@ -393,6 +395,9 @@ def main(argv=None):
         parser.error("Cloud intake preflight requires the exact signed intake pair")
     if not 0 <= args.intake_status_start_delay_ms <= 500 or (args.intake_status_start_delay_ms and args.suite != "intake"):
         parser.error("An initial status polling delay from 0 to 500 ms may be used with the intake suite")
+    if args.intake_status_batch_wait_ms is not None and (args.suite != "intake" or not args.batch_intake_status
+                                                       or not 1 <= args.intake_status_batch_wait_ms <= 500):
+        parser.error("A wait from 1 to 500 ms may be used with batched intake status polling")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
     writer_connection_limit = 1 if args.single_intake_writer_connection else 16 // intake_clients
     writer_probes = (writer_connection_limit if args.prewarm_intake_writer_pool else 1) * intake_clients if args.prewarm_intake_writers else 0
@@ -767,6 +772,8 @@ def main(argv=None):
         "parallel_intake_clients": intake_clients > 1,
         "intake_client_processes": intake_clients if args.suite == "intake" else None,
         "batch_intake_status": args.batch_intake_status if args.suite == "intake" else None,
+        "intake_status_batch_wait_ms": ((args.intake_status_batch_wait_ms or 25)
+                                       if args.suite == "intake" and args.batch_intake_status else None),
         "intake_status_start_delay_ms": args.intake_status_start_delay_ms if args.suite == "intake" else None,
         "prewarm_intake_writers": args.prewarm_intake_writers if args.suite == "intake" else None,
         "independent_intake_gateway": args.independent_intake_gateway if args.suite == "intake" else None,
@@ -1109,6 +1116,7 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_STORE_POOL="1", SOVA_TEST_INDEPENDENT_INTAKE_CLIENT="1",
                              SOVA_TEST_SPLIT_STATUS_POOL="1" if args.split_status_pool else "0",
                              SOVA_TEST_BATCH_INTAKE_STATUS="1" if args.batch_intake_status else "0",
+                             SOVA_TEST_INTAKE_STATUS_BATCH_WAIT_MS=str(args.intake_status_batch_wait_ms or ""),
                              SOVA_TEST_INTAKE_STATUS_START_DELAY_MS=str(args.intake_status_start_delay_ms),
                              SOVA_TEST_PREWARM_INTAKE_WRITERS="1" if args.prewarm_intake_writers else "0",
                              SOVA_TEST_PREWARM_INTAKE_WRITER_POOL="1" if args.prewarm_intake_writer_pool else "0",
@@ -1618,6 +1626,7 @@ def main(argv=None):
         result = output / "durable-order-independent-arrivals.json"
         if args.suite == "intake" and result.is_file():
             from sova.domain.migration_program import write_admission_pause_bound_ms
+            from sova.qualification.order_intake import MAX_STATUS_IDS
 
             raw = result.read_bytes()
             proof = json.loads(raw)
@@ -1635,6 +1644,15 @@ def main(argv=None):
             report["offered_schedule_met"] = proof["offered_schedule_met"] is True
             report["writer_connection_limit"] = proof["writer_connection_limit"]
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
+            requests = proof["status_http_requests"]
+            requested_ids = proof["status_http_requested_ids"]
+            multi_order_requests = proof["status_http_multi_order_requests"]
+            report["intake_status_batch_counts_reconciled"] = (
+                0 <= multi_order_requests <= requests
+                and multi_order_requests <= requested_ids - requests <= (MAX_STATUS_IDS - 1) * multi_order_requests
+                and (args.batch_intake_status or multi_order_requests == 0)
+            )
+            report["passed"] = report["passed"] and report["intake_status_batch_counts_reconciled"]
             if args.intake_cloud_pair:
                 report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
             if args.capture_intake_client_evidence:
@@ -1657,6 +1675,8 @@ def main(argv=None):
                     expected_execution["writer_connection_limit"] = writer_connection_limit
                 if args.prewarm_intake_writer_pool:
                     expected_execution["prewarm_writer_pool"] = True
+                if args.intake_status_batch_wait_ms is not None:
+                    expected_execution["status_batch_wait_ms"] = args.intake_status_batch_wait_ms
                 if args.offload_intake_journal:
                     expected_execution["offload_journal"] = True
                 if args.defer_intake_wal_checkpoint:
@@ -1667,6 +1687,7 @@ def main(argv=None):
                     and proof["writer_connection_limit"] == writer_connection_limit
                     and proof["writer_health_reads_before_offers"] == writer_probes
                     and proof["batch_status"] is args.batch_intake_status
+                    and proof["status_batch_wait_ms"] == report["intake_status_batch_wait_ms"]
                     and proof["status_start_delay_ms"] == args.intake_status_start_delay_ms
                     and proof["separate_status_pool"] is args.split_status_pool
                     and proof["independent_intake_gateway"] is args.independent_intake_gateway
@@ -1810,6 +1831,7 @@ def main(argv=None):
                 and proof["independent_intake_gateway"] is args.independent_intake_gateway
                 and proof["intake_gateway_cleaned_up"] is args.independent_intake_gateway
                 and proof.get("batch_status", False) is args.batch_intake_status
+                and proof["status_batch_wait_ms"] == report["intake_status_batch_wait_ms"]
                 and proof.get("status_start_delay_ms") == args.intake_status_start_delay_ms
                 and report["offered_schedule_met"]
                 and proof["first_attempt_accepted"] == proof["confirmed"] == count
