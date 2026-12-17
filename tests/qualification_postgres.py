@@ -32,7 +32,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-from qualification_source_integrity import changed_sources
+from qualification_source_integrity import changed_sources, record_sources
 
 INTAKE_LOAD_PROFILES = {
     "baseline": (120, 0.75),
@@ -698,9 +698,14 @@ def main():
                              root / "tests/qualification_source_integrity.py",
                              *sorted((root / "src/sova").rglob("*.py")),
                              *sorted((root / "src/sova").rglob("*.sql"))))
-    report["working_tree_sources_sha256"] = {
-        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in dict.fromkeys(measured_sources)}
+    console_dist = root / "console/dist"
+    captured = record_sources(root,
+        (path for path in measured_sources if not path.is_relative_to(console_dist)),
+        (path for path in measured_sources if path.is_relative_to(console_dist)))
+    report["working_tree_sources_sha256"] = captured["sources_sha256"]
+    report["source_links_sha256"] = captured["source_links_sha256"]
+    report["source_checkout_mismatches"] = captured["source_checkout_mismatches"]
+    report["generated_artifacts_sha256"] = captured["generated_artifacts_sha256"]
     network_created = container_attempted = restore_attempted = source_attempted = False
     restore_container = container + "-target"
     source_container = container + "-business-source"
@@ -1099,7 +1104,7 @@ def main():
             except (RuntimeError, subprocess.CalledProcessError, ValueError, KeyError):
                 report["identity_cleanup_failed"] = True
                 code = 1
-        changed = changed_sources(root, report["working_tree_sources_sha256"])
+        changed = changed_sources(root, report["working_tree_sources_sha256"], report["source_links_sha256"])
         report["source_changes_detected"] = changed
         if changed:
             code = 1
