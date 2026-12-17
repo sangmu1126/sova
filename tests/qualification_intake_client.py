@@ -520,10 +520,13 @@ def main():
         raise ValueError("Exclusive WAL requires a native upload journal")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
+    journal_cpus = None
     if cpu is not None:
         if (clock != "native" or sys.platform != "linux" or type(cpu) is not int
                 or cpu < 0 or cpu in os.sched_getaffinity(0)):
             raise ValueError("Client CPU must be reserved outside the native server CPU set")
+        if offload_journal:
+            journal_cpus = os.sched_getaffinity(0)
         os.sched_setaffinity(0, {cpu})
         if os.sched_getaffinity(0) != {cpu}:
             raise RuntimeError("The native client CPU reservation was not applied")
@@ -589,6 +592,10 @@ def main():
                                  profile_digest=profile_digest, capture_uploads=True, exclusive_wal=exclusive_wal)
                 if offload_journal:
                     worker = owned_journal.enter_context(ThreadPoolExecutor(max_workers=1))
+                    if journal_cpus is not None:
+                        worker.submit(os.sched_setaffinity, 0, journal_cpus).result()
+                        if worker.submit(os.sched_getaffinity, 0).result() != journal_cpus:
+                            raise RuntimeError("The journal worker CPU reservation was not applied")
                     capture = worker.submit(create).result()
                     owned_journal.callback(lambda: worker.submit(capture.close).result())
                     mode = worker.submit(lambda: capture.db.execute("PRAGMA journal_mode").fetchone()[0]).result()
@@ -601,8 +608,11 @@ def main():
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                            synchronize_start=synchronize_start, journal=capture,
                                            journal_worker=worker, collection_overlap=collection_overlap)
+            if journal_cpus is not None and worker.submit(os.sched_getaffinity, 0).result() != journal_cpus:
+                raise RuntimeError("The journal worker CPU placement changed during the trial")
         if offload_journal:
-            (directory / f"client-{shard}.journal-worker").touch(exist_ok=False)
+            with (directory / f"client-{shard}.journal-worker").open("x") as output:
+                json.dump(sorted(journal_cpus) if journal_cpus is not None else None, output)
         if mode is not None:
             with (directory / f"client-{shard}.journal-mode").open("x") as output:
                 output.write(mode)

@@ -1620,6 +1620,8 @@ def main(argv=None):
             expected_affinity = ({"server": server_cpus,
                                   "clients": [[client_cpus[shard % reserved]] for shard in range(intake_clients)]}
                                  if client_cpus else None)
+            if args.offload_intake_journal and expected_affinity is not None:
+                expected_affinity["journal_workers"] = [server_cpus] * intake_clients
             report["business_report_sha256"] = sha256(raw).hexdigest()
             pause_events = proof["write_admission_pause_events"]
             dispatch = datetime.fromisoformat(pause_events["pause_dispatched_at"])

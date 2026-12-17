@@ -926,6 +926,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         assert native_cpus == sorted(set(native_cpus)) and 1 <= len(native_cpus) <= client_count
         registered_affinity = {"server": sorted(os.sched_getaffinity(0)),
                                "clients": [[native_cpus[shard % len(native_cpus)]] for shard in range(client_count)]}
+        if offload_journal:
+            registered_affinity["journal_workers"] = [registered_affinity["server"]] * client_count
     if capture_client and (not separate_client or linux_image or not independent):
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
@@ -1138,6 +1140,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     raise TimeoutError("An independent intake client exceeded its deadline")
                 time.sleep(.025)
             timings, final = {}, {}
+            journal_workers = []
             for shard, (proc, output_file) in enumerate(children):
                 if proc.returncode != 0:
                     raise RuntimeError("An independent intake client failed")
@@ -1149,10 +1152,17 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
                 if capture_client:
                     client_journal_modes.append((events_dir / f"client-{shard}.journal-mode").read_text())
-                    if (events_dir / f"client-{shard}.journal-worker").is_file() != offload_journal:
+                    journal_readback = events_dir / f"client-{shard}.journal-worker"
+                    if journal_readback.is_file() != offload_journal:
                         raise RuntimeError("The intake client did not prove its registered journal execution mode")
+                    if offload_journal:
+                        journal_workers.append(json.loads(journal_readback.read_text()))
                 timings.update(shard_timings)
                 final.update(shard_final)
+            if offload_journal and native_affinity is not None:
+                native_affinity["journal_workers"] = journal_workers
+                if native_affinity != registered_affinity:
+                    raise RuntimeError("The journal worker placement does not match the registered CPU assignment")
             return timings, final
 
     app = application(b, route, scope, service_token, database_sides=states)
