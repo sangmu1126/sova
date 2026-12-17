@@ -379,7 +379,11 @@ def main():
     parser.add_argument("--listen", type=int, required=True)
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
+    parser.add_argument("--keepalive-seconds", type=int, default=5,
+                        help="Bound the idle lifetime of connections to this loopback gateway")
     args = parser.parse_args()
+    if not 5 <= args.keepalive_seconds <= 65:
+        parser.error("Gateway keep-alive must be from 5 to 65 seconds")
     config = json.loads(private_text(args.config))
     base = {"origin", "ca_file", "token_file", "tenant", "run"}
     intake_configuration = base | {"intake", "client_token_file"}
@@ -394,6 +398,7 @@ def main():
             order_gateway(**config, bearer_token=token), host="127.0.0.1", port=args.listen,
             ssl_certfile=args.cert, ssl_keyfile=args.key, server_header=False,
             access_log=False, proxy_headers=False, timeout_graceful_shutdown=20,
+            timeout_keep_alive=args.keepalive_seconds,
         )
     finally:
         if "intake" in config:

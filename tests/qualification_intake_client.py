@@ -228,7 +228,8 @@ async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
-                         status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None):
+                         status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
+                         writer_keepalive_seconds=5):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
@@ -237,10 +238,13 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
     writer_connection_limit = 1 if single_writer_connection else 16 // client_count
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
+    if type(writer_keepalive_seconds) is not int or not 5 <= writer_keepalive_seconds <= 60 or (
+            writer_keepalive_seconds != 5 and not prewarm_writer_pool):
+        raise ValueError("Extended writer keep-alive requires a prewarmed writer pool and a 5 to 60 second bound")
+    writer_limits = httpx.Limits(max_connections=writer_connection_limit,
+                                 max_keepalive_connections=writer_connection_limit, keepalive_expiry=writer_keepalive_seconds)
     async with (
-        httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
-                          limits=httpx.Limits(max_connections=writer_connection_limit,
-                                              max_keepalive_connections=writer_connection_limit)) as writer,
+        httpx.AsyncClient(verify=tls, trust_env=False, timeout=3, limits=writer_limits) as writer,
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=8 // client_count)) as reader,
     ):
@@ -391,6 +395,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             timing = {
                 "offered_slot": number,
                 "writer_connection_limit": writer_connection_limit,
+                "writer_keepalive_seconds": writer_limits.keepalive_expiry,
                 "other_writer_calls_at_first_post": other_writer_calls_at_first_post,
                 "accepted": admitted is not None, "attempt_statuses": statuses, "refusals": refused,
                 "launch_delay_ms": elapsed_ms(offered_at, started),

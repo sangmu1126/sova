@@ -53,7 +53,7 @@ def serve(app, *, certificate=None, key=None, lifespan=False):
 
 @contextmanager
 def serve_intake_gateway(directory, *, origin, ca, certificate, key, tls, service_token, client_token,
-                         tenant, run, customer, intake):
+                         tenant, run, customer, intake, keepalive_seconds=5):
     """Exercise the installed gateway CLI as a distinct TLS process."""
     with socket.socket() as port:
         port.bind(("127.0.0.1", 0))
@@ -76,6 +76,7 @@ def serve_intake_gateway(directory, *, origin, ca, certificate, key, tls, servic
     command = [
         sys.executable, "-m", "sova.qualification.order_gateway", "--config", configuration,
         "--listen", str(listen), "--cert", str(certificate), "--key", str(key),
+        "--keepalive-seconds", str(keepalive_seconds),
     ]
     with open(log_file, "a") as log:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)

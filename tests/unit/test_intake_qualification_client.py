@@ -135,8 +135,12 @@ def test_writer_pool_keeps_each_probe_open_and_requires_distinct_tls_before_offe
     active = 0
     peak = 0
     offers_started = False
+    limits = []
 
     class Client:
+        def __init__(self, **kwargs):
+            limits.append(kwargs["limits"])
+
         async def __aenter__(self):
             return self
 
@@ -162,16 +166,21 @@ def test_writer_pool_keeps_each_probe_open_and_requires_distinct_tls_before_offe
         offers_started = True
         return asyncio.get_running_loop().time()
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
     args = {"tls": True, "headers": {}, "count": 0, "interval": .0625, "accepted": lambda: None,
             "confirmed": lambda _: None, "client_count": 4, "prewarm_writer": True,
-            "prewarm_writer_pool": True, "synchronize_start": start}
+            "prewarm_writer_pool": True, "synchronize_start": start, "writer_keepalive_seconds": 60}
+    with pytest.raises(ValueError, match="prewarmed writer pool"):
+        asyncio.run(observe_intake("https://localhost", **(args | {"prewarm_writer_pool": False})))
+    with pytest.raises(ValueError, match="5 to 60 second bound"):
+        asyncio.run(observe_intake("https://localhost", **(args | {"writer_keepalive_seconds": 61})))
     if fresh_connections:
         assert asyncio.run(observe_intake("https://localhost", **args)) == ({}, {})
     else:
         with pytest.raises(RuntimeError, match="distinct TLS connection"):
             asyncio.run(observe_intake("https://localhost", **args))
     assert active == 0
+    assert (limits[0].keepalive_expiry, limits[1].keepalive_expiry) == (60, 5)
     assert peak == (4 if fresh_connections else 2)
     assert offers_started is fresh_connections
 
@@ -219,6 +228,7 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         expected = 1 if single_writer_connection else 4
         writer, status = connection_limits
         assert writer.max_connections == writer.max_keepalive_connections == timing["writer_connection_limit"] == expected
+        assert writer.keepalive_expiry == timing["writer_keepalive_seconds"] == 5
         assert status.max_connections == 2
         assert len(clock_reads) == 1 and recorded == clock_reads
         assert 0 <= timing["first_journal_transaction_wall_ms"] <= timing["first_journal_commit_ms"]

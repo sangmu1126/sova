@@ -943,6 +943,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     separate_client = separate_dispatchers and os.environ.get("SOVA_TEST_INDEPENDENT_INTAKE_CLIENT") == "1"
     prewarm_writers = separate_client and os.environ.get("SOVA_TEST_PREWARM_INTAKE_WRITERS") == "1"
     prewarm_writer_pool = os.environ.get("SOVA_TEST_PREWARM_INTAKE_WRITER_POOL") == "1"
+    writer_keepalive = int(os.environ.get("SOVA_TEST_INTAKE_WRITER_KEEPALIVE_SECONDS", "5"))
+    assert writer_keepalive == 5 or (separate_gateway and prewarm_writer_pool and 6 <= writer_keepalive <= 60)
+    gateway_keepalive = writer_keepalive + 5 if writer_keepalive != 5 else 5
     single_writer_connection = os.environ.get("SOVA_TEST_SINGLE_INTAKE_WRITER_CONNECTION") == "1"
     clients = os.environ.get("SOVA_TEST_INTAKE_CLIENT_PROCESSES")
     if clients is None:
@@ -989,6 +992,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["writer_connection_limit"] = writer_connection_limit
         if prewarm_writer_pool:
             workload["execution"]["prewarm_writer_pool"] = True
+        if writer_keepalive != 5:
+            workload["execution"]["writer_keepalive_seconds"] = writer_keepalive
+            workload["execution"]["gateway_keepalive_seconds"] = gateway_keepalive
         if status_batch_wait_ms is not None:
             workload["execution"]["status_batch_wait_ms"] = status_batch_wait_ms
         if offload_journal:
@@ -1122,6 +1128,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             body["status_batch_wait_ms"] = status_batch_wait_ms
         if prewarm_writer_pool:
             body["prewarm_writer_pool"] = True
+        if writer_keepalive != 5:
+            body["writer_keepalive_seconds"] = writer_keepalive
         if capture_client:
             body["journal_profile_digest"] = workload_digest
             body["exclusive_journal_wal"] = exclusive_wal
@@ -1235,6 +1243,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 intake={"dsn_file": str(tmp_path / intake_role), "capacity": capacity,
                         "window_seconds": completion_window, "pool_connections": writer_connections if use_intake_pool else 0,
                         "status_pool_connections": 4 if split_status else 0},
+                keepalive_seconds=gateway_keepalive,
             ))
         else:
             gateway = order_gateway(origin, ca_file=ca, bearer_token=service_token, tenant=tenant, run=run,
@@ -1363,6 +1372,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
+    assert {timing["writer_keepalive_seconds"] for timing in timings.values()} == {writer_keepalive}
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,
@@ -1377,6 +1387,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "writer_health_reads_before_offers": (writer_connection_limit if prewarm_writer_pool else 1) * client_count
                if prewarm_writers else 0,
                "writer_connection_limit": writer_connection_limit,
+               "writer_keepalive_seconds": writer_keepalive,
+               "gateway_keepalive_seconds": gateway_keepalive if separate_gateway else None,
                "maximum_schedule_delay_ms": max_launch_delay,
                "first_attempt_uploads_observed": len(uploads),
                "first_attempt_uploads_within_interval": on_time_uploads,
