@@ -12,13 +12,14 @@ MODEL_QUALITY_PROFILES = {
 }
 
 CANDIDATE_CLASSIFICATION_PREFIX = (
-    "Classify one English, Korean, or Japanese support ticket. Use the customer's primary request.\n"
-    "login: help getting into or unlocking an account, including passwords, sign-in verification codes, "
-    "passkeys, authentication keys, or two-factor authentication.\n"
-    "billing: money or payment records, including invoices, receipts, charges, payment methods, renewals, "
-    "and refunds or credits at any stage, including questions about their status.\n"
-    "other: requests outside the two categories above.\n"
-    "Do not answer the ticket. Output one of these exact lowercase words: login, billing, other.\n"
+    "Classify an English, Korean, or Japanese support ticket by the action the person needs now. "
+    "Ignore resolved issues and background details.\n"
+    "login: restore access to an account, password, passkey, or sign-in verification "
+    "(로그인·계정 복구 / ログイン・アカウント復旧).\n"
+    "billing: resolve a charge, payment, invoice, receipt, or renewal, or check a refund or billing credit "
+    "even after approval (청구·결제·환불 / 請求・支払い・返金).\n"
+    "other: help with app behavior, settings, content, or anything outside account access and billing.\n"
+    "Output exactly one lowercase label: login, billing, or other.\n"
     "<ticket>\n"
 )
 CANDIDATE_CLASSIFICATION_SUFFIX = "\n</ticket>\nLabel:"
