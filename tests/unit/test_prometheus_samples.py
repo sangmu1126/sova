@@ -49,10 +49,11 @@ def test_order_queue_cannot_project_old_mixed_or_duplicated_scrapes():
     metrics = {"sova_order_intake_" + name: value for name, value in {
         "accepted_orders": "2", "review_orders": "0", "confirmed_orders": "1", "oldest_accepted_seconds": "4.25",
         "observed_timestamp_seconds": str(observed.timestamp()),
-    }.items()} | {"up": "1"}
+    }.items()} | {"up": "1", "scrape_duration_seconds": "0.25"}
     rows = [{"metric": labels | {"__name__": name, "instance": "local"}, "value": [NOW.timestamp(), value]}
             for name, value in metrics.items()]
-    result, sample_time, expiry = _queue_values(observed_vector(*rows, when=observed), labels, NOW, 5)
+    scrape_start = observed - timedelta(milliseconds=200)
+    result, sample_time, expiry = _queue_values(observed_vector(*rows, when=scrape_start), labels, NOW, 5)
     assert (result["accepted_orders"], result["oldest_accepted_seconds"], sample_time, expiry) == (
         2, 4.25, observed, NOW + timedelta(seconds=2))
     wrong = rows[-1] | {"metric": rows[-1]["metric"] | {"sova_order_run_id": "foreign"}}
@@ -60,9 +61,12 @@ def test_order_queue_cannot_project_old_mixed_or_duplicated_scrapes():
     mixed = observed_vector(*rows, when=observed)
     mixed["data"]["result"][-1]["value"][1] = str((observed + timedelta(seconds=1)).timestamp())
     for invalid in (vector(*rows), observed_vector(*rows, rows[-1]), observed_vector(*rows[:-1], wrong),
-                    observed_vector(*rows[:-1], second), observed_vector(*rows, when=NOW - timedelta(seconds=15)), mixed):
+                    observed_vector(*rows[:-1], second), observed_vector(*rows[:-1], when=observed),
+                    observed_vector(*rows, when=NOW - timedelta(seconds=15)), mixed):
         with pytest.raises(ContractError):
             _queue_values(invalid, labels, NOW, 5)
+    with pytest.raises(ContractError, match="sample is later than its scrape"):
+        _queue_values(observed_vector(*rows, when=observed - timedelta(milliseconds=300)), labels, NOW, 5)
 
 
 def test_prometheus_query_is_fixed_scope_and_projects_only_counts():

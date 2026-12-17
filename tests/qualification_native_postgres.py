@@ -953,6 +953,9 @@ def main(argv=None):
         sources.extend(repo / "tests" / path for path in (
             "qualification_postgres.py", "postgres_fixtures.py", "integration/order_prometheus_scrape.py",
         ))
+        sources.extend(repo / "src/sova" / path for path in (
+            "qualification/order_intake_observer.py", "service/operational_reads.py", "service/prometheus_samples.py",
+        ))
     if linux_intake_owner:
         sources.append(repo / "tests/qualification_linux_intake.py")
     if args.suite in ("attachment-rotation", "attachment-browser"):

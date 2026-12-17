@@ -36,7 +36,8 @@ _SAMPLE_WINDOWS = {SAMPLED_HEALTH_METRIC: _WINDOW_SECONDS,
 _QUEUE_VALUES = {"sova_order_intake_" + name: name for name in (
     "observed_timestamp_seconds", "accepted_orders", "review_orders", "confirmed_orders", "oldest_accepted_seconds",
 )}
-_QUEUE_METRICS = {"up", *_QUEUE_VALUES}
+_QUEUE_SCRAPE_DURATION = "scrape_duration_seconds"
+_QUEUE_METRICS = {"up", _QUEUE_SCRAPE_DURATION, *_QUEUE_VALUES}
 _QUEUE_SCRAPE_SECONDS = 15
 
 
@@ -521,9 +522,15 @@ def _queue_values(raw, labels, started, max_age):
     if (set(values) != _QUEUE_METRICS or set(scrape_times) != _QUEUE_METRICS or len(instances) != 1
             or len(set(scrape_times.values())) != 1 or values["up"] != 1):
         raise ContractError("Fresh metrics from one available registered queue required")
-    scope = {_QUEUE_VALUES[key]: value for key, value in values.items() if key != "up"}
-    sampled_at = datetime.fromtimestamp(float(scope.pop("observed_timestamp_seconds")), UTC)
-    scraped_at = datetime.fromtimestamp(float(scrape_times["up"]), UTC)
+    scope = {field: values[name] for name, field in _QUEUE_VALUES.items()}
+    sample_seconds = scope.pop("observed_timestamp_seconds")
+    scrape_start, duration = scrape_times["up"], values[_QUEUE_SCRAPE_DURATION]
+    # Prometheus assigns the scrape start to exporter metrics. The database can
+    # sample later within that scrape. Allow one millisecond of timestamp rounding.
+    if duration > _QUEUE_SCRAPE_SECONDS or sample_seconds > scrape_start + duration + Decimal("0.001"):
+        raise ContractError("Queue database sample is later than its scrape")
+    sampled_at = datetime.fromtimestamp(float(sample_seconds), UTC)
+    scraped_at = datetime.fromtimestamp(float(scrape_start), UTC)
     expiry = min(sampled_at + timedelta(seconds=max_age), scraped_at + timedelta(seconds=_QUEUE_SCRAPE_SECONDS))
     if not scraped_at <= started < expiry or not sampled_at <= started:
         raise ContractError("Current queue database sample is unavailable")
