@@ -246,13 +246,16 @@ class PostgresExecutionOwnership:
 
     def retire_after_uncertainty(self, lease, command):
         """Expire only this process's authority and retain its dispatch for the observer."""
-        if (lease.mode != ExecutionMode.MUTATE
-                or (command.scope.tenant_id, command.scope.application_id,
-                    command.operation_id, command.fencing_epoch) != (
-                        lease.tenant_id, lease.application_id, lease.operation_id, lease.epoch)):
-            raise ContractError("Only the current mutation owner may retire its issued effect")
+        if (command.scope.tenant_id, command.scope.application_id, command.operation_id) != (
+                lease.tenant_id, lease.application_id, lease.operation_id):
+            raise ContractError("An execution lease may retire only its registered operation")
         with self.lifecycle.transaction() as conn:
-            self.require_current(conn, lease)
+            grant, _ = self.require_current(conn, lease)
+            if lease.mode == ExecutionMode.MUTATE and command.fencing_epoch != lease.epoch:
+                raise ContractError("Only the current mutation owner may retire its issued effect")
+            if lease.mode == ExecutionMode.RECONCILE and (
+                    command.fencing_epoch >= lease.epoch or grant[7] != [command.fingerprint]):
+                raise ContractError("A recovery owner may retire only the issued effect in its proof")
             if self.pending(conn, lease.application_id) != (command.fingerprint,):
                 raise RecoveryRequired("Retirement requires exactly one unresolved issued effect")
             issued = conn.execute("""SELECT 1 FROM sova_control.effects

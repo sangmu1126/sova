@@ -65,6 +65,22 @@ class PhysicalRecoveryWorker:
                                  before_dispatch=adapter.require_dispatch)
         return effects, adapter
 
+    def _retire_after_uncertainty(self, lease, command):
+        if not self.retire_on_uncertainty:
+            return
+        try:
+            self.ownership.retire_after_uncertainty(lease, command)
+        except RecoveryRequired:
+            return
+        except LeaseLost:
+            pass  # The observer still requires the worker to terminate.
+        self.retirement_requested = True
+
+    def _unconfirmed_outcome(self, operation_id):
+        status = ("retiring_for_effect_reconciliation" if self.retirement_requested
+                  else "waiting_for_effect_reconciliation")
+        return {"operation_id": operation_id, "status": status}
+
     def _settle_issued_effect(self, plan, operation_id, owner_id, registered):
         if self.quiescence is None:
             return False
@@ -99,6 +115,7 @@ class PhysicalRecoveryWorker:
                                  command.fencing_epoch, lease.valid_until)
         observed = effects.reconcile(command, permit, adapter)
         if observed.status != EffectStatus.APPLIED:
+            self._retire_after_uncertainty(lease, command)
             return False
         self.ownership.release(lease)
         return True
@@ -158,7 +175,7 @@ class PhysicalRecoveryWorker:
                 lease = acquire()
             except RecoveryRequired:
                 if not self._settle_issued_effect(plan, operation_id, owner_id, registered):
-                    return {"operation_id": operation_id, "status": "waiting_for_effect_reconciliation"}
+                    return self._unconfirmed_outcome(operation_id)
                 lease = acquire()
         except ExecutionBusy:
             return {"operation_id": operation_id, "status": "waiting_for_worker"}
@@ -174,17 +191,9 @@ class PhysicalRecoveryWorker:
                     receipt = stored.execute_step(application_id, plan.plan_id, request.approval_id, step,
                         operation_id=operation_id, epoch=lease.epoch, evidence=evidence, adapter=adapter)
                 except UncertainEffect:
-                    if self.retire_on_uncertainty:
-                        command = plan.command(step, operation_id=operation_id, epoch=lease.epoch)
-                        try:
-                            self.ownership.retire_after_uncertainty(lease, command)
-                        except RecoveryRequired:
-                            return {"operation_id": operation_id, "status": "waiting_for_effect_reconciliation"}
-                        except LeaseLost:
-                            pass  # The observer still requires the worker to terminate.
-                        self.retirement_requested = True
-                        return {"operation_id": operation_id, "status": "retiring_for_effect_reconciliation"}
-                    return {"operation_id": operation_id, "status": "waiting_for_effect_reconciliation"}
+                    command = plan.command(step, operation_id=operation_id, epoch=lease.epoch)
+                    self._retire_after_uncertainty(lease, command)
+                    return self._unconfirmed_outcome(operation_id)
                 if receipt.status != EffectStatus.APPLIED:
                     raise ContractError("Physical recovery step is not confirmed")
                 receipts[step] = receipt.command.fingerprint

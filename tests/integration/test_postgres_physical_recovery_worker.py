@@ -31,7 +31,7 @@ from sova.domain.signed_evidence import VerifierTrust
 from sova.domain.verifier_registry import VerifierTrustChange
 from sova.service.physical_recovery import PhysicalRecoveryWorker, RegisteredPhysicalRecovery
 from sova.service.physical_recovery_delivery import PhysicalRecoveryDelivery
-from sova.service.quiescence import KubernetesWorkerQuiescence
+from sova.service.quiescence import KubernetesWorkerQuiescence, pod_owner
 from sova.service.schema import grant_recovery_route_writer
 
 
@@ -84,7 +84,7 @@ def recovery(postgres_database):
 
     live = SimpleNamespace(fenced=False, state=PostgresRecoveryState("123456", True, 2, "0/FF"), calls=0,
                            revoke_on_promotion=False, lose_promotion_response=False, prior_worker_running=True,
-                           remote_settled=False, wrong_proof_scope=False)
+                           remote_settled=False, wrong_proof_scope=False, unconfirmed_readback=False)
     prior_uid = str(uuid4())
     live.prior_owner = f"recovery-first.{prior_uid}.abcd1234"
     route = Route("source")
@@ -104,12 +104,15 @@ def recovery(postgres_database):
             raise ContractError("Approval differs from this recovery")
 
     def registration(asked_tenant, asked_app):
-        return (RegisteredPhysicalRecovery(binding, lambda: live.fenced, lambda: live.state, promote, route,
+        def readback():
+            return replace(live.state, timeline=2) if live.unconfirmed_readback else live.state
+
+        return (RegisteredPhysicalRecovery(binding, lambda: live.fenced, readback, promote, route,
                  lambda: not live.state.in_recovery) if (asked_tenant, asked_app) == (tenant, app) else None)
 
     def worker(*, retire_on_uncertainty=False):
         quiescence = KubernetesWorkerQuiescence(
-            pod_running=lambda name, uid: live.prior_worker_running if (name, uid) == ("recovery-first", prior_uid) else None,
+            pod_running=lambda name, uid: live.prior_worker_running if (name, uid) == pod_owner(live.prior_owner)[:2] else None,
             requests_settled=lambda **bound: live.remote_settled and bound["owner_id"] == live.prior_owner,
             clock=now,
         )
@@ -252,6 +255,33 @@ def test_guarded_worker_retires_its_lease_but_requires_independent_proof_before_
     assert finished.acknowledge and set(finished.result["receipts"]) == {PROMOTE, ROUTE}
     assert deliver(retire_on_uncertainty=True) == finished
     assert live.calls == 1 and route.get() == "target"
+
+
+def test_guarded_readback_worker_retires_when_the_effect_is_still_unconfirmed(recovery):
+    live, route, add_evidence, _, effects, deliver = recovery
+    live.fenced = live.lose_promotion_response = True
+    add_evidence()
+    assert deliver(owner=live.prior_owner, retire_on_uncertainty=True).status == "retiring_for_effect_reconciliation"
+    assert live.calls == 1 and effects() == {PROMOTE: "unknown"}
+
+    live.prior_worker_running = False
+    live.remote_settled = live.unconfirmed_readback = True
+    first_readback = f"recovery-second.{uuid4()}.abcdef0123456789"
+    retry = deliver(owner=first_readback, retire_on_uncertainty=True)
+    assert not retry.acknowledge and retry.status == "retiring_for_effect_reconciliation"
+    assert live.retired() == [(first_readback, True, "retired_for_reconciliation")]
+    assert route.get() == "source" and effects() == {PROMOTE: "unknown"}
+
+    live.prior_owner = first_readback
+    live.prior_worker_running = True
+    live.unconfirmed_readback = False
+    pending = deliver(retire_on_uncertainty=True)
+    assert not pending.acknowledge and pending.status == "waiting_for_effect_reconciliation"
+    live.prior_worker_running = False
+    finished = deliver(retire_on_uncertainty=True)
+    assert finished.acknowledge and set(finished.result["receipts"]) == {PROMOTE, ROUTE}
+    assert live.calls == 1 and route.get() == "target"
+    assert effects() == {PROMOTE: "confirmed_applied", ROUTE: "confirmed_applied"}
 
 
 def test_durable_route_requires_serving_readback_and_refuses_out_of_band_change(postgres_database):
