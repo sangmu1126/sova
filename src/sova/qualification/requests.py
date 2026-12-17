@@ -18,6 +18,7 @@ from uuid import uuid4
 
 
 REQUEST_BODY_SENT_EVENTS = frozenset({"http11.send_request_body.complete", "http2.send_request_body.complete"})
+MAX_STATUS_IDS = 32
 
 
 def identifier(value):
@@ -319,6 +320,17 @@ class RequestJournal:
         with self.db:
             return self._begin_attempt(request_id, kind)
 
+    @staticmethod
+    def _lookup_batch(ids):
+        if not 1 <= len(ids) <= MAX_STATUS_IDS or len({identifier(value) for value in ids}) != len(ids):
+            raise ValueError("A bounded batch of distinct lookup identifiers is required")
+
+    def begin_lookups(self, request_ids):
+        """Persist every lookup in a single HTTP request before it is sent."""
+        self._lookup_batch(request_ids)
+        with self.db:
+            return tuple(self._begin_attempt(request_id, "lookup") for request_id in request_ids)
+
     def _begin_attempt(self, request_id, kind):
         if kind not in ("submit", "lookup"):
             raise ValueError("Unknown attempt kind")
@@ -351,6 +363,19 @@ class RequestJournal:
         return attempt_id
 
     def finish(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None):
+        with self.db:
+            self._finish_attempt(attempt_id, status=status, error=error, receipt=receipt,
+                                 upload_sent_ns=upload_sent_ns)
+
+    def finish_lookups(self, outcomes):
+        """Persist the outcomes of one status request without partial commits."""
+        self._lookup_batch(tuple(attempt for attempt, _ in outcomes))
+        with self.db:
+            for attempt, fields in outcomes:
+                self._finish_attempt(attempt, **fields, required_kind="lookup")
+
+    def _finish_attempt(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None,
+                        required_kind=None):
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
             raise ValueError("Invalid HTTP status")
         if error not in (None, "transport_error", "invalid_receipt"):
@@ -365,6 +390,8 @@ class RequestJournal:
             FROM attempts a JOIN requests r USING (request_id) WHERE a.attempt_id=?""", (attempt_id,)).fetchone()
         if row is None or row["clock_id"] != self.clock_id:
             raise ValueError("Attempt must finish in its original clock domain")
+        if required_kind is not None and row["kind"] != required_kind:
+            raise ValueError("Only lookup attempts may finish in a status batch")
         ended = self._now()
         if ended < row["started_ns"]:
             raise ValueError("Monotonic clock regressed")
@@ -377,12 +404,11 @@ class RequestJournal:
             raise ValueError("Receipt does not match the request")
         if receipt is not None and error is not None:
             raise ValueError("A receipt needs a successful HTTP outcome")
-        with self.db:
-            self.db.execute("INSERT INTO outcomes VALUES (?,?,?,?,?)",
-                            (attempt_id, ended, status, error,
-                             json.dumps(receipt, sort_keys=True) if receipt is not None else None))
-            if upload_sent_ns is not None:
-                self.db.execute("INSERT INTO uploads VALUES (?,?)", (attempt_id, upload_sent_ns))
+        self.db.execute("INSERT INTO outcomes VALUES (?,?,?,?,?)",
+                        (attempt_id, ended, status, error,
+                         json.dumps(receipt, sort_keys=True) if receipt is not None else None))
+        if upload_sent_ns is not None:
+            self.db.execute("INSERT INTO uploads VALUES (?,?)", (attempt_id, upload_sent_ns))
 
     def intake_acceptance(self, request_id):
         rows = self.db.execute("""SELECT o.receipt,o.status,r.customer,r.idempotency_key,r.amount

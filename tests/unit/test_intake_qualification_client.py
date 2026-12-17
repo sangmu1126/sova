@@ -11,9 +11,10 @@ import httpx
 import pytest
 import qualification_intake_client as intake_client
 import qualification_linux_intake as linux_intake
-from sova.qualification.requests import RequestJournal
+from sova.qualification.requests import OrderIntent, RequestJournal
 
 from qualification_intake_client import (
+    StatusLookup,
     cpu_counter_delta,
     launch_offered_slots,
     linux_cpu_cgroup,
@@ -393,8 +394,8 @@ def test_batch_counts_one_dispatched_request_if_its_first_waiter_cancels():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False) as client:
             queue = asyncio.Queue()
             first_waiter, second_waiter = (asyncio.get_running_loop().create_future() for _ in range(2))
-            queue.put_nowait((first, "first", first_waiter))
-            queue.put_nowait((second, "second", second_waiter))
+            queue.put_nowait(StatusLookup(first, "first", first_waiter))
+            queue.put_nowait(StatusLookup(second, "second", second_waiter))
             poller = asyncio.create_task(poll_status_batches(
                 queue, client, "https://intake.fixture", {"x-order-customer": "buyer"},
                 lambda order, size: attempts.append((order, size)),
@@ -423,7 +424,7 @@ def test_full_status_batch_dispatches_without_waiting_for_the_window(monkeypatch
         waiters = [loop.create_future() for _ in ids]
         waiters[0].cancel()
         for key, future in zip(ids, waiters, strict=True):
-            queue.put_nowait((key, key, future))
+            queue.put_nowait(StatusLookup(key, key, future))
         calls = []
 
         async def respond(url, *, headers, json):
@@ -440,3 +441,67 @@ def test_full_status_batch_dispatches_without_waiting_for_the_window(monkeypatch
             await asyncio.gather(poller, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("lose_response", [False, True])
+def test_one_status_request_shares_two_full_journal_commits(tmp_path, lose_response):
+    async def exercise(journal):
+        acceptance_ids = ("a" * 32, "b" * 32)
+        intents = [OrderIntent(order, "buyer", order, "12.34") for order in ("first", "second")]
+        for intent in intents:
+            journal.request(intent)
+            journal.begin(intent.request_id)
+        statements = []
+        journal.db.set_trace_callback(statements.append)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(request):
+            assert json.loads(request.content) == {"acceptance_ids": list(acceptance_ids)}
+            with closing(RequestJournal(journal.path, read_only=True)) as reader:
+                assert [row["request_id"] for row in reader.snapshot()["attempts"] if row["kind"] == "lookup"] == [
+                    intent.request_id for intent in intents
+                ]
+            assert statements.count("COMMIT") == 1
+            started.set()
+            await release.wait()
+            if lose_response:
+                raise httpx.ReadError("fixture disconnect", request=request)
+            return httpx.Response(200, json={"orders": [
+                {"acceptance_id": key, "customer": intent.customer,
+                 "idempotency_key": intent.idempotency_key, "state": "accepted",
+                 "expires_at": "2026-12-18T00:00:00Z"}
+                for key, intent in zip(acceptance_ids, intents, strict=True)
+            ]})
+
+        async def journal_call(method, *args):
+            return method(*args)
+
+        queue = asyncio.Queue()
+        waiters = [asyncio.get_running_loop().create_future() for _ in intents]
+        for key, intent, waiter in zip(acceptance_ids, intents, waiters, strict=True):
+            queue.put_nowait(StatusLookup(key, intent.request_id, waiter, intent))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False) as client:
+            poller = asyncio.create_task(poll_status_batches(
+                queue, client, "https://intake.fixture", {"x-order-customer": "buyer"}, lambda *_: None,
+                journal=journal, journal_call=journal_call,
+            ))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                waiters[0].cancel()
+                release.set()
+                await asyncio.wait_for(waiters[1], timeout=2)
+                with closing(RequestJournal(journal.path, read_only=True)) as reader:
+                    outcomes = reader.snapshot()["outcomes"]
+                assert statements.count("COMMIT") == 2
+                if lose_response:
+                    assert [row["error"] for row in outcomes] == ["transport_error", "transport_error"]
+                else:
+                    assert [row["receipt"]["acceptance_id"] for row in outcomes] == list(acceptance_ids)
+            finally:
+                poller.cancel()
+                await asyncio.gather(poller, return_exceptions=True)
+
+    with closing(RequestJournal.create(tmp_path / "lookup.sqlite", run_id="r", tenant_id="t",
+                                       profile_digest="a" * 64, capture_uploads=False)) as journal:
+        assert journal.db.execute("PRAGMA synchronous").fetchone()[0] == 2
+        asyncio.run(exercise(journal))

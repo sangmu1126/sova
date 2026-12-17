@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
 from functools import partial
 import gc
 from hashlib import sha256
@@ -19,8 +20,7 @@ import time
 import httpx
 
 from sova.qualification.http_orders import _intake_receipt
-from sova.qualification.order_intake import MAX_STATUS_IDS
-from sova.qualification.requests import OrderIntent, RequestJournal
+from sova.qualification.requests import MAX_STATUS_IDS, OrderIntent, RequestJournal
 
 
 FIRST_ATTEMPT_EVENTS = {
@@ -187,27 +187,50 @@ async def launch_offered_slots(tasks, submit, slots, *, start, interval):
         timer.cancel()
 
 
-async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait_ms=25):
+@dataclass(frozen=True, slots=True)
+class StatusLookup:
+    acceptance: str
+    order: str
+    future: asyncio.Future
+    intent: OrderIntent | None = None
+
+
+def response_fields(kind, response, body, intent, acceptance=None):
+    status = response.status_code if response is not None else None
+    receipt, error = None, None
+    if status is None:
+        error = "transport_error"
+    elif 200 <= status < 300:
+        receipt = _intake_receipt(body, intent, status, kind, response.headers, acceptance)
+        if receipt is None:
+            error = "invalid_receipt"
+    return {"status": status, "error": error, "receipt": receipt}
+
+
+async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait_ms=25,
+                              journal=None, journal_call=None):
     while True:
         first = await queue.get()
-        if first[2].done():
+        if first.future.done():
             continue
         group = [first]
         try:
             async with asyncio.timeout(wait_ms / 1000):
                 while len(group) < MAX_STATUS_IDS:
                     pending = await queue.get()
-                    if not pending[2].done():
+                    if not pending.future.done():
                         group.append(pending)
         except TimeoutError:
             pass
-        group = [(key, order, future) for key, order, future in group if not future.done()]
+        group = [lookup for lookup in group if not lookup.future.done()]
         if not group:
             continue
-        keys = [key for key, _, _ in group]
+        keys = [lookup.acceptance for lookup in group]
+        if journal is not None:
+            attempts = await journal_call(journal.begin_lookups, tuple(lookup.order for lookup in group))
         response, orders = None, {}
         try:
-            on_request(group[0][1], len(keys))
+            on_request(group[0].order, len(keys))
             response = await reader.post(entry + "/order-intake/status", headers=headers, json={"acceptance_ids": keys})
             if response.status_code == 200:
                 body = response.json()
@@ -220,9 +243,14 @@ async def poll_status_batches(queue, reader, entry, headers, on_request, *, wait
                     raise ValueError("Unbound order status response")
         except (httpx.TransportError, KeyError, TypeError, ValueError):
             orders = {}
-        for key, _, future in group:
-            if not future.done():
-                future.set_result((response, orders.get(key)))
+        if journal is not None:
+            outcomes = [(attempt, response_fields("lookup", response, orders.get(lookup.acceptance),
+                                                  lookup.intent, lookup.acceptance))
+                        for attempt, lookup in zip(attempts, group, strict=True)]
+            await journal_call(journal.finish_lookups, outcomes)
+        for lookup in group:
+            if not lookup.future.done():
+                lookup.future.set_result((response, orders.get(lookup.acceptance)))
 
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
@@ -265,7 +293,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             if ids > 1:
                 timings[order]["status_http_multi_order_requests"] += 1
 
-        async def lookup(acceptance_uri, order):
+        async def lookup(acceptance_uri, order, intent):
             if queue is None:
                 count_status_request(order)
                 try:
@@ -275,7 +303,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     return None, None
             key = acceptance_uri.removeprefix("/order-intake/")
             future = loop.create_future()
-            queue.put_nowait((key, order, future))
+            queue.put_nowait(StatusLookup(key, order, future, intent))
             return await future
 
         async def user_order(number, offered_at, awake):
@@ -298,8 +326,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_journal_sqlite_commit_ms = None
             first_journal_commit_thread_cpu_ms = None
             first_journal_resume_ms = None
-            if journal is not None:
-                intent = OrderIntent(key, "load-test", key, "12.34")
+            intent = OrderIntent(key, "load-test", key, "12.34") if journal is not None else None
 
             async def trace_first_attempt(event, _details):
                 nonlocal sent_ns
@@ -315,16 +342,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         first_attempt_events.setdefault(stage, loop.time())
 
             async def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
-                status = response.status_code if response is not None else None
-                receipt, error = None, None
-                if status is None:
-                    error = "transport_error"
-                elif 200 <= status < 300:
-                    receipt = _intake_receipt(body, intent, status, kind, response.headers, acceptance)
-                    if receipt is None:
-                        error = "invalid_receipt"
-                await journal_call(journal.finish, attempt_id, status=status, error=error,
-                                   receipt=receipt, upload_sent_ns=upload)
+                await journal_call(journal.finish, attempt_id, upload_sent_ns=upload,
+                                   **response_fields(kind, response, body, intent, acceptance))
 
             def begin_first_attempt():
                 boundary_ns = None
@@ -469,16 +488,17 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             timing["status_http_multi_order_requests"] = 0
             while deadline - loop.time() > pause:
                 await asyncio.sleep(pause)
-                attempt_id = await journal_call(journal.begin, key, kind="lookup") if journal is not None else None
+                attempt_id = (await journal_call(journal.begin, key, kind="lookup")
+                              if journal is not None and queue is None else None)
                 try:
                     async with asyncio.timeout_at(deadline):
-                        response, report = await lookup(acceptance_uri, key)
+                        response, report = await lookup(acceptance_uri, key, intent)
                 except TimeoutError:
-                    if journal is not None:
+                    if attempt_id is not None:
                         await record_response(attempt_id, "lookup", None, None)
                     unavailable_polls += 1
                     break
-                if journal is not None:
+                if attempt_id is not None:
                     await record_response(attempt_id, "lookup", response, report,
                                           acceptance=acceptance_uri.removeprefix("/order-intake/"))
                 retry = retry_delay(response, 1) if response is not None else 1
@@ -539,17 +559,18 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             if result is not None:
                 final[key] = result
 
-        batcher = asyncio.create_task(
-            poll_status_batches(queue, reader, entry, headers, count_status_request, wait_ms=status_batch_wait_ms or 25),
-        ) if batch_status else None
-        try:
-            async with asyncio.TaskGroup() as tasks:
-                await launch_offered_slots(tasks, complete_order, range(shard, count, client_count),
-                                           start=start, interval=interval)
-        finally:
-            if batcher is not None:
-                batcher.cancel()
-                await asyncio.gather(batcher, return_exceptions=True)
+        async with asyncio.TaskGroup() as status_tasks:
+            batcher = status_tasks.create_task(poll_status_batches(
+                queue, reader, entry, headers, count_status_request, wait_ms=status_batch_wait_ms or 25,
+                journal=journal, journal_call=journal_call,
+            )) if batch_status else None
+            try:
+                async with asyncio.TaskGroup() as tasks:
+                    await launch_offered_slots(tasks, complete_order, range(shard, count, client_count),
+                                               start=start, interval=interval)
+            finally:
+                if batcher is not None:
+                    batcher.cancel()
         return timings, final
 
 

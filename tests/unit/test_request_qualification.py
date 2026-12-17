@@ -86,6 +86,20 @@ def test_journal_is_append_only_and_does_not_follow_symlinks(journal, tmp_path):
         RequestJournal(alias)
 
 
+def test_lookup_batch_rolls_back_on_missing_intent_or_wrong_attempt_kind(journal):
+    journal.request(INTENT)
+    submit = journal.begin(INTENT.request_id)
+    with pytest.raises(ValueError, match="Intent must be persisted"):
+        journal.begin_lookups((INTENT.request_id, "absent"))
+    assert [row["attempt_id"] for row in journal.snapshot()["attempts"]] == [submit]
+    lookup, = journal.begin_lookups((INTENT.request_id,))
+    with pytest.raises(ValueError, match="Only lookup attempts"):
+        journal.finish_lookups([(lookup, {"status": 200}), (submit, {"status": 200})])
+    assert journal.snapshot()["outcomes"] == []
+    journal.finish_lookups([(lookup, {"status": 200})])
+    assert [row["attempt_id"] for row in journal.snapshot()["outcomes"]] == [lookup]
+
+
 @pytest.mark.parametrize("value", [True, 12.5, "NaN", "Infinity", "-1", "0", "1.001", "1e2", "01", "9" * 20])
 def test_invalid_money_is_not_coerced(value):
     with pytest.raises(ValueError):

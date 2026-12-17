@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from sova.adapters.kubernetes.https import private_text
 from sova.adapters.sql_resources import migration_sql
 from sova.domain.contracts import ContractError, utc
-from sova.qualification.requests import OrderIntent, identifier, receipt_matches
+from sova.qualification.requests import MAX_STATUS_IDS, OrderIntent, identifier, receipt_matches
 
 
 class IntakeBusy(ContractError):
@@ -29,7 +29,6 @@ class IntakeLeaseLost(ContractError):
 
 
 _MAX_ATTEMPTS = 16
-MAX_STATUS_IDS = 32
 _FIELDS = "acceptance_id,customer,idempotency_key,amount,state,receipt,served_by,expires_at,attempts,lease_until"
 _RLS_ACTIVE = "pg_catalog.row_security_active('sova_order_intake.orders'::regclass)"
 _COUNTER_ACTIVE = """(SELECT count(*)=2 FROM pg_trigger WHERE tgrelid='sova_order_intake.orders'::regclass
