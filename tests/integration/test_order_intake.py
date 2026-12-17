@@ -597,6 +597,40 @@ def test_role_bound_durable_intake_counts_only_committed_rows_under_the_storage_
         assert conn.execute("SELECT sova_order_intake.registered_total(%s,%s)", parameters).fetchone() == (None,)
 
 
+def test_role_bound_durable_intake_claim_skips_deferred_and_expired_orders(intake_roles, postgres_database):
+    tenant, run = "claim-readiness", uuid4().hex
+    intake, _ = intake_roles(tenant, run)
+    dispatch, _ = intake_roles(tenant, run, dispatch=True)
+    peer, _ = intake_roles(tenant, run, dispatch=True)
+    ids = {
+        key: UUID(intake.accept(OrderIntent("test", "buyer", key, "1.00"))["acceptance_id"])
+        for key in ("retry-first", "expired", "deferred")
+    }
+    original = dispatch.claim()
+    assert original.acceptance_id == ids["retry-first"]
+    with psycopg.connect(postgres_database[0], autocommit=True) as admin:
+        admin.execute("""UPDATE sova_order_intake.orders SET ready_at=clock_timestamp()+interval '1 hour'
+                         WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s""", (tenant, run, ids["deferred"]))
+        admin.execute("""UPDATE sova_order_intake.orders SET accepted_at=clock_timestamp()-interval '5 minutes',
+                             expires_at=clock_timestamp()-interval '1 minute'
+                         WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s""", (tenant, run, ids["expired"]))
+        assert peer.claim() is None
+        admin.execute("""UPDATE sova_order_intake.orders SET lease_until=clock_timestamp()-interval '1 minute'
+                         WHERE tenant_id=%s AND run_id=%s AND acceptance_id=%s""", (tenant, run, ids["retry-first"]))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda store: store.claim(), (dispatch, peer)))
+    replacement, = [lease for lease in claims if lease is not None]
+    assert replacement.acceptance_id == original.acceptance_id
+    assert replacement.attempt == 2
+    assert replacement.token != original.token
+    assert not dispatch.allows_submission(original)
+    with pytest.raises(IntakeLeaseLost):
+        dispatch.settle(original, review_required=True)
+    assert peer.allows_submission(replacement)
+    peer.settle(replacement, review_required=True)
+    assert dispatch.claim() is None
+
+
 def test_role_bound_durable_intake_rejects_new_orders_with_disabled_counter(intake_roles, postgres_database):
     intake, _ = intake_roles("orders", uuid4().hex)
     assert intake.admission_ready()

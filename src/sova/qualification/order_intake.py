@@ -316,17 +316,21 @@ class PostgresOrderIntake:
         token = uuid4()
         with self.connect() as conn:
             self._configure_transaction(conn, read_only=False)
+            # Bound the pending index scan to orders ready when this statement arrived.
+            # Check expiry again at the update, after selecting and locking the candidate.
             row = conn.execute(f"""WITH candidate AS (
                    SELECT tenant_id,run_id,acceptance_id FROM sova_order_intake.orders
                    WHERE tenant_id=%s AND run_id=%s AND expires_at>clock_timestamp()
                      AND (SELECT {_RLS_ACTIVE})
-                     AND ready_at<=clock_timestamp() AND attempts<%s
+                     AND state IN ('pending','leased')
+                     AND ready_at<=statement_timestamp() AND attempts<%s
                      AND (state='pending' OR (state='leased' AND lease_until<=clock_timestamp()))
                    ORDER BY ready_at,accepted_at,acceptance_id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE sova_order_intake.orders o
                    SET state='leased', attempts=o.attempts+1, lease_token=%s,
                        lease_until=least(o.expires_at,clock_timestamp()+%s)
                 FROM candidate c WHERE (o.tenant_id,o.run_id,o.acceptance_id)=(c.tenant_id,c.run_id,c.acceptance_id)
+                  AND o.expires_at>clock_timestamp()
                 RETURNING o.acceptance_id,o.customer,o.idempotency_key,o.amount,o.lease_until,o.attempts""",
                 (*self.scope, _MAX_ATTEMPTS, token, timedelta(seconds=lease_seconds))).fetchone()
             if row is None:
