@@ -93,6 +93,7 @@ def preflight_workspace_cloud_pair(directory, providers, *, allow_temporary_aws_
         from aws_native_trial import AWSPeer, inspect_aws_order_source
         from botocore.exceptions import BotoCoreError, ClientError
         from gcp_native_trial import Source, inspect_gcp_order_source
+        from gcp_trial_source import personal_project_selected
     finally:
         sys.path.remove(str(_INFRASTRUCTURE))
 
@@ -106,9 +107,12 @@ def preflight_workspace_cloud_pair(directory, providers, *, allow_temporary_aws_
                 _, role = inspect_aws_order_source(AWSPeer(directory, run_id, "default"))
                 mode = "existing" if role else "temporary_requested" if allow_temporary_aws_role else "missing"
                 result.update(access_role=mode, readback_passed=True, ready_to_attempt=mode != "missing")
-            else:
+            elif personal_project_selected():
                 inspect_gcp_order_source(Source(directory, run_id, direct=True, personal_read_quota=True))
                 result.update(readback_passed=True, ready_to_attempt=True)
+            else:
+                result.update(readback_passed=False, ready_to_attempt=False, error_type="ValueError",
+                              reason="gcp_personal_project_required")
         except (BotoCoreError, ClientError, OSError, RuntimeError, SubprocessError, ValueError, KeyError) as error:
             result.update(readback_passed=False, ready_to_attempt=False, error_type=type(error).__name__)
     return findings

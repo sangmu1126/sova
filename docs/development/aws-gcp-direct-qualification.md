@@ -149,7 +149,7 @@ python tests/qualification_native_postgres.py \
 
 위 명령에 `--intake-cloud-preflight-only`를 추가하면 양쪽 계정·프로젝트, 이미지, 시험 자원의 기존 등록 여부와 AWS 접속 역할을 읽는다. 로컬 DB와 두 클라우드 자원을 시작하기 전에 종료한다. 실부하 모드에서도 양쪽 읽기 결과가 준비 조건을 충족해야 다음 단계로 넘어간다. 기존 EC2 Instance Connect 서비스 역할이 없으면 중단한다. 해당 계정의 임시 역할 사용이 승인된 별도 시험에는 `--journey-allow-temporary-aws-role`을 지정할 수 있다. 사전 점검에서 이 옵션을 함께 써도 역할을 만들지 않는다.
 
-`cloud_preflight_ready`는 읽기 조건을 충족해 실행을 시도할 수 있음을 뜻한다. 사전 점검 결과의 `passed`와 `qualification_issued`는 모두 거짓이다. 점검과 실제 부하에는 별도 결과 폴더를 사용한다.
+`cloud_preflight_ready`는 읽기 조건을 충족해 실행을 시도할 수 있음을 뜻한다. 사전 점검 결과의 `passed`와 `qualification_issued`는 모두 거짓이다. 점검과 실제 부하에는 별도 결과 폴더를 사용한다. GCP에 `gcp_personal_project_required`가 표시되면 승인된 개인 프로젝트를 `SOVA_GCP_TRIAL_PROJECT`에 지정한 뒤 사전 점검을 다시 실행한다. 이 경우 GCP API는 호출하지 않고 AWS의 읽기 결과는 별도로 남긴다.
 
 검증기는 쓰기 차단 중 제어 원장의 접수 기록을 읽고, 발행기별 주문 일지와 목적지 DB의 금액·영수증을 독립 조회 계정으로 대조한다. 검증자 서명은 같은 계획의 HTTPS API에 제출된다. 데이터 대조, 등록 실행 결속, 전송·완료·쓰기 정지 예산을 모두 충족해야 통과한다. 이 새 경로의 실제 AWS·GCP 실행은 미확인이다. 위의 기존 브라우저 실행과 증거를 공유하지 않는다.
 

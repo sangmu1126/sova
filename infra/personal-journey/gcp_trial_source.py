@@ -54,8 +54,12 @@ printf 'SOVA_GCP_HOSTKEY %s %s\n' 'RUN_ID' "$(awk '{print $1,$2}' "$host_key.pub
 """ + _BOOTSTRAP_READY
 
 
+def personal_project_selected():
+    return re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", PROJECT) is not None
+
+
 def cloud(*args, timeout=120, allow_missing=False, project=None):
-    if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", PROJECT):
+    if not personal_project_selected():
         raise ValueError("Set SOVA_GCP_TRIAL_PROJECT to the approved personal project ID")
     result = subprocess.run(["gcloud", *args, f"--project={project or PROJECT}", "--quiet", "--format=json"],
                             text=True, capture_output=True, timeout=timeout)

@@ -9,15 +9,17 @@ from qualification_workspace_cloud import (
 )
 
 
-@pytest.mark.parametrize(("source", "target", "allow_temporary", "gcp_error", "aws_mode"), [
-    ("aws", "gcp", False, False, "missing"),
-    ("gcp", "aws", True, False, "temporary_requested"),
-    ("gcp", "aws", True, True, "temporary_requested"),
+@pytest.mark.parametrize(("source", "target", "allow_temporary", "gcp_state", "aws_mode"), [
+    ("aws", "gcp", False, "ready", "missing"),
+    ("gcp", "aws", True, "ready", "temporary_requested"),
+    ("gcp", "aws", True, "unavailable", "temporary_requested"),
+    ("aws", "gcp", False, "unselected", "missing"),
 ])
-def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, source, target, allow_temporary, gcp_error, aws_mode):
+def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, source, target, allow_temporary, gcp_state, aws_mode):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "infra/personal-journey"))
     import aws_native_trial
     import gcp_native_trial
+    import gcp_trial_source
 
     observed = []
 
@@ -41,7 +43,7 @@ def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, sourc
 
         def preflight(self):
             observed.append("gcp-project")
-            if gcp_error:
+            if gcp_state == "unavailable":
                 raise RuntimeError("Private provider response")
 
     def image(*args, project):
@@ -51,16 +53,22 @@ def test_cloud_pair_preflight_only_reads_both_sides(tmp_path, monkeypatch, sourc
     monkeypatch.setattr(aws_native_trial, "AWSPeer", AWS)
     monkeypatch.setattr(gcp_native_trial, "Source", GCP)
     monkeypatch.setattr(gcp_native_trial, "cloud", image)
+    monkeypatch.setattr(gcp_trial_source, "PROJECT", "" if gcp_state == "unselected" else "personal-fixture")
     providers = {"source": source, "target": target}
     findings = preflight_workspace_cloud_pair(tmp_path, providers, allow_temporary_aws_role=allow_temporary)
     results = {entry["provider"]: entry for entry in findings.values()}
     assert results["aws"] == {"provider": "aws", "access_role": aws_mode, "readback_passed": True,
                               "ready_to_attempt": allow_temporary}
-    expected_gcp = {"provider": "gcp", "readback_passed": not gcp_error, "ready_to_attempt": not gcp_error}
-    if gcp_error:
+    expected_gcp = {"provider": "gcp", "readback_passed": gcp_state == "ready", "ready_to_attempt": gcp_state == "ready"}
+    expected_reads = ["aws-image"]
+    if gcp_state == "unselected":
+        expected_gcp.update(error_type="ValueError", reason="gcp_personal_project_required")
+    else:
+        expected_reads.append("gcp-project")
+    if gcp_state == "unavailable":
         expected_gcp["error_type"] = "RuntimeError"
     assert results["gcp"] == expected_gcp
-    assert sorted(observed) == ["aws-image", "gcp-project"]
+    assert sorted(observed) == expected_reads
     assert not list(tmp_path.iterdir())
 
 
