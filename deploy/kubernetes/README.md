@@ -2,6 +2,8 @@
 
 control plane은 이미지 하나(`deploy/service/Dockerfile`)를 세 가지 명령으로 실행한다.
 
+쓰기 정지나 물리 복구 중에도 주문을 별도 DB에 접수하는 배포는 [Kubernetes 주문 접수 배포](order-intake/README.md)에 있다.
+
 | 명령 | Kubernetes 객체 | 하는 일 |
 |---|---|---|
 | `sova-service migrate` | Job `sova-migrate` | 스키마 적용과 runtime role 권한 부여. 스키마 소유자 계정으로 실행 |

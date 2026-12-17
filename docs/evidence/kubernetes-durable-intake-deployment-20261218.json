@@ -1,0 +1,41 @@
+{
+  "accepted_after_promotion_before_route_transfer": 1,
+  "accepted_during_database_unavailability": 2,
+  "accepted_orders_deferred_before_route_transfer": true,
+  "actual_promotion_dispatches": 1,
+  "all_buffered_receipts_confirmed_over_https": true,
+  "buffered_orders_confirmed_on_target": 3,
+  "database_readiness_roles_separated": true,
+  "duplicate_acceptance_and_amount_conflict_verified": true,
+  "duplicate_acknowledged_without_new_mutation": true,
+  "elapsed_seconds_from_wal_observation": 58.484,
+  "fenced_before_dispatch": true,
+  "first_message_acknowledged": true,
+  "https_route_transferred": true,
+  "independent_gateway_readback": true,
+  "maximum_observed_intake_response_ms": 59.605,
+  "namespace_cleanup": true,
+  "natural_retirement_without_database_clock_override": true,
+  "network_policy_gateway_upstream_denied": true,
+  "observer_signed_evidence": 2,
+  "original_and_new_orders_preserved_without_duplicates": true,
+  "original_timeline": 1,
+  "packaged_direct_write_route_absent": true,
+  "packaged_observer_ready": true,
+  "packaged_private_files_verified": true,
+  "packaged_rendered_manifest_sha256": "0ce17e4abc95471e758eca28add8db2636beb4dc5fcbf8774302d22f2fa4b5f8",
+  "packaged_service_tls_verified": true,
+  "postgresql_physically_promoted": true,
+  "promoted_timeline": 2,
+  "recovered_original_effect": true,
+  "recovery_epochs": [
+    2,
+    3
+  ],
+  "sqs_implementation": "Moto HTTP emulator",
+  "worker_exit_codes": [
+    0,
+    75,
+    75
+  ]
+}

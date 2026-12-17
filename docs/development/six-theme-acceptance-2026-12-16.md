@@ -1231,3 +1231,17 @@ Sova `dbadf95a6ce704d34d9c3221fa0474784f066893`와 Security `27e6e85514a7cbb3e43
 큐에는 로컬 Moto HTTP 에뮬레이터를 사용했다. EC2 상태는 실제 출발지 PostgreSQL의 종료와 연결 거부에 결속한 시험 응답이었다. 고객 환경의 외부 접수기 장애나 실제 AWS 큐·권한은 별도 인수가 필요하다. 전용 네임스페이스·노드·이미지 태그를 회수했고 새 클라우드 자원은 없다.
 
 시험 이미지 digest는 `sha256:76271be27129660cd72e4cfeb9622253d172f8182ddc9b17e4e1e62b49964685`다. 실행 요약과 정리 확인의 SHA-256은 각각 `d1bb8b42d12651103a62c9ceb3aa2683400e0bfdc7fc11965381382015f0c5b2`, `9b085c730978d148ca741ab2bb221df499cbb510be98b553d34889bbce9a9c75`다. 원본 스크립트·출력은 로컬 `local-dev-records/`에 보존했다. [실행 결과 JSON](../evidence/physical-recovery-dispatcher-loss-20261218.json)
+
+### 12월 18일 · Kubernetes 접수기와 집행기 배포
+
+`5d78189f`는 접수 전용 HTTPS 리스너와 집행 역할의 읽기 전용 준비 검사를 추가했다. `a1d5acce`는 별도 Deployment·Secret·ClusterIP·기본 차단 NetworkPolicy를 묶었고, `76b1e5f4`는 초기 컨테이너가 한 Secret 세대에서 비밀 파일을 복사하도록 했다. 업무 API 토큰은 집행기에만 둔다. 접수기는 고객 토큰과 등록한 고객 ID로 주문·접수증 API를 연다. [배포 입력과 연결 범위](../../deploy/kubernetes/order-intake/README.md)
+
+| 검증 경계 | 실제 로컬 실행 |
+| --- | --- |
+| 서비스와 준비 확인 | ARM64 kind에 패키지를 적용했다. ClusterIP의 전체 DNS 이름으로 인증서를 검증하고 HTTPS 준비 응답을 확인했다. 접수 역할·집행 역할·읽기 전용 역할을 실제 TLS PostgreSQL에서 확인했고, 각 준비 검사는 지정한 역할에서만 성공했다. |
+| 자격과 연결 | 두 컨테이너가 각자 필요한 파일만 UID `10001`의 `0600` 사본으로 읽었다. Kubernetes 서비스 계정 토큰은 마운트되지 않았다. 접수기에 직접 주문 쓰기를 요청하자 `404`였다. 시험 정책에서 접수기의 업무 앱 TCP 연결은 실패했고 집행기의 업무 호출은 성공했다. |
+| 원본 종료와 목적지 복구 | 직접 업무 경로가 `503`인 동안 두 건, 목적지 승격 뒤 경로 전환 전에 한 건을 접수했다. 세 건을 목적지에서 확정했고, 접수기 Deployment를 롤아웃한 뒤 같은 접수증과 영수증을 읽었다. 목적지의 주문·작업·영수증 행에 중복이 없었다. |
+
+이 실행은 로컬 kind·PostgreSQL과 Moto 큐를 사용했다. EC2 상태는 실제 출발지 DB 종료에 결속한 시험 응답이다. 고객 네임스페이스의 인증서, 방화벽·CNI, 접수 DB의 가용성은 현장에서 검증해야 한다. 관련 단위 시험 62개와 Ruff를 통과했고, 전용 네임스페이스·kind 노드·이미지 태그는 모두 회수했다. 신규 클라우드 자원은 없다.
+
+Sova `a1d5accec85dbbbb78079ec7efd4f9777b67d402`에서 만든 시험 이미지 digest는 `sha256:5aba6e0704a842d291d55d08412f921dd4120685b31e32d518dc24d8f94449c6`다. 적용한 매니페스트의 SHA-256 `0ce17e4abc95471e758eca28add8db2636beb4dc5fcbf8774302d22f2fa4b5f8`을 `76b1e5f49d96f6f50addbfc8d496b00c4fcbe5ca`에서 다시 렌더링해 일치함을 확인했다. 실행 결과의 SHA-256은 `7388390039ef55d7fb715d8f78d402dd10ea38ba698d888250f0e2214922956b`다. [실행 결과 JSON](../evidence/kubernetes-durable-intake-deployment-20261218.json)
