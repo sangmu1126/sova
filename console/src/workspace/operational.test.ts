@@ -10,7 +10,11 @@ import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
 import { CloudOperations } from "./CloudOperations";
 import { DirectCloudPanel } from "./DirectCloudPanel";
-import { checkOrderQueue, OrderQueue } from "./OrderQueue";
+import {
+  checkOrderQueue,
+  OrderQueue,
+  orderQueueRefreshDelay,
+} from "./OrderQueue";
 
 it("keeps order queue counts out of expired and unverified views", () => {
   const at = Date.parse("2026-12-15T00:00:00Z");
@@ -42,6 +46,18 @@ it("keeps order queue counts out of expired and unverified views", () => {
   expect(expired).toContain("유효 기간 만료");
   expect(expired).not.toContain("31건");
   expect(expired).not.toContain("대체 저장소 조회");
+  const unavailable = checkOrderQueue({ ...scope, state: "unavailable" });
+  expect(
+    renderToStaticMarkup(
+      createElement(OrderQueue, { data: unavailable, tick: at }),
+    ),
+  ).not.toContain("31건");
+  expect(orderQueueRefreshDelay(valid, at)).toBe(5000);
+  expect(orderQueueRefreshDelay(valid, at + 4900)).toBe(2000);
+  expect(orderQueueRefreshDelay(unavailable, at)).toBe(5000);
+  expect(
+    orderQueueRefreshDelay(checkOrderQueue({ ...scope, state: "expired" }), at),
+  ).toBe(15000);
   expect(() => checkOrderQueue({ ...valid, query_route: "unknown" })).toThrow();
   expect(() =>
     checkOrderQueue({ ...scope, ...counts, state: "unavailable" }),

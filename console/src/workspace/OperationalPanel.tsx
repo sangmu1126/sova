@@ -18,7 +18,11 @@ import { checkWorkloadHealth, WorkloadHealth } from "./WorkloadHealth";
 import type { WorkloadHealthFrame } from "./WorkloadHealth";
 import { checkPrometheusSamples, PrometheusSamples } from "./PrometheusSamples";
 import type { PrometheusSamplesFrame } from "./PrometheusSamples";
-import { checkOrderQueue, OrderQueue } from "./OrderQueue";
+import {
+  checkOrderQueue,
+  OrderQueue,
+  orderQueueRefreshDelay,
+} from "./OrderQueue";
 import type { OrderQueueFrame } from "./OrderQueue";
 import { ProgramReadiness } from "../components/ProgramReadiness";
 
@@ -228,10 +232,11 @@ export function OperationalPanel({
           }
           if (result.cost_comparison?.placement_review?.status === "candidate")
             delay = Math.min(delay, 7000);
-          if (result.order_intake?.state === "observed") {
-            const expiry = Date.parse(result.order_intake.valid_until);
-            delay = Math.min(delay, Math.max(2000, expiry - current));
-          }
+          if (result.order_intake)
+            delay = Math.min(
+              delay,
+              orderQueueRefreshDelay(result.order_intake, current),
+            );
         }
       } catch {
         if (active) {

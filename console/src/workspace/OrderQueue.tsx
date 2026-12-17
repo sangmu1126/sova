@@ -25,6 +25,12 @@ export type OrderQueueFrame = ObservationScope &
       }
   );
 
+export function orderQueueRefreshDelay(data: OrderQueueFrame, current: number) {
+  if (data.state === "observed")
+    return Math.max(2000, Date.parse(data.valid_until) - current);
+  return data.state === "unavailable" ? 5000 : 15000;
+}
+
 export function checkOrderQueue(raw: unknown): OrderQueueFrame {
   const frame = raw as OrderQueueFrame;
   if (
