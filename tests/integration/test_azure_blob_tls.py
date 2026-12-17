@@ -16,11 +16,11 @@ import pytest
 
 from qualification_postgres import certificates
 from sova.adapters.azure_arm_inventory import ARM_SCOPE, BLOB_SCOPE, AzureArmBinding, AzureResourceKind
-from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, _list_blob_versions
+from sova.adapters.azure_blob_inventory import AzureBlobInventoryBinding, _list_blob_versions, inventory_azure_blob
 from sova.adapters.azure_blob_prefix_verification import verify_azure_blob_prefix
 from sova.adapters.azure_blob_verification import AzureBlobReadBinding, _read_version
 from sova.adapters.private_https import registered_tls
-from sova.domain.contracts import ResourceScope, canonical_json
+from sova.domain.contracts import ContractError, ResourceScope, canonical_json
 
 
 class JsonStream(httpx.AsyncByteStream):
@@ -56,6 +56,7 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
     requests = []
     versioned = AzureBlobInventoryBinding(account, "archive", "files/", 4, binding.ca_sha256)
     inventory_queries = []
+    drift_since = None
 
     class BlobPeer(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -64,7 +65,9 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
             if url.path == "/archive" and query.get("comp") == ["list"]:
                 inventory_queries.append((self.headers["host"], self.headers["authorization"], query))
                 marker = query.get("marker", [""])[0]
-                row = (f'<Blob><Name>{binding.blob}</Name><VersionId>{binding.version_id}</VersionId>'
+                changed = drift_since is not None and len(inventory_queries) > drift_since + 2
+                version = "2026-12-15T01:02:03.0000000Z" if changed else binding.version_id
+                row = (f'<Blob><Name>{binding.blob}</Name><VersionId>{version}</VersionId>'
                        f'<IsCurrentVersion>true</IsCurrentVersion><Properties><Content-Length>{binding.size}</Content-Length>'
                        '<Etag>0xBEEF</Etag><BlobType>BlockBlob</BlobType></Properties></Blob>')
                 page = (f'<EnumerationResults ServiceEndpoint="https://{host}/" ContainerName="archive">'
@@ -146,13 +149,19 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
 
             manifest = {"version": 1, "tenant_id": "tenant", "application_id": "app", "environment_id": "onprem", "prefix": "files/",
                         "objects": [{"blob": binding.blob, "size": binding.size, "content_sha256": binding.content_sha256}]}
-            paired = verify_azure_blob_prefix("auditor", versioned, manifest, sha256(canonical_json(manifest).encode()).hexdigest(),
-                arm_credential=token(ARM_SCOPE, "a"), blob_credential=token(BLOB_SCOPE, "b"), ca_file=ca,
+            options = dict(arm_credential=token(ARM_SCOPE, "a"), blob_credential=token(BLOB_SCOPE, "b"), ca_file=ca,
                 authorize=lambda actor, registered: actor == "auditor" and registered == versioned,
                 clock=lambda: now, inventory_transport=httpx.MockTransport(read_management),
                 blob_transport=LoopbackTransport(verify=client_tls))
+            paired = verify_azure_blob_prefix("auditor", versioned, manifest, sha256(canonical_json(manifest).encode()).hexdigest(),
+                                              **options)
             assert (paired["objects_verified"], paired["bytes_verified"], paired["authorizes_execution"]) == (1, len(content), False)
             assert set(paths) == {account.resource_id, account.blob_service_id, account.private_endpoint_id}
+            inventory = inventory_azure_blob("auditor", versioned, **options)
+            assert inventory["versions"] == result
+            drift_since = len(inventory_queries)
+            with pytest.raises(ContractError, match="versions changed during inventory collection"):
+                inventory_azure_blob("auditor", versioned, **options)
             with pytest.raises(httpx.ConnectError):
                 verify(binding, other_ca)
             bad_tls = registered_tls(other_ca, sha256(other_ca.read_bytes()).hexdigest())
@@ -167,5 +176,5 @@ def test_reads_the_pinned_version_over_tls_and_rejects_other_tls_peers(tmp_path,
             thread.join(5)
     assert requests == [(host, "Bearer " + "b" * 32, binding.etag, "/archive/files/example.txt",
                          {"versionid": [binding.version_id]})] * 2
-    assert [(query["prefix"], query.get("marker")) for _, _, query in inventory_queries] == [(["files/"], None), (["files/"], ["m-1"])] * 3
+    assert [(query["prefix"], query.get("marker")) for _, _, query in inventory_queries] == [(["files/"], None), (["files/"], ["m-1"])] * 7
     assert all(name == host and token == "Bearer " + "b" * 32 for name, token, _ in inventory_queries)

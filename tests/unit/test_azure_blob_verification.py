@@ -151,11 +151,29 @@ def test_private_blob_inventory_walks_the_same_prefix_and_preserves_old_versions
 
     verify, reads, tokens = collect(registered_blob, now, listing=reply)
     manifest = verify()
-    assert pages == ["", "m+=/"] and reads.count("blob") == 2 and tokens == [ARM_SCOPE, BLOB_SCOPE, ARM_SCOPE]
+    assert pages == ["", "m+=/"] * 2 and reads.count("blob") == 4 and tokens == [ARM_SCOPE, BLOB_SCOPE, ARM_SCOPE]
     assert [row["current"] for row in manifest["versions"]] == [False, True]
     assert manifest["versions"][0]["etag"] == '"0xBEEF"'
     assert manifest["versions_sha256"] == sha256(canonical_json({"versions": manifest["versions"]}).encode()).hexdigest()
     assert manifest["authorizes_execution"] is False
+
+
+def test_private_blob_inventory_refuses_mutation_between_traversals(registered_blob, now):
+    observed = []
+
+    def reply(request):
+        marker = request.url.params.get("marker", "")
+        observed.append(marker)
+        if marker:
+            old_version = "2026-12-13T01:02:03.0000000Z"
+            return httpx.Response(200, stream=Chunks(_version_page(marker, "", 4, current=False, version=old_version)))
+        current_version = "2026-12-14T01:02:03.0000000Z" if len(observed) == 1 else "2026-12-15T01:02:03.0000000Z"
+        return httpx.Response(200, stream=Chunks(_version_page("", "next-page", 5, version=current_version)))
+
+    verify, _, _ = collect(registered_blob, now, listing=reply)
+    with pytest.raises(ContractError, match="versions changed during inventory collection"):
+        verify()
+    assert observed == ["", "next-page"] * 2
 
 
 @pytest.mark.parametrize("scenario", ["foreign-prefix", "foreign-container", "duplicate", "cycle", "dtd", "redirect", "lost-authorization"])

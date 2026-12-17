@@ -208,7 +208,7 @@ Azure ARM의 합성 응답으로 이 동작을 확인했다. Azure 인벤토리�
 
 #### Azure Blob 경로의 버전 목록과 업무 파일 대조
 
-`sova inventory-azure-blob-versions`는 `version: 1`, `arm`, `container`, `/`로 끝나는 `prefix`, `max_versions`, `ca_sha256`이 있는 등록을 사용한다. 기존 Azure 관리 조회와 Blob 읽기 자격을 분리한다. 등록한 사설 주소에 연결하고 해당 Storage Account의 TLS 이름을 확인한다. 최대 1,024개의 버전을 요청한 경로에서 조회한다. 페이지마다 등록과 요청 범위, 이전 표시, 중복 버전을 검사한다. 파일 이름·버전·크기·ETag는 `--output`에 지정한 소유자 전용 파일에 저장하며 명령 결과에는 건수와 해시만 표시한다. [Azure Blob 목록 API](https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs)
+`sova inventory-azure-blob-versions`는 `version: 1`, `arm`, `container`, `/`로 끝나는 `prefix`, `max_versions`, `ca_sha256`이 있는 등록을 사용한다. 기존 Azure 관리 조회와 Blob 읽기 자격을 분리한다. 등록한 사설 주소에 연결하고 해당 Storage Account의 TLS 이름을 확인한다. 최대 1,024개의 버전을 요청한 경로에서 조회한다. 페이지마다 등록과 요청 범위, 이전 표시, 중복 버전을 검사한다. 전체 목록을 같은 시간·권한 한도에서 두 번 읽고 이름·버전·크기·ETag·현재 버전 표시가 일치할 때만 소유자 전용 `--output` 파일을 발행한다. 명령 결과에는 건수와 해시가 표시된다. 두 번의 읽기 사이에 관측한 변경을 차단하며, 업무 전환에는 별도로 쓰기 차단과 현재 바이트 대조가 필요하다. [Azure Blob 목록 API](https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs)
 
 `sova compare-azure-blob-prefix`는 같은 등록에 `source_manifest_sha256`을 추가한다. `--source-manifest`에는 `version: 1`, `tenant_id`, `application_id`, `environment_id`, `prefix`, `objects`를 넣는다. 각 객체는 `blob`, `size`, `content_sha256`을 포함한다. 별도 출발 환경에서 측정한 파일 32개·총 32MiB까지를 대조한다. 목적지의 현재 객체 이름과 크기를 비교하고 정확한 Blob 버전과 ETag로 바이트를 읽은 뒤, 버전 목록을 다시 읽는다. 초과·변경·누락·권한 회수를 확인하면 결과를 발행하지 않는다. 목록의 보존 버전은 인벤토리에 포함한다. 실제 바이트 대조는 현재 파일을 대상으로 한다. [Azure Blob 버전 읽기 API](https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob)
 

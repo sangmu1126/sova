@@ -147,7 +147,12 @@ def inventory_azure_blob(actor, binding, *, arm_credential, blob_credential, ca_
         raise ContractError("Typed Azure Blob inventory registration required")
 
     async def read(token, tls, _now, budget, transport, require_current):
-        return await _list_blob_versions(binding, token, tls, budget, transport, require_current)
+        async with asyncio.timeout(budget):
+            first = await _list_blob_versions(binding, token, tls, budget, transport, require_current)
+            confirmed = await _list_blob_versions(binding, token, tls, budget, transport, require_current)
+            if first != confirmed:
+                raise ContractError("Azure Blob versions changed during inventory collection")
+            return confirmed
 
     rows, facts, finished, valid_until = observe_blob_data(actor, binding, read, arm_credential=arm_credential,
         blob_credential=blob_credential, ca_file=ca_file, authorize=authorize, clock=clock,
