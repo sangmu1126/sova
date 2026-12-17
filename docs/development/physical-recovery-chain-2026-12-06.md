@@ -32,3 +32,5 @@
 원본 결과 파일의 SHA-256은 `01d4adb9e3132ebd32d52f93fdf8395cccf66f61410661e7c20b1567c64c1087`이다. 전용 실행 스크립트와 TLS 시험 설정은 작업공간의 `local-dev-records/sova-recovery-chain-20261206/`에 보존했다. [결과 JSON](../evidence/physical-recovery-chain-20261206.json)
 
 후속 실행에서는 실제 AWS EC2·SQS와 같은 Kubernetes 작업자·독립 관측자·HTTPS 진입점을 하나의 시험으로 연결했다. 이전 실행권의 자연 만료와 실제 큐 재전달까지 포함했다. [개인 AWS 통합 검증](physical-recovery-chain-aws-2026-12-06.md)
+
+12월 18일의 로컬 후속 실행에서는 별도 TLS 접수 DB와 실제 접수기·집행기를 추가했다. 직접 주문 경로가 `503`인 동안 주문을 접수했고, 목적지 전환 뒤 대기 주문 세 건의 확정 영수증과 목적지 DB 행을 대조했다. [물리 복구 중 주문 접수와 목적지 확정](six-theme-acceptance-2026-12-16.md#12월-18일--물리-복구-중-주문-접수와-목적지-확정)
