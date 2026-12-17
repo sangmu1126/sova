@@ -306,6 +306,7 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
                 release.set()
         timing = workload.result()[0]["cutover-000"]
         assert timing["first_upload_delay_ms"] is not None and len(sent) == 1
+        assert 0 <= timing["wake_to_launch_ms"] <= timing["first_journal_wake_to_enqueue_ms"] + .000001
         stages = (timing["first_journal_queue_ms"], timing["first_journal_transaction_wall_ms"],
                   timing["first_journal_resume_ms"])
         assert all(stage >= 0 for stage in stages)

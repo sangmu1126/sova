@@ -291,6 +291,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             sent_ns = None
             first_journal_commit_ms = None
             first_journal_thread_cpu_ms = None
+            first_journal_wake_to_enqueue_ms = None
             first_journal_queue_ms = None
             first_journal_transaction_wall_ms = None
             first_journal_before_commit_ms = None
@@ -348,6 +349,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 if journal is not None:
                     if attempt == 0:
                         queued_ns = time.monotonic_ns()
+                        if journal_worker is not None:
+                            first_journal_wake_to_enqueue_ms = (queued_ns - round(awake * 1_000_000_000)) / 1_000_000
                         (attempt_id, began_ns, boundary_ns, committed_ns, first_journal_thread_cpu_ms,
                          first_journal_commit_thread_cpu_ms) = await journal_call(begin_first_attempt)
                         resumed_ns = time.monotonic_ns()
@@ -423,6 +426,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_tcp_started": tcp_at is not None,
                 "first_journal_commit_ms": first_journal_commit_ms,
                 "first_journal_thread_cpu_ms": first_journal_thread_cpu_ms,
+                "first_journal_wake_to_enqueue_ms": first_journal_wake_to_enqueue_ms,
                 "first_journal_queue_ms": first_journal_queue_ms,
                 "first_journal_transaction_wall_ms": first_journal_transaction_wall_ms,
                 "first_journal_before_commit_ms": first_journal_before_commit_ms,
