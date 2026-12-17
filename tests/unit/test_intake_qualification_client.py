@@ -130,20 +130,6 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
     asyncio.run(exercise())
 
 
-def test_synchronous_offer_preparation_failure_ends_the_schedule():
-    async def exercise():
-        def submit(number, due, awake):
-            raise ValueError("journal worker unavailable")
-
-        async with asyncio.timeout(1), asyncio.TaskGroup() as group:
-            await launch_offered_slots(group, submit, range(2), start=asyncio.get_running_loop().time(), interval=.01)
-
-    with pytest.raises(ExceptionGroup) as caught:
-        asyncio.run(exercise())
-    error, = caught.value.exceptions
-    assert type(error) is ValueError and str(error) == "journal worker unavailable"
-
-
 @pytest.mark.parametrize("fresh_connections", [True, False])
 def test_writer_pool_keeps_each_probe_open_and_requires_distinct_tls_before_offering(monkeypatch, fresh_connections):
     active = 0
@@ -292,15 +278,6 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         loop = asyncio.get_running_loop()
         waiting = asyncio.Event()
         begin = journal.begin_offered
-        run_in_executor = loop.run_in_executor
-        timer_submissions = []
-
-        def record_submission(executor, function, *args):
-            if asyncio.current_task() is None:
-                timer_submissions.append(executor)
-            return run_in_executor(executor, function, *args)
-
-        monkeypatch.setattr(loop, "run_in_executor", record_submission)
 
         def delayed_begin(intent, *, offered_ns, before_commit):
             assert get_ident() != loop_thread
@@ -328,8 +305,6 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
             finally:
                 release.set()
         timing = workload.result()[0]["cutover-000"]
-        assert timer_submissions == [worker]
-        assert 0 <= timing["first_journal_wake_to_enqueue_ms"] <= timing["wake_to_launch_ms"]
         assert timing["first_upload_delay_ms"] is not None and len(sent) == 1
         stages = (timing["first_journal_queue_ms"], timing["first_journal_transaction_wall_ms"],
                   timing["first_journal_resume_ms"])

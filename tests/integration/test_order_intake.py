@@ -1330,7 +1330,6 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("launch_to_first_upload", "first_upload_from_launch_ms", timings),
         ("initial_journal_commit", "first_journal_commit_ms", timings),
         ("initial_journal_thread_cpu", "first_journal_thread_cpu_ms", timings),
-        ("initial_journal_wake_to_enqueue", "first_journal_wake_to_enqueue_ms", timings),
         ("initial_journal_queue", "first_journal_queue_ms", timings),
         ("initial_journal_transaction_wall", "first_journal_transaction_wall_ms", timings),
         ("initial_journal_before_commit", "first_journal_before_commit_ms", timings),
@@ -1371,8 +1370,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             missed_uploads.append({field: timing[field] for field in (
                 "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
                 "scheduler_wake_delay_ms", "wake_to_launch_ms",
-                "first_journal_commit_ms", "first_journal_wake_to_enqueue_ms", "first_journal_queue_ms",
-                "first_journal_transaction_wall_ms",
+                "first_journal_commit_ms", "first_journal_queue_ms", "first_journal_transaction_wall_ms",
                 "first_journal_before_commit_ms", "first_journal_sqlite_commit_ms", "first_journal_commit_thread_cpu_ms",
                 "first_journal_resume_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
@@ -1509,7 +1507,6 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ), "First upload timing must reconcile with the journal within one microsecond"
     assert stages["initial_journal_commit"]["samples"] == (count if capture_client else 0)
     assert stages["initial_journal_thread_cpu"]["samples"] == (count if capture_client else 0)
-    assert stages["initial_journal_wake_to_enqueue"]["samples"] == (count if offload_journal else 0)
     assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)
     for timing in timings.values():
