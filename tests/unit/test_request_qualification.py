@@ -301,6 +301,9 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal, pr
         assert statements.count("COMMIT") == 1
         assert not any(statement.startswith(("SELECT clock_id,created_ns FROM requests",
                                              "SELECT clock_id,offered_ns FROM offers")) for statement in statements)
+        prechecks = ("SELECT customer,idempotency_key,amount,clock_id,created_ns FROM requests",
+                     "SELECT amount FROM requests WHERE customer=")
+        assert any(statement.startswith(prechecks) for statement in statements) == pre_recorded
         with pytest.raises(ValueError, match="only be recorded once"):
             journal.begin_offered(INTENT, offered_ns=2_000_000)
         assert journal.db.execute("PRAGMA synchronous").fetchone()[0] == 2
@@ -320,6 +323,24 @@ def test_first_offered_attempt_is_atomic_and_durable(tmp_path, exclusive_wal, pr
         assert snapshot["attempts"][0]["started_ns"] == 4_000_000
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize(("conflict", "reason"), [
+    (OrderIntent("request-1", "customer-1", "key-1", "50"), "another intent"),
+    (OrderIntent("request-2", "customer-1", "key-1", "50"), "another amount"),
+    (OrderIntent("request-2", "customer-1", "key-1", "12.50"), "another logical request"),
+])
+def test_conflicting_first_offer_leaves_the_existing_intent_unchanged(tmp_path, conflict, reason):
+    path = tmp_path / "offered.sqlite"
+    with closing(RequestJournal.create(path, run_id="r", tenant_id="t", profile_digest="a" * 64,
+                                       capture_uploads=True)) as journal:
+        journal.request(INTENT)
+        before = journal.snapshot()
+        with pytest.raises(ValueError, match=reason):
+            journal.begin_offered(conflict, offered_ns=0)
+        assert journal.snapshot() == before
+        journal.begin_offered(INTENT, offered_ns=0)
+        assert len(journal.snapshot()["attempts"]) == 1
 
 
 @pytest.mark.parametrize("defer_checkpoint", [False, True])

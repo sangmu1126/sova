@@ -264,9 +264,12 @@ class RequestJournal:
         with self.db:
             self._record_offer(intent, offered_ns)
 
-    def _record_offer(self, intent, offered_ns):
+    def _validate_offer_time(self, offered_ns):
         if not self.captures_uploads or type(offered_ns) is not int or not 0 <= offered_ns < 2**63:
             raise ValueError("A bounded local offer timestamp requires an upload journal")
+
+    def _record_offer(self, intent, offered_ns):
+        self._validate_offer_time(offered_ns)
         created_ns, request_clock = self._record_request(intent)
         inserted = self.db.execute("""INSERT INTO offers (request_id,clock_id,offered_ns)
             SELECT :request_id,:request_clock,:offered_ns WHERE :request_clock=:active_clock
@@ -281,8 +284,19 @@ class RequestJournal:
 
     def begin_offered(self, intent, *, offered_ns):
         """Commit the offer, intent and first attempt together before sending."""
+        self._validate_offer_time(offered_ns)
+        if not isinstance(intent, OrderIntent):
+            raise ValueError("A typed order intent is required")
         with self.db:
-            created_ns = self._record_offer(intent, offered_ns)
+            created_ns = self._now()
+            new_request = self.db.execute("""INSERT INTO requests VALUES (?,?,?,?,?,?)
+                ON CONFLICT DO NOTHING""", (intent.request_id, intent.customer, intent.idempotency_key,
+                                              intent.amount, self.clock_id, created_ns)).rowcount == 1
+            if new_request:
+                # With foreign keys enabled, a new request has no existing offer or attempt.
+                self.db.execute("INSERT INTO offers VALUES (?,?,?)", (intent.request_id, self.clock_id, offered_ns))
+            else:
+                created_ns = self._record_offer(intent, offered_ns)
             start = self._now()
             if offered_ns > start:
                 raise ValueError("A submission must follow its registered offer in the original clock domain")
