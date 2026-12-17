@@ -171,7 +171,15 @@ async def launch_offered_slots(tasks, submit, slots, *, start, interval):
         if awake < due:
             timer = loop.call_at(due, offer, number, due)
             return
-        tasks.create_task(submit(number, due, awake))
+        pending = None
+        try:
+            pending = submit(number, due, awake)
+            tasks.create_task(pending)
+        except Exception as error:
+            if pending is not None:
+                pending.close()
+            offered.set_exception(error)
+            return
         following = next(numbers, None)
         if following is None:
             offered.set_result(None)
@@ -278,11 +286,27 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             queue.put_nowait((key, order, future))
             return await future
 
-        async def user_order(number, offered_at, awake):
+        def begin_first_attempt(intent, offered_ns):
+            boundary_ns = None
+            boundary_cpu_ns = None
+
+            def measure_commit_boundary():
+                nonlocal boundary_ns, boundary_cpu_ns
+                boundary_ns = time.monotonic_ns()
+                boundary_cpu_ns = time.thread_time_ns()
+
+            started_ns = time.monotonic_ns()
+            started_cpu_ns = time.thread_time_ns()
+            attempt_id = journal.begin_offered(intent, offered_ns=offered_ns, before_commit=measure_commit_boundary)
+            committed_ns = time.monotonic_ns()
+            committed_cpu_ns = time.thread_time_ns()
+            return (attempt_id, started_ns, boundary_ns, committed_ns,
+                    (committed_cpu_ns - started_cpu_ns) / 1_000_000,
+                    (committed_cpu_ns - boundary_cpu_ns) / 1_000_000)
+
+        async def user_order(number, offered_at, awake, key, intent, offered_ns, staged_attempt):
             nonlocal writer_calls_in_progress
             started = loop.time()
-            offered_ns = round(offered_at * 1_000_000_000)
-            key = f"cutover-{number:03d}"
             statuses, refused = [], []
             admitted = None
             first_attempt_events = {}
@@ -291,15 +315,13 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             sent_ns = None
             first_journal_commit_ms = None
             first_journal_thread_cpu_ms = None
+            first_journal_wake_to_enqueue_ms = None
             first_journal_queue_ms = None
             first_journal_transaction_wall_ms = None
             first_journal_before_commit_ms = None
             first_journal_sqlite_commit_ms = None
             first_journal_commit_thread_cpu_ms = None
             first_journal_resume_ms = None
-            if journal is not None:
-                intent = OrderIntent(key, "load-test", key, "12.34")
-
             async def trace_first_attempt(event, _details):
                 nonlocal sent_ns
                 if stage := FIRST_ATTEMPT_EVENTS.get(event):
@@ -325,31 +347,19 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 await journal_call(journal.finish, attempt_id, status=status, error=error,
                                    receipt=receipt, upload_sent_ns=upload)
 
-            def begin_first_attempt():
-                boundary_ns = None
-                boundary_cpu_ns = None
-
-                def measure_commit_boundary():
-                    nonlocal boundary_ns, boundary_cpu_ns
-                    boundary_ns = time.monotonic_ns()
-                    boundary_cpu_ns = time.thread_time_ns()
-
-                started_ns = time.monotonic_ns()
-                started_cpu_ns = time.thread_time_ns()
-                attempt_id = journal.begin_offered(intent, offered_ns=offered_ns, before_commit=measure_commit_boundary)
-                committed_ns = time.monotonic_ns()
-                committed_cpu_ns = time.thread_time_ns()
-                return (attempt_id, started_ns, boundary_ns, committed_ns,
-                        (committed_cpu_ns - started_cpu_ns) / 1_000_000,
-                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000)
-
             for attempt in range(3):
                 attempt_id = None
                 if journal is not None:
                     if attempt == 0:
-                        queued_ns = time.monotonic_ns()
+                        if staged_attempt is None:
+                            queued_ns = time.monotonic_ns()
+                            transaction = begin_first_attempt(intent, offered_ns)
+                        else:
+                            queued_ns, pending = staged_attempt
+                            first_journal_wake_to_enqueue_ms = (queued_ns - round(awake * 1_000_000_000)) / 1_000_000
+                            transaction = await pending
                         (attempt_id, began_ns, boundary_ns, committed_ns, first_journal_thread_cpu_ms,
-                         first_journal_commit_thread_cpu_ms) = await journal_call(begin_first_attempt)
+                         first_journal_commit_thread_cpu_ms) = transaction
                         resumed_ns = time.monotonic_ns()
                         first_journal_commit_ms = (resumed_ns - queued_ns) / 1_000_000
                         first_journal_transaction_wall_ms = (committed_ns - began_ns) / 1_000_000
@@ -423,6 +433,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_tcp_started": tcp_at is not None,
                 "first_journal_commit_ms": first_journal_commit_ms,
                 "first_journal_thread_cpu_ms": first_journal_thread_cpu_ms,
+                "first_journal_wake_to_enqueue_ms": first_journal_wake_to_enqueue_ms,
                 "first_journal_queue_ms": first_journal_queue_ms,
                 "first_journal_transaction_wall_ms": first_journal_transaction_wall_ms,
                 "first_journal_before_commit_ms": first_journal_before_commit_ms,
@@ -448,7 +459,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 timing["event_loop_gc_after_launch_ms"] = collection_overlap(launched_ns, sent_ns)
             timings[key] = timing
             if admitted is None:
-                return key, None
+                return None
 
             acknowledged = loop.time()
             accepted()
@@ -492,12 +503,12 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     timing["unavailable_status_polls"] = unavailable_polls
                     if report["state"] == "confirmed":
                         confirmed(report)
-                    return key, report
+                    return report
                 unavailable_polls += 1
                 failed_polls += 1
                 pause = max(retry, 2 ** min(failed_polls, 2)) + (number % 11) / 50
             timing["unavailable_status_polls"] = unavailable_polls
-            return key, None
+            return None
 
         if prewarm_writer_pool:
             handshakes = 0
@@ -530,17 +541,30 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         start = await synchronize_start() if synchronize_start is not None else loop.time()
         final = {}
 
-        async def complete_order(number, offered_at, awake):
-            key, result = await user_order(number, offered_at, awake)
-            if result is not None:
-                final[key] = result
+        def schedule_order(number, offered_at, awake):
+            key = f"cutover-{number:03d}"
+            offered_ns = round(offered_at * 1_000_000_000)
+            intent = OrderIntent(key, "load-test", key, "12.34") if journal is not None else None
+            staged_attempt = None
+            if intent is not None and journal_worker is not None:
+                # Queue the durable offer on the timer turn. HTTPS still waits for commit.
+                queued_ns = time.monotonic_ns()
+                pending = loop.run_in_executor(journal_worker, begin_first_attempt, intent, offered_ns)
+                staged_attempt = queued_ns, pending
+
+            async def complete_order():
+                result = await user_order(number, offered_at, awake, key, intent, offered_ns, staged_attempt)
+                if result is not None:
+                    final[key] = result
+
+            return complete_order()
 
         batcher = asyncio.create_task(
             poll_status_batches(queue, reader, entry, headers, count_status_request, wait_ms=status_batch_wait_ms or 25),
         ) if batch_status else None
         try:
             async with asyncio.TaskGroup() as tasks:
-                await launch_offered_slots(tasks, complete_order, range(shard, count, client_count),
+                await launch_offered_slots(tasks, schedule_order, range(shard, count, client_count),
                                            start=start, interval=interval)
         finally:
             if batcher is not None:
