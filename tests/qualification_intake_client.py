@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import AsyncExitStack, closing, contextmanager, nullcontext
 import gc
 from hashlib import sha256
 import json
@@ -210,10 +210,13 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
-                         single_writer_connection=False, status_start_delay_ms=0, journal=None, collection_overlap=None):
+                         single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
+                         journal=None, collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     writer_connection_limit = 1 if single_writer_connection else 16 // client_count
+    if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
+        raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
     async with (
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=writer_connection_limit,
@@ -421,7 +424,30 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             timing["unavailable_status_polls"] = unavailable_polls
             return key, None
 
-        if prewarm_writer:
+        if prewarm_writer_pool:
+            handshakes = 0
+
+            async def trace_prewarm(event, _details):
+                nonlocal handshakes
+                if event == "connection.start_tls.complete":
+                    handshakes += 1
+
+            async with AsyncExitStack() as probes:
+                readiness = []
+                # Keep each response open until all writer leases are occupied.
+                for expected in range(1, writer_connection_limit + 1):
+                    response = await probes.enter_async_context(writer.stream(
+                        "GET", entry + "/healthz", extensions={"trace": trace_prewarm},
+                    ))
+                    connection_tokens = response.headers.get("connection", "").lower().replace(" ", "").split(",")
+                    if response.status_code != 200 or handshakes != expected or "close" in connection_tokens:
+                        raise RuntimeError("The writer pool could not establish a distinct TLS connection per probe")
+                    readiness.append(response)
+                for response in readiness:
+                    await response.aread()
+                    if response.json() != {"status": "ok"}:
+                        raise RuntimeError("A prewarmed writer probe did not report ready")
+        elif prewarm_writer:
             # This read uses the writer's existing connection limit and no order data.
             readiness = await writer.get(entry + "/healthz")
             if readiness.status_code != 200 or readiness.json() != {"status": "ok"}:

@@ -1,6 +1,7 @@
 """Keep HTTP attempt counts independent from pending-order waiters."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 
@@ -107,6 +108,52 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
                    for number, due, awake, launched in rows)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("fresh_connections", [True, False])
+def test_writer_pool_keeps_each_probe_open_and_requires_distinct_tls_before_offering(monkeypatch, fresh_connections):
+    active = 0
+    peak = 0
+    offers_started = False
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        @asynccontextmanager
+        async def stream(self, method, url, *, extensions):
+            nonlocal active, peak
+            assert (method, url) == ("GET", "https://localhost/healthz")
+            active += 1
+            peak = max(peak, active)
+            try:
+                if fresh_connections or active == 1:
+                    await extensions["trace"]("connection.start_tls.complete", {})
+                yield httpx.Response(200, json={"status": "ok"})
+            finally:
+                active -= 1
+
+    async def start():
+        nonlocal offers_started
+        assert active == 0
+        offers_started = True
+        return asyncio.get_running_loop().time()
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    args = {"tls": True, "headers": {}, "count": 0, "interval": .0625, "accepted": lambda: None,
+            "confirmed": lambda _: None, "client_count": 4, "prewarm_writer": True,
+            "prewarm_writer_pool": True, "synchronize_start": start}
+    if fresh_connections:
+        assert asyncio.run(observe_intake("https://localhost", **args)) == ({}, {})
+    else:
+        with pytest.raises(RuntimeError, match="distinct TLS connection"):
+            asyncio.run(observe_intake("https://localhost", **args))
+    assert active == 0
+    assert peak == (4 if fresh_connections else 2)
+    assert offers_started is fresh_connections
 
 
 @pytest.mark.parametrize("protocol", ["http11", "http2"])
