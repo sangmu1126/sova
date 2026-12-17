@@ -1,13 +1,16 @@
 """Keep HTTP attempt counts independent from pending-order waiters."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing
 import json
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import qualification_linux_intake as linux_intake
+from sova.qualification.requests import RequestJournal
 
 from qualification_intake_client import (
     launch_offered_slots,
@@ -215,6 +218,64 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     asyncio.run(exercise())
+
+
+def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path):
+    path = tmp_path / "captured.sqlite"
+    release = Event()
+    sent = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def post(self, url, *, extensions, **kwargs):
+            # The intent and attempt must already be visible to another connection.
+            with closing(RequestJournal(path, read_only=True)) as reader:
+                assert reader.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+                assert reader.db.execute("SELECT count(*) FROM offers").fetchone()[0] == 1
+            sent.append(url)
+            await extensions["trace"]("http11.send_request_body.complete", {})
+            return httpx.Response(400, json={"error": "test refusal"})
+
+    async def exercise(worker, journal):
+        loop = asyncio.get_running_loop()
+        waiting = asyncio.Event()
+        begin = journal.begin_offered
+
+        def delayed_begin(*args, **kwargs):
+            assert get_ident() != loop_thread
+            loop.call_soon_threadsafe(waiting.set)
+            if not release.wait(2):
+                raise TimeoutError("The event loop could not run while the journal worker waited")
+            return begin(*args, **kwargs)
+
+        loop_thread = get_ident()
+        journal.begin_offered = delayed_begin
+        async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+            workload = tasks.create_task(observe_intake("https://localhost", tls=True, headers={}, count=1,
+                interval=.0625, accepted=lambda: None, confirmed=lambda _: None, journal=journal, journal_worker=worker))
+            try:
+                await waiting.wait()
+                assert sent == []
+            finally:
+                release.set()
+        timing = workload.result()[0]["cutover-000"]
+        assert timing["first_upload_delay_ms"] is not None and len(sent) == 1
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        journal = worker.submit(RequestJournal.create, path, run_id="run", tenant_id="tenant",
+                                profile_digest="a" * 64, capture_uploads=True).result()
+        try:
+            asyncio.run(exercise(worker, journal))
+            snapshot = worker.submit(journal.snapshot).result()
+        finally:
+            worker.submit(journal.close).result()
+    assert snapshot["attempts"][0]["started_ns"] <= snapshot["uploads"][0]["sent_ns"] <= snapshot["outcomes"][0]["ended_ns"]
 
 
 def test_first_posts_record_other_writer_calls_without_serializing_arrivals(monkeypatch):

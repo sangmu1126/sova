@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import deque
-from contextlib import AsyncExitStack, closing, contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from functools import partial
 import gc
 from hashlib import sha256
 import json
@@ -211,7 +213,7 @@ async def poll_status_batches(queue, reader, entry, headers, on_request):
 async def observe_intake(entry, *, tls, headers, count, interval, accepted, confirmed,
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
-                         journal=None, collection_overlap=None):
+                         journal=None, journal_worker=None, collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     writer_connection_limit = 1 if single_writer_connection else 16 // client_count
@@ -229,6 +231,11 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         timings = {}
         writer_calls_in_progress = 0
         queue = asyncio.Queue() if batch_status else None
+
+        async def journal_call(method, *args, **kwargs):
+            if journal_worker is None:
+                return method(*args, **kwargs)
+            return await loop.run_in_executor(journal_worker, partial(method, *args, **kwargs))
 
         def count_status_request(order):
             timings[order]["status_http_requests"] += 1
@@ -267,12 +274,15 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 if stage := FIRST_ATTEMPT_EVENTS.get(event):
                     if journal is not None and stage == "body_complete":
                         if sent_ns is None:
-                            sent_ns = journal.upload_timestamp()
+                            # Observe the transport event on its original clock without
+                            # waiting for the worker that owns the SQLite connection.
+                            sent_ns = (journal.upload_timestamp() if journal_worker is None
+                                       else time.monotonic_ns())
                             first_attempt_events[stage] = sent_ns / 1_000_000_000
                     else:
                         first_attempt_events.setdefault(stage, loop.time())
 
-            def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
+            async def record_response(attempt_id, kind, response, body, acceptance=None, upload=None):
                 status = response.status_code if response is not None else None
                 receipt, error = None, None
                 if status is None:
@@ -281,19 +291,23 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     receipt = _intake_receipt(body, intent, status, kind, response.headers, acceptance)
                     if receipt is None:
                         error = "invalid_receipt"
-                journal.finish(attempt_id, status=status, error=error, receipt=receipt, upload_sent_ns=upload)
+                await journal_call(journal.finish, attempt_id, status=status, error=error,
+                                   receipt=receipt, upload_sent_ns=upload)
+
+            def begin_first_attempt():
+                before_cpu = time.thread_time_ns()
+                attempt_id = journal.begin_offered(intent, offered_ns=offered_ns)
+                return attempt_id, (time.thread_time_ns() - before_cpu) / 1_000_000
 
             for attempt in range(3):
                 attempt_id = None
                 if journal is not None:
                     if attempt == 0:
                         before_commit = loop.time()
-                        before_cpu = time.thread_time_ns()
-                        attempt_id = journal.begin_offered(intent, offered_ns=offered_ns)
-                        first_journal_thread_cpu_ms = (time.thread_time_ns() - before_cpu) / 1_000_000
+                        attempt_id, first_journal_thread_cpu_ms = await journal_call(begin_first_attempt)
                         first_journal_commit_ms = elapsed_ms(before_commit, loop.time())
                     else:
-                        attempt_id = journal.begin(key)
+                        attempt_id = await journal_call(journal.begin, key)
                 try:
                     if attempt == 0:
                         writer_called_at = loop.time()
@@ -315,7 +329,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                                 body = response.json()
                             except ValueError:
                                 pass
-                        record_response(attempt_id, "submit", response, body, upload=sent_ns if attempt == 0 else None)
+                        await record_response(attempt_id, "submit", response, body, upload=sent_ns if attempt == 0 else None)
                     if response.status_code in (200, 202):
                         admitted = response
                         break
@@ -332,7 +346,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 except httpx.TransportError:
                     statuses.append(None)
                     if journal is not None:
-                        record_response(attempt_id, "submit", None, None, upload=sent_ns if attempt == 0 else None)
+                        await record_response(attempt_id, "submit", None, None, upload=sent_ns if attempt == 0 else None)
                     paused = 1
                 if attempt < 2:
                     await asyncio.sleep(paused + (number % 11) / 50)
@@ -390,18 +404,18 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             timing["status_http_requests"] = 0
             while deadline - loop.time() > pause:
                 await asyncio.sleep(pause)
-                attempt_id = journal.begin(key, kind="lookup") if journal is not None else None
+                attempt_id = await journal_call(journal.begin, key, kind="lookup") if journal is not None else None
                 try:
                     async with asyncio.timeout_at(deadline):
                         response, report = await lookup(acceptance_uri, key)
                 except TimeoutError:
                     if journal is not None:
-                        record_response(attempt_id, "lookup", None, None)
+                        await record_response(attempt_id, "lookup", None, None)
                     unavailable_polls += 1
                     break
                 if journal is not None:
-                    record_response(attempt_id, "lookup", response, report,
-                                    acceptance=acceptance_uri.removeprefix("/order-intake/"))
+                    await record_response(attempt_id, "lookup", response, report,
+                                          acceptance=acceptance_uri.removeprefix("/order-intake/"))
                 retry = retry_delay(response, 1) if response is not None else 1
                 if (type(report) is dict and report.get("idempotency_key") == key
                         and report.get("customer") == "load-test"
@@ -499,10 +513,13 @@ def main():
     cpu = config.pop("reserved_native_cpu", None)
     profile_digest = config.pop("journal_profile_digest", None)
     exclusive_wal = config.pop("exclusive_journal_wal", False)
+    offload_journal = config.pop("offload_journal", False)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
     if type(exclusive_wal) is not bool or (exclusive_wal and (profile_digest is None or clock != "native")):
         raise ValueError("Exclusive WAL requires a native upload journal")
+    if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
+        raise ValueError("Journal worker requires a native upload journal")
     if cpu is not None:
         if (clock != "native" or sys.platform != "linux" or type(cpu) is not int
                 or cpu < 0 or cpu in os.sched_getaffinity(0)):
@@ -562,21 +579,30 @@ def main():
         measure_cpu = sys.platform == "linux"
         before = linux_cpu_counters() if measure_cpu else {}
         headers = config["headers"]
-        journal = nullcontext() if profile_digest is None else closing(RequestJournal.create(
-            directory / f"client-{shard}.sqlite", run_id=headers["x-qualification-run"],
-            tenant_id=headers["x-qualification-tenant"], profile_digest=profile_digest,
-            capture_uploads=True, exclusive_wal=exclusive_wal,
-        ))
         mode = None
         collections = observe_collection_windows() if profile_digest is not None and clock == "native" else nullcontext()
-        with journal as capture, collections as collection_overlap:
-            if capture is not None:
-                mode = capture.db.execute("PRAGMA journal_mode").fetchone()[0]
+        with ExitStack() as owned_journal, collections as collection_overlap:
+            worker = capture = None
+            if profile_digest is not None:
+                create = partial(RequestJournal.create, directory / f"client-{shard}.sqlite",
+                                 run_id=headers["x-qualification-run"], tenant_id=headers["x-qualification-tenant"],
+                                 profile_digest=profile_digest, capture_uploads=True, exclusive_wal=exclusive_wal)
+                if offload_journal:
+                    worker = owned_journal.enter_context(ThreadPoolExecutor(max_workers=1))
+                    capture = worker.submit(create).result()
+                    owned_journal.callback(lambda: worker.submit(capture.close).result())
+                    mode = worker.submit(lambda: capture.db.execute("PRAGMA journal_mode").fetchone()[0]).result()
+                else:
+                    capture = create()
+                    owned_journal.callback(capture.close)
+                    mode = capture.db.execute("PRAGMA journal_mode").fetchone()[0]
                 if mode != ("wal" if exclusive_wal else "delete"):
                     raise RuntimeError("The client opened an unexpected durable journal mode")
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                            synchronize_start=synchronize_start, journal=capture,
-                                           collection_overlap=collection_overlap)
+                                           journal_worker=worker, collection_overlap=collection_overlap)
+        if offload_journal:
+            (directory / f"client-{shard}.journal-worker").touch(exist_ok=False)
         if mode is not None:
             with (directory / f"client-{shard}.journal-mode").open("x") as output:
                 output.write(mode)

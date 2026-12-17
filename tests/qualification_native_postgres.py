@@ -286,6 +286,8 @@ def main(argv=None):
                         help="Preserve private per-order journal and independent database evidence for this intake run")
     parser.add_argument("--exclusive-intake-journal-wal", action="store_true",
                         help="Compare fully synchronized exclusive WAL on dedicated native client journals")
+    parser.add_argument("--offload-intake-journal", action="store_true",
+                        help="Keep each captured client journal on a dedicated worker thread")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
@@ -377,6 +379,8 @@ def main(argv=None):
         parser.error("Client evidence capture requires the intake suite with native client processes")
     if args.exclusive_intake_journal_wal and not args.capture_intake_client_evidence:
         parser.error("Exclusive WAL requires native client evidence capture")
+    if args.offload_intake_journal and not args.capture_intake_client_evidence:
+        parser.error("Journal worker requires native client evidence capture")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
@@ -1108,6 +1112,7 @@ def main(argv=None):
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
+                             SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
@@ -1645,6 +1650,8 @@ def main(argv=None):
                     expected_execution["writer_connection_limit"] = writer_connection_limit
                 if args.prewarm_intake_writer_pool:
                     expected_execution["prewarm_writer_pool"] = True
+                if args.offload_intake_journal:
+                    expected_execution["offload_journal"] = True
                 report["intake_execution_reconciled"] = (
                     workload.get("execution") == expected_execution
                     and proof["client_processes"] == intake_clients

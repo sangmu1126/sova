@@ -895,6 +895,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     profile = os.environ.get("SOVA_TEST_INTAKE_LOAD_PROFILE", "baseline")
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
+    offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
@@ -927,6 +928,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                                "clients": [[native_cpus[shard % len(native_cpus)]] for shard in range(client_count)]}
     if capture_client and (not separate_client or linux_image or not independent):
         pytest.fail("Intake client evidence requires native independent clients and databases")
+    if offload_journal and not capture_client:
+        pytest.fail("Intake journal worker requires captured client evidence")
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
                 "customer": "load-test", "amount": "12.34"}
     client_journal_modes = []
@@ -939,6 +942,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["writer_connection_limit"] = writer_connection_limit
         if prewarm_writer_pool:
             workload["execution"]["prewarm_writer_pool"] = True
+        if offload_journal:
+            workload["execution"]["offload_journal"] = True
     if exclusive_wal:
         assert capture_client
         workload["journal_mode"] = "exclusive-wal"
@@ -1067,6 +1072,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if capture_client:
             body["journal_profile_digest"] = workload_digest
             body["exclusive_journal_wal"] = exclusive_wal
+            if offload_journal:
+                body["offload_journal"] = True
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1142,6 +1149,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                     linux_cpu_evidence.append(json.loads((events_dir / f"client-{shard}.cpu-counters").read_text()))
                 if capture_client:
                     client_journal_modes.append((events_dir / f"client-{shard}.journal-mode").read_text())
+                    if (events_dir / f"client-{shard}.journal-worker").is_file() != offload_journal:
+                        raise RuntimeError("The intake client did not prove its registered journal execution mode")
                 timings.update(shard_timings)
                 final.update(shard_final)
             return timings, final
