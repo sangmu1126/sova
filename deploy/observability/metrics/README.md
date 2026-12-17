@@ -89,6 +89,38 @@ scrape_configs:
 
 감사 조회 화면에서 대기를 표시하려면 해당 앱의 운영 읽기 등록에 `order_intake`와 `prometheus_backend`를 넣는다. `order_intake`는 `environment_id`, `run_id`, UTC `valid_until`, `max_age_seconds` 네 필드를 사용한다. 네 가지 수집 레이블은 앱 등록과 실행의 값으로 지정한다. 한 실행을 가리키는 활성 수집 대상을 하나만 둔다. 운영 읽기 모델은 등록된 사설 조회 주소와 별도 클라이언트 인증서를 사용하고 15초 안에 수집된 한 시점의 표본만 표시한다. 같은 수집의 `up`과 `scrape_duration_seconds`도 필요하다. DB 관측 시각이 수집 종료보다 1ms 넘게 뒤면 미확인으로 표시하므로 DB와 Prometheus의 시계를 동기화한다. `max_age_seconds`는 DB 관측 시각의 허용 나이이며 2~120초 범위에서 수집 간격과 요청 시간을 고려해 지정한다. 수집이 끊기거나 DB 조회 권한이 회수되면 대기 건수 대신 미확인을 표시한다. [Prometheus 수집 지표](https://prometheus.io/docs/concepts/jobs_instances/)
 
+서비스의 `SOVA_OPERATIONAL_READ_MODELS_FILE`에 아래 형식의 비공개 파일을 등록한다. 기존 읽기 모델이 있으면 해당 앱에 두 항목을 추가한다. 예시의 조회 주소, 사설 IP, CA 파일의 SHA-256, 범위와 만료 시각은 실제 등록 값으로 바꾼다. 조회 주소의 호스트명은 서버 인증서의 이름과 일치해야 한다. `certificate_file`과 `key_file`에는 조회 전용 자격을 연결한다.
+
+```json
+{
+  "version": 1,
+  "applications": [
+    {
+      "tenant_id": "registered-tenant",
+      "application_id": "orders-service",
+      "health": null,
+      "cost": null,
+      "prometheus_backend": {
+        "origin": "https://queue-query.internal:9444",
+        "network_address": "10.20.30.40",
+        "ca_file": "/private/tls/query-server-ca.pem",
+        "ca_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "certificate_file": "/private/tls/audit-client.pem",
+        "key_file": "/private/tls/audit-client.key"
+      },
+      "order_intake": {
+        "environment_id": "target",
+        "run_id": "registered-run",
+        "valid_until": "2026-12-31T00:00:00Z",
+        "max_age_seconds": 8
+      }
+    }
+  ]
+}
+```
+
+콘솔은 현재 수치가 없을 때 숫자를 비우고, 유효한 등록의 지표가 미확인이면 5초 뒤 다시 조회한다.
+
 ## 수집·조회 리스너 분리
 
 - Prometheus는 프록시와 같은 Pod 또는 전용 컨테이너 네트워크 네임스페이스에서 `--web.listen-address=127.0.0.1:9090`으로 실행한다. 이 구성에서는 `--web.config.file`을 HAProxy 리스너의 TLS 설정으로 대체한다. 9090을 Service·호스트 포트로 게시하지 않으며 Prometheus 관리 API와 lifecycle API를 비활성화한다.
