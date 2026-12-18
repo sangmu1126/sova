@@ -1,0 +1,28 @@
+{
+  "accepted_under_source_write_fence": true,
+  "artifact_sha256": {
+    "results.xml": "e12917ff14b32e7067889229cc83b105ccb99b1540236ed4fe862f9a91b42789",
+    "run.json": "fca4bd9da2d0a8423243cb97a9b029dcee61d55d91fda12f038e641013c6bd1a"
+  },
+  "cloud_resources_created": false,
+  "comparison_patch_sha256": "e45bb7ed856ced833a00cdd6c12906244431457f1290fce151f2665b1416355c",
+  "duplicate_submit_same_acceptance_id": true,
+  "local_comparison_source": "fc0a033a2b41290c0dda5eb41656898f2213ad09",
+  "native_postgresql_cleanup": true,
+  "product_source": "a8108c43b5110406b435e066467a6ac6d6794952",
+  "protocol_cases": [
+    "HTTP/1.1",
+    "HTTP/2"
+  ],
+  "same_tls_connection_for_warmed_submit_pair": true,
+  "sustained_workload_verified": false,
+  "target_amount": "26.01",
+  "target_order_count_for_the_idempotency_key": 1,
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 2
+  },
+  "wrong_run_and_upstream_auth_rejected": true
+}
