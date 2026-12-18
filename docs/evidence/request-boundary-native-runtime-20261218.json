@@ -1,0 +1,47 @@
+{
+  "artifact_sha256": {
+    "results.xml": "7964e2016b026fbec4ba847e4791ea79c8c78529c159b1d4f1fa567b1da55bd7",
+    "run.json": "d118db11aaa8050839e1873997ed78d9864d3410bd1de913caefd42f64dd6c2e",
+    "runtime-cleanup-issuer-key-response-validation.json": "0c22d089a98e5b3d4dcae04827c8016e3e19f024d359eff4cf23fb097f64f9a2",
+    "runtime-cleanup-service-handoff-and-failback.json": "b8d08277f7b8ffa1fcd7d156e3a640e506d2b91a335ae696fe83768fd7c4fec0",
+    "runtime-cleanup-untrusted-database-ca.json": "8987ff999f1642c587c2b1db15782c4ba9934a88d6e4a642de7c77f65edd0cdc",
+    "runtime-cleanup-untrusted-jwks-ca.json": "0d324411b87f9fd238c4ff60ea8039f48b9b17335891a3495add0d68be2bf041",
+    "runtime-issuer-key-response-validation.json": "9eb6f35939fbf20c9180441dc6ce9b8c8c847471e9401e5ede2a1b752e07afce",
+    "runtime-service-handoff-and-failback-independent.json": "a648f104a532850dae7dc7177998abee7ea65c182b95f1a911730c053e13d64c",
+    "runtime-untrusted-database-ca.json": "cb1dcf0334a78c7a9d2f872912a5a914932eb7235cee82d8118a4349d90e7276",
+    "runtime-untrusted-jwks-ca.json": "b998a674f48b9add789088fc6291d2e56bb38a7c7bee8831d5c55305a710c3af"
+  },
+  "cleanup": {
+    "all_api_processes_stopped": true,
+    "cloud_resources_created": false,
+    "database_files_removed": true
+  },
+  "database_readiness_http": {
+    "corrected_ca_and_restart": 200,
+    "unknown_ca": 503
+  },
+  "environment": "run-owned loopback Sova API, verified HTTPS JWKS, independent TLS business and PostgreSQL processes",
+  "handoff": {
+    "api_starts_in_handoff": 3,
+    "confirmed_orders": 4,
+    "data_integrity": "SATISFIED",
+    "failback_state": "HANDOFF_COMPLETE",
+    "observed_http_errors": 1,
+    "service_continuity": "NOT_QUALIFIED",
+    "unresolved_commits": 0
+  },
+  "issuer_status": {
+    "ambiguous_key_set": 503,
+    "corrected_ca_authenticated_missing_record": 404,
+    "corrected_keys_authenticated_missing_record": 404,
+    "oversize_key_set": 503,
+    "unknown_ca": 503
+  },
+  "source_commit": "b76732aa5418c50d42886a52fd5446e017b065be",
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 4
+  }
+}
