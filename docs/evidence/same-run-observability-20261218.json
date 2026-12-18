@@ -1,0 +1,84 @@
+{
+  "business_slo": {
+    "after": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "artifact_sha256": "1ad8ca7ec5facbb8f0cb16bb99a46bfbd36df54b6653418e759aaa5390bda14c",
+    "before": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "latency_limit_ms": 500
+  },
+  "client_completion": {
+    "artifact_sha256": "1c69c4bf66b599109fdefbafee0e401d3a6cb78d35f9aef70bb80c6894724236",
+    "client_confirmed": 2,
+    "database_reconciled": 2,
+    "fenced_order_receipts": 1,
+    "first_attempt_accepted": 2,
+    "maximum_completion_ms": 4299,
+    "write_admission_pause_ms": 4762
+  },
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "metrics": {
+    "before_activation": {
+      "artifact_sha256": "926eb887574e90c2b63ee5f196db34724562d5cd20f9fc02ea48fb03366cd09f",
+      "result": "pass",
+      "successful_probes_by_environment": [
+        15,
+        15
+      ]
+    },
+    "before_stabilization": {
+      "artifact_sha256": "fb81f59fc4aef97759b4e47b83851c5408f7c59328cc435f1d1fec6c2fb21dea",
+      "result": "pass",
+      "successful_probes_by_environment": [
+        14,
+        14
+      ]
+    },
+    "missing_target_series": {
+      "artifact_sha256": "32a87068f6c3117c2180eaa1e31eb5a24b7d2a3b37159c0e6604c58651ee9d31",
+      "result": "unknown"
+    }
+  },
+  "owned_prometheus_containers_remaining": 0,
+  "production_qualification_issued": false,
+  "program": {
+    "gate_receipt_sha256": {
+      "before_activation": "9c74bb02102a2ae0f9093a6ad330d6b7cb4d260563fb00ad78aa345db7a54e23",
+      "stabilized": "56233e7ccafa8ab0a8ff59209c2913f1029d4f0da471cc558ddd87466145fb3a"
+    },
+    "missing_target_telemetry_blocked_stabilization": true,
+    "phase_receipt_sha256": {
+      "cutover": "baea8978c1e6f728d92183d9d0947259534c18e938b0e84af2a43818cc89d45e",
+      "postcheck": "33457fe16d8295ae94619bcb403db662b03616c11783e0249c18f262b7218b9e"
+    },
+    "private_proof_sha256": "c17fd334257b52a15376d070561d46cbad48a057c256f25968405feefafe7003",
+    "prometheus_image": "sha256:95617ce893768ae5f0b0710b1530361c075d4d35a92376db358d9b28dc1f9b5d",
+    "run_sha256": "64e63421fdba1f86f318ab255fdc7b9470bbd34f3f99d872a0743c29d1256b47",
+    "run_verification": "verified",
+    "tests": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 14
+    }
+  },
+  "related_unit_tests_passed": 66,
+  "scope": "local same-run qualification with three independent TLS PostgreSQL processes, authenticated HTTPS orders and controlled mTLS canaries",
+  "source_commit": "67c1bee2e45732ac76ae839d21fb220a50c0d590",
+  "telemetry_regression": {
+    "run_sha256": "ef140c2607f0b45dcb049ac0c0217b2f29d97f72bd2f362f3bb4041d2ed06220",
+    "tests": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 2
+    }
+  }
+}
