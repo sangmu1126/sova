@@ -48,7 +48,7 @@ class PlanWorkerEvidence:
         verifier = Ed25519EvidenceVerifier(lambda _, key_id: trusts[key_id])
         return verifier.verify(envelope, expected_record=envelope.evidence, now=utc(self.clock()))
 
-    def record(self, plan, obligation, passed, observation, signer):
+    def _signed_measurement(self, plan, obligation, passed, observation, signer):
         if ((plan.tenant_id, plan.application_id) != (self.tenant, self.application)
                 or obligation not in plan.obligations or obligation.verifier_version != self.verifier
                 or type(observation) is not dict or _BINDING in observation or type(passed) is not bool):
@@ -63,17 +63,31 @@ class PlanWorkerEvidence:
             VerificationResult.PASS if passed else VerificationResult.FAIL, "observation",
             sha256(text.encode()).hexdigest(),
         )
-        envelope = signer.sign(record, issued_at=observed)
+        return signer.sign(record, issued_at=observed), text
+
+    def record(self, plan, obligation, passed, observation, signer):
+        self.record_many(plan, ((obligation, passed, observation),), signer)
+
+    def record_many(self, plan, measurements, signer):
+        """Commit the individually signed observations from one probe together."""
+        signed = tuple(self._signed_measurement(plan, obligation, passed, observation, signer)
+                       for obligation, passed, observation in measurements)
+        if not signed or len({envelope.evidence.obligation_id for envelope, _ in signed}) != len(signed):
+            raise ContractError("One worker measurement per obligation required")
         with self.lifecycle.transaction() as conn:
             conn.execute("SET LOCAL statement_timeout='2500ms'")
-            self._verify(conn, envelope, {})
-            self.artifacts._insert_attested(conn, envelope, text)
-            conn.execute("""INSERT INTO sova_control.plan_worker_evidence
-                (tenant_id,application_id,plan_id,plan_digest,obligation_id,evidence_id,observed_at)
-                VALUES(%s,%s,%s,%s,%s,%s,%s)""", (
-                self.tenant, self.application, plan.plan_id, plan.fingerprint, obligation.obligation_id,
-                record.evidence_id, record.observed_at,
-            ))
+            trusts = {}
+            for envelope, _ in signed:
+                self._verify(conn, envelope, trusts)
+            for envelope, text in signed:
+                record = envelope.evidence
+                self.artifacts._insert_attested(conn, envelope, text)
+                conn.execute("""INSERT INTO sova_control.plan_worker_evidence
+                    (tenant_id,application_id,plan_id,plan_digest,obligation_id,evidence_id,observed_at)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)""", (
+                    self.tenant, self.application, plan.plan_id, plan.fingerprint, record.obligation_id,
+                    record.evidence_id, record.observed_at,
+                ))
 
     def _observed(self, conn, plan, fingerprint, obligation, rows, trusts, *, expected_probe=None):
         key = obligation.obligation_id

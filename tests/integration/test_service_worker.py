@@ -1498,6 +1498,63 @@ def test_workspace_worker_evidence_is_bound_to_plan_and_current_signer(postgres_
         assert check(newer)["state"] == "unknown"
 
 
+def test_workspace_worker_evidence_commits_signed_snapshot_or_rolls_back(
+        postgres_database, now, business, tmp_path, monkeypatch):
+    from sova.service.plan_worker_evidence import PlanWorkerEvidence
+
+    handoff = admitted(postgres_database, now, business, witness_dir=tmp_path)
+    tenant, app, plan = handoff["tenant"], handoff["app"], handoff["plan"]
+    lifecycle = PostgresLifecycleRepository(handoff["connect"], tenant_id=tenant)
+    evidence = PlanWorkerEvidence(lifecycle, app, issuer=handoff["settings"].evidence_issuer,
+                                  verifier=handoff["settings"].evidence_verifier, clock=handoff["clock"])
+    content = [item for item in plan.obligations if item.obligation_id.startswith("data.")]
+    assert len(content) == 3
+    measures = [(obligation, index != 1, {"probe": "content_equal", "snapshot_test_table": index})
+                for index, obligation in enumerate(content)]
+    expected = {obligation.obligation_id: "pass" if passed else "fail"
+                for obligation, passed, _ in measures}
+
+    def visible():
+        return {check["obligation_id"]: check for check in evidence.read(plan.plan_id)["checks"]
+                if check["obligation_id"] in expected}
+
+    insert = evidence.artifacts._insert_attested
+    inserted = []
+
+    def abort_second(conn, envelope, text):
+        insert(conn, envelope, text)
+        inserted.append(envelope.evidence)
+        if len(inserted) == 2:
+            raise RepositoryConflict("Snapshot publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence.artifacts, "_insert_attested", abort_second)
+        with pytest.raises(RepositoryConflict, match="publication interrupted"):
+            evidence.record_many(plan, measures, handoff["signer"])
+    assert len(inserted) == 2
+    assert {key: item["state"] for key, item in visible().items()} == dict.fromkeys(expected, "unknown")
+
+    with lifecycle.transaction() as conn:
+        assert not conn.execute(
+            """SELECT 1 FROM sova_control.signed_security_evidence
+               WHERE tenant_id=%s AND application_id=%s AND evidence_id=ANY(%s)""",
+            (tenant, app, [row.evidence_id for row in inserted]),
+        ).fetchone()
+        assert not conn.execute(
+            """SELECT 1 FROM sova_control.evidence_observations
+               WHERE tenant_id=%s AND application_id=%s AND artifact_digest=ANY(%s)""",
+            (tenant, app, [row.artifact_digest for row in inserted]),
+        ).fetchone()
+
+    evidence.record_many(plan, measures, handoff["signer"])
+    published = visible()
+    assert {key: item["state"] for key, item in published.items()} == expected
+    assert len({item["evidence_id"] for item in published.values()}) == len(expected)
+    assert len({item["artifact_digest"] for item in published.values()}) == len(expected)
+    with pytest.raises(ContractError, match="One worker measurement"):
+        evidence.record_many(plan, (measures[0], measures[0]), handoff["signer"])
+
+
 def test_indexed_runtime_gate_does_not_reuse_a_signed_probe_from_another_plan(postgres_database, now,
                                                                          business, tmp_path):
     from sova.domain.contracts import canonical_json

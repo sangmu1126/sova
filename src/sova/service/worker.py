@@ -197,12 +197,12 @@ class HandoffWorker:
         for kind, same_kind in groupby(obligations, key=lambda obligation: obligation["kind"]):
             group = tuple(same_kind)
             if kind == "final_content_comparison" and len(group) > 1 and execution.compare_contents is not None:
-                yield from zip(group, execution.compare_contents(group), strict=True)
+                yield tuple(zip(group, execution.compare_contents(group), strict=True))
                 continue
             for obligation in group:
                 if kind == "measured_budget" and times is None:
                     times = self._confirmed_budget_times(lifecycle, plan)
-                yield obligation, execution.measure(obligation, times if times is not None else {})
+                yield ((obligation, execution.measure(obligation, times if times is not None else {})),)
 
     # -- one handoff ---------------------------------------------------------------------
     def drive(self, tenant, application_id, unit_digest):
@@ -377,9 +377,18 @@ class HandoffWorker:
                                            adapter_op["adapter"]["adapter_id"], revision)
         if measure_at_step:
             with observe_duration(self.operation_timing, op["kind"], "measure_and_publish_step_evidence"):
-                for obligation, (passed, observation) in self._step_measurements(
-                        lifecycle, plan, execution, measure_at_step):
-                    self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
+                for measurements in self._step_measurements(lifecycle, plan, execution, measure_at_step):
+                    if len(measurements) == 1:
+                        (obligation, (passed, observation)), = measurements
+                        self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
+                        continue
+                    by_id = {obligation.obligation_id: obligation for obligation in plan.obligations}
+                    evidence = PlanWorkerEvidence(lifecycle, application_id, issuer=self.settings.evidence_issuer,
+                                                  verifier=self.settings.evidence_verifier, clock=self.clock)
+                    evidence.record_many(
+                        plan, ((by_id[obligation["id"]], passed, observation)
+                               for obligation, (passed, observation) in measurements), self.signer,
+                    )
         if op["kind"] == "record_activation_intent":
             with observe_duration(self.operation_timing, op["kind"], "evaluate_activation_budget"):
                 held = coordinator.hold_if_activation_budget_expired(
