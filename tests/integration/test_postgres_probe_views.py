@@ -3,6 +3,8 @@
 writes is not denied, and a server the probe cannot reach decides nothing -
 neither the write denial nor the isolation of another tenant passes."""
 
+from contextlib import contextmanager
+
 from adapter_conformance import SEQUENCES, apply
 from postgres_business import PROBE_INSERT, TABLES
 from postgres_world import PostgresWorld
@@ -26,7 +28,13 @@ def probes(business, *, connect=None, connect_as=None):
 
 def test_a_refused_login_with_a_session_still_open_is_not_a_denial(business):
     names, app = business["names"], business["app"]
-    p = probes(business)
+    administrative_reads = []
+
+    def administrative(database):
+        administrative_reads.append(database)
+        return business["connect"](database)
+
+    p = probes(business, connect=administrative)
     opened = business["connect_as"](names["src"], app)  # the application's live session
     try:
         with business["connect"](names["src"]) as admin:
@@ -43,6 +51,29 @@ def test_a_refused_login_with_a_session_still_open_is_not_a_denial(business):
     # but nothing can reach them - both views now agree.
     passed, observation = p.write_denied("source")
     assert passed and observation["outcomes"][app]["open_sessions"] == 0, observation
+    assert administrative_reads == [names["src"], names["src"]]
+
+
+def test_a_lost_session_after_login_cannot_confirm_write_denial(business):
+    class LostSession:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def transaction(self, **options):
+            return self.conn.transaction(**options)
+
+        def execute(self, statement):
+            self.conn.close()
+            return self.conn.execute(statement)
+
+    @contextmanager
+    def loses_connection(database, role):
+        with business["connect_as"](database, role) as conn:
+            yield LostSession(conn)
+
+    passed, observation = probes(business, connect_as=loses_connection).write_denied("source")
+    assert not passed
+    assert observation["outcomes"][business["app"]] == {"attempt": "undecided:session_lost"}
 
 
 def test_an_unreachable_server_decides_nothing(business):

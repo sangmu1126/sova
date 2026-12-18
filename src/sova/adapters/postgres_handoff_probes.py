@@ -10,6 +10,7 @@ refused connection on a server the administrator reaches, that the server's
 view agrees with is a denial. A connection that fails on a server the
 administrator cannot reach decides nothing (psycopg gives no SQLSTATE for a
 refused connection, so reachability tells a refusal from a network fault).
+A connection lost after login cannot confirm that a write was denied.
 Content probes compare row sets by an ordered SHA-256 over each row's text
 form. Each probe returns ``(passed, observation)``; the
 observation is what a signed evidence record's artifact digest is taken over.
@@ -55,20 +56,26 @@ class PostgresHandoffProbes:
         except psycopg.OperationalError:
             return False
 
-    def _try_write(self, which, role=None):
-        """True when a real write by ``role`` (default: the application) would commit."""
+    def _attempt_write(self, which, role):
         database = self._db(which)
+        connected = False
         try:
-            with self.connect_as(database, role or self.app_role) as conn:
+            with self.connect_as(database, role) as conn:
+                connected = True
                 with conn.transaction(force_rollback=True):
                     conn.execute(self.probe_insert)
             return True, "write_accepted"
         except psycopg.errors.InsufficientPrivilege:
-            return False, "write_privilege_denied"
+            return False, "write_privilege_denied" if connected else "login_unconfirmed"
         except psycopg.OperationalError:
-            if self._reachable(database):
-                return False, "connection_refused"
-            return False, "undecided:unreachable"
+            return False, "undecided:session_lost" if connected else "login_unconfirmed"
+
+    def _try_write(self, which, role=None):
+        """True when a real write by ``role`` (default: the application) would commit."""
+        wrote, attempt = self._attempt_write(which, role or self.app_role)
+        if attempt == "login_unconfirmed":
+            attempt = "connection_refused" if self._reachable(self._db(which)) else "undecided:unreachable"
+        return wrote, attempt
 
     def _writer_views(self, which, roles):
         """Read catalog grants and session existence for all tested writer roles."""
@@ -94,9 +101,20 @@ class PostgresHandoffProbes:
         return views
 
     def write_denied(self, which):
-        attempts = {role: self._try_write(which, role) for role in self.writer_roles}
+        attempts = {role: self._attempt_write(which, role) for role in self.writer_roles}
         decidable = tuple(role for role, (_, attempt) in attempts.items() if not attempt.startswith("undecided"))
-        views = self._writer_views(which, decidable) if decidable else {}
+        try:
+            # A catalog read establishes reachability and the role's grants
+            # together. A failed application login is insufficient on its own.
+            views = self._writer_views(which, decidable) if decidable else {}
+        except psycopg.OperationalError:
+            views = {}
+            for role in decidable:
+                if not attempts[role][0]:
+                    attempts[role] = (False, "undecided:unreachable")
+        for role in decidable:
+            if attempts[role][1] == "login_unconfirmed":
+                attempts[role] = (False, "connection_refused")
         denied = all(not wrote and attempt in ("write_privilege_denied", "connection_refused")
                      and not views[role]["may_write"] for role, (wrote, attempt) in attempts.items())
         return denied, {"probe": "write_denied", "database": self._db(which), "outcomes": {
