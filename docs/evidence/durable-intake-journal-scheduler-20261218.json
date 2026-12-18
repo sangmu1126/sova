@@ -1,0 +1,152 @@
+{
+  "all_scheduled_slots_verified": true,
+  "artifacts_sha256": {
+    "durable-order-independent-arrivals.json": "af5b31f76fe99bf0c94fd717214a068015f970d763f2a81625dea530fd3cfc9c",
+    "intake-client-evidence.json": "220e05ac94a8671fc9d22b1c9171e96f51e11cc94f101160ab64c807c1dc6793",
+    "intake-program-client-report.json": "a988cbe89f0bef0062aef55372b00e2dfd4d113db2f7061778810a4fb21751ff",
+    "intake-program-signed-receipt.json": "5d92c8f78dbb88625d6fb6e9d09f4fe3435e8f11c8ea34bd6a03f243ee62811c",
+    "result.json": "d22b4786534f9384a3fbe80d0198434459e9b0e095ffbba875ef430e344bf90d",
+    "run.json": "064cc011231f40825e619fa2b6caad320a841d8ea9b41a0661fceca7008d16a6"
+  },
+  "clients": 4,
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "first_upload_transport_counts": {
+    "no_new_tcp_observed_in_interval": 3587,
+    "no_new_tcp_observed_late": 13
+  },
+  "first_uploads_with_overlapping_writer_calls": {},
+  "functional_tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 21
+  },
+  "initdb_binary_sha256": "7da720b98eec3d6db543bdc44f64db466299e99a534860f3682ea8987237a9f4",
+  "late_requests": 13,
+  "longest_journal_in_retained_late_requests": {
+    "first_journal_before_commit_ms": 14.002448,
+    "first_journal_commit_ms": 168.490193,
+    "first_journal_queue_ms": 4.46589,
+    "first_journal_runnable_wait_ms": 0.378208,
+    "first_journal_sqlite_commit_ms": 148.836838,
+    "first_journal_thread_cpu_ms": 162.453667,
+    "first_journal_transaction_wall_ms": 162.839286,
+    "first_journal_worker_gc_ms": 0.0,
+    "first_upload_delay_ms": 188.113779,
+    "first_upload_writer_slot_wait_ms": 0.01512599999387021,
+    "launch_delay_ms": 16.56926699996575
+  },
+  "off_schedule_journal_refused": true,
+  "orders_confirmed": 3600,
+  "pause_upper_bound_ms": 2137,
+  "postgres_binary_sha256": "bc6c02f5ba1ee5f2825c4b762c7bb9b15add61238485fae4b72e3788d6c5b762",
+  "postgres_version": "postgres (PostgreSQL) 17.12 (Debian 17.12-0+deb13u1)",
+  "prewarmed_connections": 8,
+  "qualification_issued": false,
+  "registered_profile_sha256": "7ae3532c321d0186fc93b6146829041a5fbca70abc6ce672750af0550802a57e",
+  "retained_late_samples": 13,
+  "retained_late_samples_with_other_writer_calls": 0,
+  "runner_exit_code": 1,
+  "saved_all_late_samples": true,
+  "security": "27e6e85514a7cbb3e43d216464b72d9bd78f3fcf",
+  "signed_result": "fail",
+  "signed_run_state": "incomplete",
+  "slots_per_client": 900,
+  "source": "2cd93a3cc8b955905793ef36c280d4e6f02c90ec",
+  "stage_latency_ms": {
+    "http_client_to_transport": {
+      "max_ms": 55.79,
+      "p95_ms": 2.99,
+      "samples": 3600
+    },
+    "initial_journal_before_commit": {
+      "max_ms": 30.36,
+      "p95_ms": 0.84,
+      "samples": 3600
+    },
+    "initial_journal_commit": {
+      "max_ms": 168.49,
+      "p95_ms": 4.67,
+      "samples": 3600
+    },
+    "initial_journal_queue": {
+      "max_ms": 40.3,
+      "p95_ms": 2.02,
+      "samples": 3600
+    },
+    "initial_journal_resume": {
+      "max_ms": 49.43,
+      "p95_ms": 1.5,
+      "samples": 3600
+    },
+    "initial_journal_runnable_wait": {
+      "max_ms": 64.05,
+      "p95_ms": 0.0,
+      "samples": 3600
+    },
+    "initial_journal_sqlite_commit": {
+      "max_ms": 148.84,
+      "p95_ms": 0.29,
+      "samples": 3600
+    },
+    "initial_journal_worker_gc": {
+      "max_ms": 0.0,
+      "p95_ms": 0.0,
+      "samples": 3600
+    },
+    "scheduled_to_confirmation": {
+      "max_ms": 5469.23,
+      "p95_ms": 1548.55,
+      "samples": 3600
+    },
+    "scheduled_to_wake": {
+      "max_ms": 102.13,
+      "p95_ms": 9.82,
+      "samples": 3600
+    },
+    "tcp_connect": {
+      "max_ms": null,
+      "p95_ms": null,
+      "samples": 0
+    },
+    "tls_handshake": {
+      "max_ms": null,
+      "p95_ms": null,
+      "samples": 0
+    },
+    "writer_slot_to_transport": {
+      "max_ms": 55.75,
+      "p95_ms": 2.97,
+      "samples": 3600
+    },
+    "writer_slot_wait": {
+      "max_ms": 14.08,
+      "p95_ms": 0.03,
+      "samples": 3600
+    }
+  },
+  "vm_disk_removed": true,
+  "vm_template_sha256": "bd297810a5bb9737bfaadbdba9dd7cc1593d88b260fe7bc8f943c421be7d677d",
+  "worst_first_send_ms": 188.113779,
+  "worst_retained_late_request": {
+    "first_journal_before_commit_ms": 14.002448,
+    "first_journal_commit_ms": 168.490193,
+    "first_journal_queue_ms": 4.46589,
+    "first_journal_resume_ms": 1.185017,
+    "first_journal_runnable_wait_ms": 0.378208,
+    "first_journal_sqlite_commit_ms": 148.836838,
+    "first_journal_thread_cpu_ms": 162.453667,
+    "first_journal_transaction_wall_ms": 162.839286,
+    "first_journal_worker_gc_ms": 0.0,
+    "first_upload_client_call_to_transport_ms": 2.4344969999674504,
+    "first_upload_delay_ms": 188.113779,
+    "first_upload_tcp_started": false,
+    "first_upload_writer_slot_to_transport_ms": 2.41937099997358,
+    "first_upload_writer_slot_wait_ms": 0.01512599999387021,
+    "launch_delay_ms": 16.56926699996575,
+    "other_writer_calls_at_first_post": 0,
+    "scheduler_wake_delay_ms": 16.067867000003844
+  },
+  "writer_slots": 2
+}
