@@ -1,0 +1,27 @@
+{
+  "artifact_sha256": {
+    "change-history-browser/history.png": "e8430ca9aaeef606ea52ac08c7263db963d2ca53c8d58dedeb7d56d70c78b90d",
+    "change-history-browser/result.json": "37d615dec75d05723db91d127321d2990077abefc6b37df3a2d35fc955247e07",
+    "first-upload-overage-browser/history.png": "14d7f01b4bb5e63ef64fcb98f33765dfd2d8ea2a59488863516f67add3f6142a",
+    "first-upload-overage-browser/result.json": "70ed63b269c5302ef0f0e6c9730338a46abbe89bd6eef6a668e3e78ebdfe7200",
+    "run.json": "fbf9f016ce2e8e14dda279b97b6fdc8dd597b9f2970ecdb17c8ba07b5b521e16",
+    "workspace-change-history-identity.json": "ce58606566183652a783f4b87dd446ffdbb012e3877f4c41582c539bd836230a",
+    "workspace-first-upload-overage-identity.json": "acea73ce9f8be2e23687fb5fff4c54c370d14d0cfe331d1d156e138d6326d1a1"
+  },
+  "browser_scenarios": 2,
+  "cloud_resources_created": false,
+  "console_tests_passed": 184,
+  "database_files_removed": true,
+  "observations": "signed test fixtures read from locally owned PostgreSQL through authenticated Chromium",
+  "source_commit": "aff0556a5971b31c533afa55710bb5928431ff2c",
+  "test_identity_containers_removed": true,
+  "verified_fields": [
+    "environment_id",
+    "started_at",
+    "ended_at",
+    "report_sha256",
+    "requests",
+    "errors",
+    "within_latency"
+  ]
+}
