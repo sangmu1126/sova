@@ -1,0 +1,191 @@
+{
+  "client_python_version": "3.14.6",
+  "cloud_resources_created": false,
+  "orders_per_trial": 3600,
+  "program_suite": {
+    "database_files_removed": true,
+    "negative_grant_cases": [
+      "direct_column_update",
+      "noninherited_write_role"
+    ],
+    "passed": 14,
+    "run_sha256": "398cfea6dc8504effd6f7e45113709c77e6ddd0d4d355616d3c5d600af00dc98"
+  },
+  "protocol": "http2",
+  "proxy_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+  "readonly_boundary": {
+    "cloud_resources_created": false,
+    "database_files_removed": true,
+    "database_stopped": true,
+    "read_only_tables": 5,
+    "sequence": [
+      "baseline",
+      "batched",
+      "batched",
+      "baseline"
+    ],
+    "trials": [
+      {
+        "mode": "baseline",
+        "samples": 24,
+        "simulated_delay_per_execute_ms": 0,
+        "validation_execute_calls": 12,
+        "validation_wall_p50_ms_excluding_tls_handshake": 4.502
+      },
+      {
+        "mode": "batched",
+        "samples": 24,
+        "simulated_delay_per_execute_ms": 0,
+        "validation_execute_calls": 4,
+        "validation_wall_p50_ms_excluding_tls_handshake": 2.97
+      },
+      {
+        "mode": "batched",
+        "samples": 24,
+        "simulated_delay_per_execute_ms": 0,
+        "validation_execute_calls": 4,
+        "validation_wall_p50_ms_excluding_tls_handshake": 3.562
+      },
+      {
+        "mode": "baseline",
+        "samples": 24,
+        "simulated_delay_per_execute_ms": 0,
+        "validation_execute_calls": 12,
+        "validation_wall_p50_ms_excluding_tls_handshake": 4.732
+      },
+      {
+        "mode": "baseline",
+        "samples": 6,
+        "simulated_delay_per_execute_ms": 30,
+        "validation_execute_calls": 12,
+        "validation_wall_p50_ms_excluding_tls_handshake": 434.333
+      },
+      {
+        "mode": "batched",
+        "samples": 6,
+        "simulated_delay_per_execute_ms": 30,
+        "validation_execute_calls": 4,
+        "validation_wall_p50_ms_excluding_tls_handshake": 140.187
+      },
+      {
+        "mode": "batched",
+        "samples": 6,
+        "simulated_delay_per_execute_ms": 30,
+        "validation_execute_calls": 4,
+        "validation_wall_p50_ms_excluding_tls_handshake": 140.947
+      },
+      {
+        "mode": "baseline",
+        "samples": 6,
+        "simulated_delay_per_execute_ms": 30,
+        "validation_execute_calls": 12,
+        "validation_wall_p50_ms_excluding_tls_handshake": 417.305
+      }
+    ],
+    "verified_tls": true
+  },
+  "scheduled_interval_ms": 62.5,
+  "source": "1d99ab4d6bfe8a19b3e1da15abc424c9049cd279",
+  "trial": {
+    "artifacts_sha256": {
+      "durable-order-independent-arrivals.json": "ecdb5aee75c560d37abb40518e4f35f6b00cb3f193887e826547112d0af40080",
+      "intake-client-evidence.json": "3b81f26f32e6d9559c514bef5722cdca1baf01caf6565cc2fc885995ae89efa1",
+      "intake-program-client-report.json": "e83ea2840f60a09fd409008c88c6456c6d7188f7406e88f1e8d55f5cb45e4571",
+      "intake-program-signed-receipt.json": "46b2a78ebdff7b2e4a37780e661259dc57d39ecb0da3eb40b3d425bf4e20193f",
+      "run.json": "8b05829fa4db63a2508d8bd7d433797229f34bcc78cafb9f3676244fe9628dfa"
+    },
+    "confirmed": 3600,
+    "database_files_removed": true,
+    "first_attempt_accepted": 3600,
+    "initial_journal_commit": {
+      "max_ms": 121.46,
+      "p95_ms": 3.19,
+      "samples": 3600
+    },
+    "late": 14,
+    "latest_wait_upper_bound_ms": 2209,
+    "new_tls_handshake": {
+      "max_ms": null,
+      "p95_ms": null,
+      "samples": 0
+    },
+    "observed_connections": {
+      "no_new_tcp_observed_in_interval": 3586,
+      "no_new_tcp_observed_late": 14
+    },
+    "registered_profile_sha256": "9cfdfc43058c1820d3b4d9ed1e53ed450e4b7556ca7e16f4388d031c86bdc349",
+    "scheduled_to_wake": {
+      "max_ms": 89.47,
+      "p95_ms": 2.13,
+      "samples": 3600
+    },
+    "signed_result": "fail",
+    "signed_state": "incomplete",
+    "submission_retries": 0,
+    "transport_entry_to_wire_start": {
+      "max_ms": 66.71,
+      "p95_ms": 2.89,
+      "samples": 3600
+    },
+    "wake_to_launch": {
+      "max_ms": 16.62,
+      "p95_ms": 0.08,
+      "samples": 3600
+    },
+    "worst_first_send_ms": 216.194458,
+    "worst_late_offer_stages_ms": {
+      "first_journal_before_commit_ms": 32.98025,
+      "first_journal_commit_ms": 121.458,
+      "first_journal_queue_ms": 1.752417,
+      "first_journal_resume_ms": 37.493125,
+      "first_journal_sqlite_commit_ms": 49.232208,
+      "first_journal_thread_cpu_ms": 0.584084,
+      "first_upload_http_body_ms": 9.516874997643754,
+      "first_upload_http_headers_ms": 56.82050000177696,
+      "first_upload_transport_entry_to_wire_start_ms": 13.090791006106883,
+      "first_upload_writer_slot_to_transport_entry_ms": 0.41070900624617934,
+      "first_upload_writer_slot_to_transport_ms": 13.501500012353063,
+      "first_upload_writer_slot_wait_ms": 0.01462499494664371,
+      "scheduler_wake_delay_ms": 14.578749978682026,
+      "wake_to_launch_ms": 0.04804102354682982
+    },
+    "write_effect_timeline": {
+      "activate_target": 175,
+      "apply_final_changes": 247,
+      "commit_route": 153,
+      "fence_source_writes": 64,
+      "pause_admission": 159,
+      "verify_final_state": 46
+    },
+    "write_effect_timeline_state": "observed",
+    "writer_slot_to_transport": {
+      "max_ms": 67.78,
+      "p95_ms": 3.42,
+      "samples": 3600
+    },
+    "writer_slot_to_transport_entry": {
+      "max_ms": 23.83,
+      "p95_ms": 0.7,
+      "samples": 3600
+    },
+    "writer_slot_wait": {
+      "max_ms": 5.07,
+      "p95_ms": 0.02,
+      "samples": 3600
+    }
+  },
+  "verified_state_to_target_dispatch_observation": {
+    "current_reader_batch": {
+      "elapsed_ms": 1052.757,
+      "report_sha256": "e83ea2840f60a09fd409008c88c6456c6d7188f7406e88f1e8d55f5cb45e4571"
+    },
+    "previous_batched_status": {
+      "elapsed_ms": 580.147,
+      "report_sha256": "7dce5a25f6f957426f459e41d1fd256eabed9b5885f2bdb8d4b6ac3630740715"
+    },
+    "previous_default_status": {
+      "elapsed_ms": 1224.129,
+      "report_sha256": "2d651ccfaf2fa964d385ef14d273635abd07a338cf8eb042198fb990537beaea"
+    }
+  }
+}
