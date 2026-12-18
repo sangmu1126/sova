@@ -80,6 +80,172 @@
       "trial_receipt_observed": true
     }
   },
+  "final_replication_phase_repeat": {
+    "attempt": {
+      "cloud_resources_created": true,
+      "control_process_stopped": true,
+      "findings": {
+        "source": {
+          "access_role": "temporary_requested",
+          "provider": "aws",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        },
+        "target": {
+          "provider": "gcp",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        }
+      },
+      "local_db_files_removed": true,
+      "provider_direction": {
+        "source": "aws",
+        "target": "gcp"
+      },
+      "qualification_issued": false,
+      "ready_to_attempt": true,
+      "run_sha256": "2b0be5df346e840bb6e6a8b14043b9dafdc799b72b6f41b1d7e27c05880bc240",
+      "supervisor_failure_type": null,
+      "tests": {
+        "errors": 0,
+        "failures": 1,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "authority_witness": {
+      "activation_possible": false,
+      "hash_chain_verified": true,
+      "owner_remained_source": true,
+      "sha256": "28736bae791547e08fa39c1876254d8f6ebfd3a15142093ec213b7d4d4489e3d",
+      "source_fence_verified": true
+    },
+    "cleanup": {
+      "aws": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "eb9664801b0b5a3af7fb7fdbf6aca6ec1aa5ff237572ab17212b63703f81badf",
+        "remaining_owned_resources": {
+          "endpoint": 0,
+          "gateway": 0,
+          "instance": 0,
+          "security_group": 0,
+          "subnet": 0,
+          "volume": 0,
+          "vpc": 0
+        },
+        "runner_reported_cleanup": true,
+        "service_linked_role_absent": true,
+        "temporary_role_created": true,
+        "trial_lifetime_seconds": 782,
+        "trial_receipt_observed": true
+      },
+      "gcp": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "b547bc5ab53d6e06e2fb27eec86a576dee797ddd17c91d39a8091f76427bc9d0",
+        "remaining_owned_resources": {
+          "disks": 0,
+          "firewall-rules": 0,
+          "instances": 0,
+          "networks": 0,
+          "networks subnets": 0
+        },
+        "runner_reported_cleanup": true,
+        "trial_lifetime_seconds": 283,
+        "trial_receipt_observed": true
+      }
+    },
+    "held": {
+      "action": "cutover_budget_expired_before_activation",
+      "activation_possible": false,
+      "authorizes_execution": false,
+      "clock": "control_database",
+      "confirmed_write_steps": [
+        "pause_admission",
+        "fence_source_writes",
+        "apply_final_changes",
+        "verify_final_state"
+      ],
+      "diagnostic_sha256": "98106379fc528888af8b359bfa63e0dcd75482e8ca4e17678211089cc333a019",
+      "handoff_admin_connections_opened": 4,
+      "pause_to_confirmation_ms": {
+        "apply_final_changes": 7180,
+        "fence_source_writes": 1638,
+        "pause_admission": 639,
+        "verify_final_state": 8026
+      },
+      "pause_to_hold_ms": 10416,
+      "reason": "CONTRACT_BREACH",
+      "source_fence_verified": true,
+      "stage": "before_activation",
+      "state": "SAFE_HOLD"
+    },
+    "local_tls_regression": {
+      "measured_phases": 8,
+      "publisher_tls_verified": true,
+      "revoked_reader_denied": true,
+      "run_sha256": "deb81715f334e85b9f8f1f4a9ba0c878367db1214d0860733794ce9980faf7f4",
+      "subscription_observations_sha256": "9eb2ab9f79cff5374faaa04bb5f742b30fa488b33928f557bf4c053f18deaded",
+      "test_counts": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 1
+      }
+    },
+    "measured_replication": {
+      "authorizes_execution": false,
+      "budget_clock": "control_database",
+      "clock": "worker_monotonic",
+      "complete": true,
+      "duration_sum_ms": 4321.752,
+      "phases_ms": [
+        {
+          "elapsed_ms": 375.763,
+          "phase": "source_fence"
+        },
+        {
+          "elapsed_ms": 448.808,
+          "phase": "replication_registration"
+        },
+        {
+          "elapsed_ms": 58.694,
+          "phase": "wal_acknowledgement"
+        },
+        {
+          "elapsed_ms": 746.982,
+          "phase": "sequence_copy"
+        },
+        {
+          "elapsed_ms": 775.673,
+          "phase": "parity_before_release"
+        },
+        {
+          "elapsed_ms": 635.031,
+          "phase": "replication_release"
+        },
+        {
+          "elapsed_ms": 778.1,
+          "phase": "parity_readback"
+        },
+        {
+          "elapsed_ms": 502.701,
+          "phase": "replication_release_readback"
+        }
+      ],
+      "two_parity_reads_ms": 1553.773
+    },
+    "registered_contract": {
+      "arrival_interval_ms": 62.5,
+      "max_write_admission_pause_ms": 5000,
+      "scheduled_requests": 3600,
+      "sha256": "cd953ee3769cc76d903e56eb94534152c4d1d416fb3043d4fb6e8079c4f2b9b6"
+    },
+    "source_commit": "33138c7eb50ea93422fd639581d47aadc5a08b51"
+  },
   "local_admin_pool_regression": {
     "interval_ms": 250,
     "profile_sha256": "41d309a4825cf799a734879cea2d5800b119bf214360d9672f0dd787450784f4",
