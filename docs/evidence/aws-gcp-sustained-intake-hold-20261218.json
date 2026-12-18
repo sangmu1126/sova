@@ -80,6 +80,384 @@
       "trial_receipt_observed": true
     }
   },
+  "control_path_and_batched_probe_followup": {
+    "attempt": {
+      "cloud_resources_created": true,
+      "control_process_stopped": true,
+      "findings": {
+        "source": {
+          "access_role": "temporary_requested",
+          "provider": "aws",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        },
+        "target": {
+          "provider": "gcp",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        }
+      },
+      "local_db_files_removed": true,
+      "provider_direction": {
+        "source": "aws",
+        "target": "gcp"
+      },
+      "qualification_issued": false,
+      "ready_to_attempt": true,
+      "run_sha256": "e0c66dae0115f95b2d215278fcf4d610e89dc2302091c9ff17cdb080036a4a18",
+      "supervisor_failure_type": null,
+      "tests": {
+        "errors": 0,
+        "failures": 1,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "authority_witness": {
+      "activation_possible": false,
+      "hash_chain_verified": true,
+      "owner_remained_source": true,
+      "sha256": "303765856f33daf8b989376f16cf6b702398d2dba8b9d4bf0f48b2f19e333c50",
+      "source_fence_verified": true,
+      "state": "SAFE_HOLD"
+    },
+    "batched_content_candidate": {
+      "cloud_qualified": false,
+      "comparison": {
+        "baseline": {
+          "changed_content_isolated": true,
+          "observation_sha256": "6722aa0c7aae9ea2f449dfc297824394b43f050a6b23759607e5f69875ded195",
+          "observed_per_peer": {
+            "source": {
+              "connections": 3,
+              "sync_messages": 15
+            },
+            "target": {
+              "connections": 3,
+              "sync_messages": 15
+            }
+          },
+          "source_commit": "66acbafb225adbef670b60c6c51a8414583ece2d"
+        },
+        "candidate": {
+          "changed_content_isolated": true,
+          "observation_sha256": "6722aa0c7aae9ea2f449dfc297824394b43f050a6b23759607e5f69875ded195",
+          "observed_per_peer": {
+            "source": {
+              "connections": 1,
+              "sync_messages": 6
+            },
+            "target": {
+              "connections": 1,
+              "sync_messages": 6
+            }
+          },
+          "source_commit": "1a3b12e204a866863c412fe610d44a2d98dad711"
+        }
+      },
+      "source_commit": "1a3b12e204a866863c412fe610d44a2d98dad711",
+      "test_counts_by_suite": {
+        "adapter_compatibility": {
+          "junit_sha256": "3d84956dc8bb5c6a5b6f42965c8fb88d0e22ebb4dde08775cf5bbdd1be06d1d6",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 36
+          }
+        },
+        "core": {
+          "run_sha256": "687f33f3c5fcb6aa22cf5b2073a96c62eff6d4837785b0efc364801d4b340cdd",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 11,
+            "tests": 346
+          }
+        },
+        "cutover-budget": {
+          "run_sha256": "0badc2dda8f3d205e4d8c46169fd59a75da7ad6e9b05d85cc4deaec88a468682",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 6
+          }
+        }
+      },
+      "wire_metric": "libpq front-end Query plus Sync, includes explicit commit and excludes TLS setup",
+      "wire_sha256": "5652906fbfe6005bbe64bc7a12ac5d80dd976404260299421434f94b8dde217f"
+    },
+    "cleanup": {
+      "aws": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "43eb9f8011d75770aabd20f79fb36864e43b266592a9f3fbde9d6d868cfcf437",
+        "remaining_owned_resources": {
+          "endpoint": 0,
+          "gateway": 0,
+          "instance": 0,
+          "security_group": 0,
+          "subnet": 0,
+          "volume": 0,
+          "vpc": 0
+        },
+        "runner_reported_cleanup": true,
+        "service_linked_role_absent": true,
+        "temporary_role_created": true,
+        "trial_lifetime_seconds": 818,
+        "trial_receipt_observed": true
+      },
+      "gcp": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "188a8fc5fae2ae4892acd8e3b678316f664513b5a36e771ebd48db87be0bd60a",
+        "remaining_owned_resources": {
+          "disks": 0,
+          "firewall-rules": 0,
+          "instances": 0,
+          "networks": 0,
+          "networks subnets": 0
+        },
+        "runner_reported_cleanup": true,
+        "trial_lifetime_seconds": 314,
+        "trial_receipt_observed": true
+      }
+    },
+    "control_path": {
+      "authorizes_execution": false,
+      "boundaries": "pause_effect_claim_start_through_activation_budget_evaluation_end",
+      "by_group_ms": {
+        "adapter": 4572.974,
+        "authority": 65.399,
+        "authorization": 121.051,
+        "effect_journal": 75.089,
+        "worker_evidence": 3438.107
+      },
+      "clock": "worker_monotonic",
+      "duration_ms": 8278.229,
+      "independent_gate_ms": {
+        "capture_fenced_witness": null,
+        "publish_preflight_evidence": null,
+        "wait_for_fenced_order": null
+      },
+      "independent_gate_reached": false,
+      "phase_by_step_ms": {
+        "apply_final_changes": {
+          "adapter": 2995.485,
+          "authority": 10.422,
+          "authorization": 26.667,
+          "effect_journal": 24.053
+        },
+        "fence_source_writes": {
+          "adapter": 499.626,
+          "authority": 13.14,
+          "authorization": 31.529,
+          "effect_journal": 17.368,
+          "worker_evidence": 1059.118
+        },
+        "pause_admission": {
+          "adapter": 401.44,
+          "authority": 9.287,
+          "authorization": 42.085,
+          "effect_journal": 11.953
+        },
+        "record_activation_intent": {
+          "authority": 8.578
+        },
+        "verify_final_state": {
+          "adapter": 676.424,
+          "authority": 23.971,
+          "authorization": 20.77,
+          "effect_journal": 21.715,
+          "worker_evidence": 2378.989
+        }
+      },
+      "post_final_confirmation_to_budget_end_ms": 2411.606,
+      "raw_record_sha256": "c8287378565dbffafc50312116a1195a8a0a1a220bcaca19cfd78b9bf58347ee",
+      "unmeasured_ms": 5.61,
+      "verified_disjoint_spans": true
+    },
+    "held": {
+      "action": "cutover_budget_expired_before_activation",
+      "activation_possible": false,
+      "authorizes_execution": false,
+      "clock": "control_database",
+      "confirmed_write_steps": [
+        "pause_admission",
+        "fence_source_writes",
+        "apply_final_changes",
+        "verify_final_state"
+      ],
+      "diagnostic_sha256": "c8287378565dbffafc50312116a1195a8a0a1a220bcaca19cfd78b9bf58347ee",
+      "handoff_admin_connections_opened": 4,
+      "pause_to_confirmation_ms": {
+        "apply_final_changes": 5129,
+        "fence_source_writes": 1010,
+        "pause_admission": 449,
+        "verify_final_state": 5860
+      },
+      "pause_to_hold_ms": 8272,
+      "reason": "CONTRACT_BREACH",
+      "source_fence_verified": true,
+      "stage": "before_activation",
+      "state": "SAFE_HOLD"
+    },
+    "local_budget_regression": {
+      "run_sha256": "c334999bb3f5a1ad16d2b23a84ff9c872d2d3b299a195f9c3fae4caa9743ace6",
+      "test_counts": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 6
+      }
+    },
+    "local_control_path": {
+      "authorizes_execution": false,
+      "boundaries": "pause_effect_claim_start_through_activation_budget_evaluation_end",
+      "by_group_ms": {
+        "adapter": 52.849,
+        "authority": 183.88,
+        "authorization": 179.136,
+        "effect_journal": 70.732,
+        "verification_program": 350.065,
+        "worker_evidence": 64.429
+      },
+      "clock": "worker_monotonic",
+      "duration_ms": 935.907,
+      "independent_gate_ms": {
+        "capture_fenced_witness": 211.97,
+        "publish_preflight_evidence": 86.09,
+        "wait_for_fenced_order": 52.005
+      },
+      "independent_gate_reached": true,
+      "phase_by_step_ms": {
+        "apply_final_changes": {
+          "adapter": 33.693,
+          "authority": 23.532,
+          "authorization": 40.255,
+          "effect_journal": 20.782
+        },
+        "before_activation": {
+          "verification_program": 350.065
+        },
+        "fence_source_writes": {
+          "adapter": 12.194,
+          "authority": 18.633,
+          "authorization": 46.545,
+          "effect_journal": 21.849,
+          "worker_evidence": 19.643
+        },
+        "pause_admission": {
+          "adapter": 3.266,
+          "authority": 12.505,
+          "authorization": 38.632,
+          "effect_journal": 10.451
+        },
+        "record_activation_intent": {
+          "authority": 37.695
+        },
+        "verify_final_state": {
+          "adapter": 3.696,
+          "authority": 91.515,
+          "authorization": 53.704,
+          "effect_journal": 17.65,
+          "worker_evidence": 44.786
+        }
+      },
+      "post_final_confirmation_to_budget_end_ms": 541.635,
+      "raw_record_sha256": "229bc119d3f0f9b59e6c80c08cb3040a23bf59749760f79f5a530874e7855f75",
+      "unmeasured_ms": 34.817,
+      "verified_disjoint_spans": true
+    },
+    "local_signed_sustained_comparison": {
+      "arrival_interval_ms": 62.5,
+      "authority_witness_sha256": "5454c5bd9a1c59a72b4d3c99528785aeff1128732834c029356978b9b8c2c844",
+      "client_report_sha256": "109385b286b5fde82096666d8615040eddbfbddfdddcc84ae11b89eff6dc6d3b",
+      "confirmed": 3600,
+      "data_integrity": "SATISFIED",
+      "first_uploads_within_interval": 3567,
+      "independent_data_sha256": "9074c90868829cf1d82f8e5f76499ddab94bdb299930c62510d2c99d07ad95b0",
+      "local_databases_removed": true,
+      "local_tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      },
+      "matching_amounts": 3600,
+      "matching_receipt_ids": 3600,
+      "max_first_upload_delay_ms": 467.840625,
+      "operational_qualification": false,
+      "receipt_sha256": "2713854383db88272ec47fb58d4d01ff219202c31186f7115c3c99c018ab7e75",
+      "run_sha256": "229bc119d3f0f9b59e6c80c08cb3040a23bf59749760f79f5a530874e7855f75",
+      "runtime": "three independent PostgreSQL processes sharing one host",
+      "scheduled_requests": 3600,
+      "signature_verified": true,
+      "signed_decision": "fail",
+      "source_commit": "66acbafb225adbef670b60c6c51a8414583ece2d",
+      "state": "ROUTE_CONFIRMED",
+      "target_authority_confirmed": true,
+      "write_admission_pause_upper_bound_ms": 1228
+    },
+    "local_tls_regression": {
+      "run_sha256": "eb438a3e1b5a3a14fe67090637f3957da883c2f3f2162d6a95ef3a6234b07ab6",
+      "test_counts": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 1
+      }
+    },
+    "measured_replication": {
+      "authorizes_execution": false,
+      "clock": "worker_monotonic",
+      "complete": true,
+      "phases_ms": [
+        {
+          "elapsed_ms": 168.94,
+          "phase": "source_fence"
+        },
+        {
+          "elapsed_ms": 295.604,
+          "phase": "replication_registration"
+        },
+        {
+          "elapsed_ms": 71.757,
+          "phase": "wal_acknowledgement"
+        },
+        {
+          "elapsed_ms": 454.928,
+          "phase": "sequence_copy"
+        },
+        {
+          "elapsed_ms": 671.909,
+          "phase": "parity_before_release"
+        },
+        {
+          "elapsed_ms": 543.251,
+          "phase": "replication_release"
+        },
+        {
+          "elapsed_ms": 758.099,
+          "phase": "post_release_checkpoint"
+        },
+        {
+          "elapsed_ms": 676.144,
+          "phase": "independent_final_state"
+        }
+      ]
+    },
+    "registered_contract": {
+      "arrival_interval_ms": 62.5,
+      "max_write_admission_pause_ms": 5000,
+      "scheduled_requests": 3600,
+      "sha256": "5a2093060e664be2eafc068166e82b6a49c8e30245c4a5b875af84452b038180"
+    },
+    "source_commit": "66acbafb225adbef670b60c6c51a8414583ece2d"
+  },
   "fence_detach_peer_overlap_repeat": {
     "attempt": {
       "cloud_resources_created": true,
