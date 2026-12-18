@@ -1635,7 +1635,8 @@ def main(argv=None):
                 report["passed"] = False
         if args.suite == "collector" and report["passed"]:
             receipts = ("sampled-metric-restart.json", "collector-credential-rotation.json",
-                        "collector-persisted-health.json")
+                        "collector-persisted-health.json", "collector-ingress-credential-rotation.json",
+                        "collector-ingress-registration-reload.json")
             report["collector_receipts_sha256"] = {
                 name: sha256((output / name).read_bytes()).hexdigest() for name in receipts if (output / name).is_file()
             }
