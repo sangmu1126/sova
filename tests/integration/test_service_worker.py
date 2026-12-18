@@ -1109,6 +1109,8 @@ def test_program_rejects_superseded_environment_before_target_writes(postgres_da
 
 def test_worker_holds_before_target_activation_when_pause_budget_is_exhausted(
         postgres_database, now, business, tmp_path):
+    from qualification_intake_program import capture_held_intake
+
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, pause_budget_ms=1)
     w = worker(h, "worker-with-short-budget")
     record = w.drive(h["tenant"], h["app"], h["unit"])
@@ -1124,6 +1126,11 @@ def test_worker_holds_before_target_activation_when_pause_budget_is_exhausted(
         )}
     assert "pause_admission" in actions and "activate_target" not in actions and "commit_route" not in actions
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])
+    timing = capture_held_intake(h, record)
+    assert timing["action"] == "cutover_budget_expired_before_activation"
+    assert timing["state"] == "SAFE_HOLD" and timing["authorizes_execution"] is False
+    assert "activate_target" not in timing["confirmed_write_steps"] and "commit_route" not in timing["confirmed_write_steps"]
+    assert 1 <= max(timing["pause_to_confirmation_ms"].values()) <= timing["pause_to_hold_ms"]
 
 
 def test_worker_rejects_stabilization_when_recording_activation_exceeds_the_pause_budget(

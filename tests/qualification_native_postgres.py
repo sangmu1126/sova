@@ -1156,6 +1156,8 @@ def main(argv=None):
             "src/sova/service/worker.py", "src/sova/application/handoff_coordinator.py",
             "src/sova/adapters/postgres_effects.py", "tests/postgres_business.py", "tests/qualification_timing.py",
         ))
+    if args.suite == "cutover-budget":
+        sources.append(repo / "tests/qualification_intake_program.py")
     if args.suite == "protection":
         sources.extend(repo / path for path in (
             "src/sova/service/api.py", "src/sova/service/control_plane.py", "src/sova/service/placement_observation.py",
@@ -2223,6 +2225,9 @@ def main(argv=None):
             report["runtime_checks_passed"] = report.get("passed") is True
             report["met_example_budgets"] = report["runtime_checks_passed"] and report.get("met_example_budgets") is True
             report["passed"] = report["met_example_budgets"]
+            if (held := output / "intake-cutover-held.json").is_file():
+                report["intake_hold_observation_sha256"] = sha256(held.read_bytes()).hexdigest()
+                report["passed"] = False
         (output / "run.json").write_text(json.dumps(report, indent=2) + "\n")
     return 0 if report.get("passed") else 1
 

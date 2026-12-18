@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
+from math import ceil
+import os
 from pathlib import Path
 import re
 import ssl
@@ -21,6 +23,8 @@ from test_service_control_plane import feeds_complete
 from test_service_worker import admitted, publish_program_proofs, worker
 
 from sova.adapters.postgres_evidence_observations import observation_text
+from sova.adapters.postgres_effects import read_confirmed_handoff_steps, read_handoff_pause_start
+from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.domain.evidence import EvidenceRecord, Gate, VerificationResult
 from sova.domain.handoff_authority import HandoffState
@@ -63,11 +67,59 @@ def _receipt_command(*args, expected=(0,)):
     return json.loads(command.stdout)
 
 
+def capture_held_intake(handoff, record):
+    plan = handoff["plan"]
+    lifecycle = PostgresLifecycleRepository(handoff["connect"], tenant_id=handoff["tenant"])
+    steps = [step for step in plan.steps if step.action in {
+        "pause_admission", "fence_source_writes", "apply_final_changes", "copy_content",
+        "verify_final_state", "activate_target", "commit_route",
+    }]
+    with lifecycle.transaction() as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='2s'")
+        action, held_at, observed = conn.execute("""SELECT action,recorded_at,document
+            FROM sova_control.handoff_authority_events
+            WHERE tenant_id=%s AND application_id=%s AND unit_digest=%s AND plan_digest=%s AND revision=%s""",
+            (record.tenant_id, record.application_id, record.unit_digest, record.plan_digest, record.revision),
+        ).fetchone()
+        assert observed == record.document and record.plan_digest == plan.fingerprint
+        confirmed = read_confirmed_handoff_steps(conn, plan, {step.step_id for step in steps})
+        pause = next(step for step in steps if step.action == "pause_admission")
+        started = read_handoff_pause_start(conn, plan) if pause.step_id in confirmed else None
+    observations = {}
+    elapsed = None
+    if started is not None:
+        assert all(started <= row[2] <= held_at for row in confirmed.values())
+        observations = {step.action: ceil((confirmed[step.step_id][2] - started).total_seconds() * 1000)
+                        for step in steps if step.step_id in confirmed}
+        elapsed = ceil((held_at - started).total_seconds() * 1000)
+    return {"state": str(record.state), "reason": record.reason, "action": action,
+            "source_fence_verified": record.fence_verified, "activation_possible": record.activation_possible,
+            "confirmed_write_steps": [step.action for step in steps if step.step_id in confirmed],
+            "pause_to_confirmation_ms": observations, "pause_to_hold_ms": elapsed,
+            "clock": "control_database", "authorizes_execution": False}
+
+
 def route_intake_program(handoff, registration, *, wait_for_fenced_order):
     runner = worker(handoff, "sustained-intake-worker")
+
+    def advance_until_evidence_needed(stage):
+        try:
+            record = runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
+        except ProtectionBlocked as error:
+            assert "observations are incomplete" in str(error)
+            return
+        state = str(record.state) if record is not None else "no_execution_lease"
+        if record is not None and record.state == HandoffState.SAFE_HOLD:
+            timing = capture_held_intake(handoff, record)
+            if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+                private_file(Path(directory) / "intake-cutover-held.json",
+                             json.dumps(timing | {"stage": stage}, sort_keys=True))
+            pytest.fail(f"Intake cutover held at {stage}: {timing['action']}")
+        pytest.fail(f"Expected the independently signed evidence gate at {stage}. Worker returned {state}")
+
     publish_program_proofs(handoff, include=lambda ob: ob.due_gate <= Gate.PROTECTION)
-    with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
-        runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
+    advance_until_evidence_needed("before_activation")
 
     wait_for_fenced_order()
     folder, arguments, _, _ = registration
@@ -75,8 +127,7 @@ def route_intake_program(handoff, registration, *, wait_for_fenced_order):
     captured = _receipt_command("capture-fenced-intake", *arguments, "--output", witness)
     assert json.loads(witness.read_bytes())["admissions"], "The independent reader must see an intake receipt before activation"
     publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.PREFLIGHT)
-    with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
-        runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
+    advance_until_evidence_needed("before_stabilization")
     return runner, witness, captured["fenced_witness_sha256"]
 
 
