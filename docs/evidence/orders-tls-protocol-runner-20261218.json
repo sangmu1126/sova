@@ -1,0 +1,54 @@
+{
+  "results": {
+    "http1": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "21ddbca914f5f91c0a734dcf1a1c17211a83b83ff83dc32d22dcf7eb9a65855c",
+        "intake-program-client-report.json": "bc5de4a4cdd068e2f0ae7540ec49640e4f03d2ce0b6060cc6c1e43725f781804",
+        "intake-program-signed-receipt.json": "eb2410cc0ecd1e771917493b276f569788c6d24d26d49369377dcc0f0f8cca28",
+        "results.xml": "8a399cf3dbf7e8008ab3e02832fca4e83a097af350fea09d433425f5c1db5a52",
+        "run.json": "29f30b494a7fc1954bf47e5c9c0f115b294eed93d1c451bd38a716c050131b2f"
+      },
+      "cloud_resources_created": false,
+      "database_files_removed": true,
+      "first_attempt_accepted": 1440,
+      "first_uploads_over_budget": 5,
+      "maximum_first_upload_ms": 127.897542,
+      "orders_confirmed": 1440,
+      "signed_decision": "fail",
+      "signed_state": "incomplete",
+      "tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "http2": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "51589208e1faf28f50625fc18d888e57755d2e6522fdea91637e9635a98f9239",
+        "intake-program-client-report.json": "f27e3e32ce78077f7cd26313374a688fe33cd66f0ef75455c5c32a48f5cfaa82",
+        "intake-program-signed-receipt.json": "ba2250cc323f3943f6f438626664baa63d60eae787eb92986dfadbe3f79b3a36",
+        "results.xml": "adeb9310e3cb5beb7900d564f2967d01901a4f33e6d7b9c93e9e1674f1e93c0e",
+        "run.json": "67bab152181f8424bc4f7130a4027b0bc14186b3cba17b7b5d0d68e4d322b7cf"
+      },
+      "cloud_resources_created": false,
+      "database_files_removed": true,
+      "first_attempt_accepted": 1440,
+      "first_uploads_over_budget": 7,
+      "maximum_first_upload_ms": 117.528375,
+      "orders_confirmed": 1440,
+      "signed_decision": "fail",
+      "signed_state": "incomplete",
+      "tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      }
+    }
+  },
+  "same_registered_workload_except_protocol": true,
+  "source": "0f6a3d7cf0adf12d7efcca4e12eeba6c58227088",
+  "wheel_requirements_sha256": "67f00ed8605eaf552a1e5c4aa5caeb0d4745c93e755a3be45f7eb87e09e1a53c",
+  "wrong_proxy_digest_rejected_before_creating_artifacts": true
+}
