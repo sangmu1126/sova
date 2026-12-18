@@ -25,6 +25,21 @@ def fixed_origin(origin):
     return origin.rstrip("/")
 
 
+async def _read_order_response(response):
+    side = response.headers.get("x-sova-side")
+    side = side if side in ("source", "target") else None
+    if response.status_code not in (200, 201):
+        return response.status_code, side, None, response.headers.get("retry-after")
+    if response.headers.get("content-encoding", "identity") != "identity":
+        return 500, None, None, None
+    body = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=4096):
+        body.extend(chunk)
+        if len(body) > 4096:
+            return 500, None, None, None
+    return response.status_code, side, json_document(body.decode(), 4096), None
+
+
 async def order_response(client, origin, *, bearer_token, tenant, run, intent, method, timeout):
     headers = {
         "authorization": "Bearer " + bearer_token,
@@ -35,23 +50,18 @@ async def order_response(client, origin, *, bearer_token, tenant, run, intent, m
     inputs = {"params": key} if method == "GET" else {
         "json": {"customer": intent.customer, "amount": intent.amount},
     }
+    loop = asyncio.get_running_loop()
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout) as budget:
             async with client.stream(
                 method, origin + "/orders", timeout=timeout, headers=headers, **inputs,
             ) as response:
-                side = response.headers.get("x-sova-side")
-                side = side if side in ("source", "target") else None
-                if response.status_code not in (200, 201):
-                    return response.status_code, side, None, response.headers.get("retry-after")
-                if response.headers.get("content-encoding", "identity") != "identity":
-                    return 500, None, None, None
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=4096):
-                    body.extend(chunk)
-                    if len(body) > 4096:
-                        return 500, None, None, None
-                return response.status_code, side, json_document(body.decode(), 4096), None
+                observed = await _read_order_response(response)
+            deadline = budget.when()
+            # A ready response can resume before the expired timeout callback.
+            if deadline is not None and loop.time() >= deadline:
+                raise TimeoutError
+            return observed
     except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, TimeoutError):
         return 503, None, None, None
     except (ValueError, TypeError):

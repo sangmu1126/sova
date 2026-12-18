@@ -343,6 +343,8 @@ def order_gateway(origin=None, *, ca_file=None, bearer_token=None, tenant, run, 
                         if probe:
                             method = "GET"
                         status, side, body, hint = await upstream(intent, method, min(ATTEMPT_SECONDS, remaining))
+                        if time.monotonic() >= deadline:
+                            break
                         if status in _TRANSIENT and (hint is None or re.fullmatch(r"[0-9]{1,5}", hint)):
                             retry_in = max(RETRY_INTERVAL_SECONDS, int(hint or "0"))
                         if side and method == "GET":
@@ -356,6 +358,8 @@ def order_gateway(origin=None, *, ca_file=None, bearer_token=None, tenant, run, 
                             await window.finish(revision, probe=probe, retry_in=retry_in, recovered=recovered)
                 finally:
                     connections.release()
+                if time.monotonic() >= deadline:
+                    break
                 if status in (200, 201):
                     expected = {"customer": intent.customer, "idempotency_key": intent.idempotency_key,
                                 "amount": body.get("amount") if isinstance(body, dict) else None}

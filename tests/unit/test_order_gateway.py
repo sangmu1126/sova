@@ -4,13 +4,16 @@ import asyncio
 from collections import deque
 import ssl
 import time
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import httpx
 import pytest
 
 from sova.qualification import order_gateway as gateway
+from sova.qualification.http_orders import order_response
 from sova.qualification.order_intake import PostgresOrderIntake
+from sova.qualification.requests import OrderIntent
 
 TOKEN = "b" * 32
 HEADERS = {
@@ -105,6 +108,56 @@ def test_long_upstream_retry_hint_does_not_extend_the_request_budget(protocol):
     pending.append(httpx.Response(503, headers={"retry-after": "60"}))
     assert client.post("/orders", headers=HEADERS, json=ORDER).status_code == 503
     assert [item.method for item in requests] == ["POST"]
+
+
+@pytest.mark.parametrize("status", [200, 404])
+@pytest.mark.parametrize("delay", [0.1, 1.1])
+def test_order_attempt_does_not_use_an_upstream_response_delivered_after_its_deadline(monkeypatch, status, delay):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        elapsed = 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
+
+        async def upstream(_request):
+            result = loop.create_future()
+
+            def finish():
+                nonlocal elapsed
+                elapsed += delay
+                result.set_result(httpx.Response(status, headers={"x-sova-side": "target"}, json=RECEIPT))
+
+            loop.call_soon(finish)
+            return await result
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            return await order_response(client, "https://active.example.test", bearer_token=TOKEN,
+                                        tenant="tenant", run="trial",
+                                        intent=OrderIntent("gateway", "customer", "order-key", "12.34"),
+                                        method="GET", timeout=1)
+
+    expected = (status, "target", RECEIPT if status == 200 else None, None)
+    assert asyncio.run(exercise()) == (expected if delay < 1 else (503, None, None, None))
+
+
+def test_gateway_does_not_confirm_an_order_after_the_request_budget(monkeypatch):
+    elapsed = 0.0
+    methods = []
+    monkeypatch.setattr(gateway, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + elapsed))
+
+    async def upstream(*_args, method, **_kwargs):
+        nonlocal elapsed
+        methods.append(method)
+        elapsed += gateway.DEADLINE_SECONDS + 0.1
+        return 200, "target", RECEIPT, None
+
+    monkeypatch.setattr(gateway, "order_response", upstream)
+    app = gateway.order_gateway("https://active.example.test", ca_file=ssl.get_default_verify_paths().cafile,
+                                bearer_token=TOKEN, tenant="tenant", run="trial")
+    with TestClient(app) as client:
+        response = client.post("/orders", headers=HEADERS, json=ORDER)
+    assert response.status_code == 503 and response.json() == {"error": "order completion not confirmed"}
+    assert methods == ["POST"]
 
 
 def test_shared_outage_has_one_probe_per_interval_while_orders_wait(monkeypatch):
