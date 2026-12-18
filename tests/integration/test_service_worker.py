@@ -435,11 +435,51 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
               "maximum_concurrency": 2}
     workload = sha256(b"one order before cutover and one durably admitted during the write pause").hexdigest()
     workload_profile = {"sha256": workload, "scheduled_requests": 2, "max_first_upload_delay_ms": 1000}
+    stack = ExitStack()
+    request.addfinalizer(stack.close)
+    metrics_image = os.environ.get("SOVA_TEST_PROGRAM_TELEMETRY_IMAGE")
+    metrics_policy = None
+    if metrics_image:
+        from test_telemetry_window_live import scraped_canaries, telemetry_commands
+
+        assert independent, "Same-run telemetry requires independent TLS business databases"
+        metric_scopes = {}
+        revisions = {"source": "a" * 64, "target": "b" * 64}
+        policy_file, _, _, changes, _, _, gap, _, wait_target_scrapes = stack.enter_context(
+            scraped_canaries(tmp_path, metrics_image, metric_scopes, revisions))
+        metrics_policy = {
+            "backend_sha256": sha256(policy_file.read_bytes()).hexdigest(),
+            "window_seconds": 3, "minimum_successes": 1, "require_success_only": True,
+            "maximum_sample_gap_ms": 2100,
+            "environments": {
+                environment.profile_id: {"deployment_digest": revisions[side], "health_route": "/health"}
+                for side, environment in zip(revisions, profiles(), strict=True)
+            },
+        }
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
-                 client_workload_profile=workload_profile)
+                 client_workload_profile=workload_profile, telemetry_window_policy=metrics_policy)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
+
+    def publish_fixtures(*, include, **kwargs):
+        return publish_program_proofs(h, include=lambda item: include(item) and (
+            not metrics_image or item.obligation_id != telemetry_window.OBLIGATION), **kwargs)
+
+    if metrics_image:
+        with changes:
+            metric_scopes.update(source=program.source_scope, target=program.target_scope)
+        wait_target_scrapes(present=True)
+        collect_window = telemetry_commands(tmp_path / "program-telemetry", h, policy_file, capsys)
+        metrics_model = publish_fixtures(include=lambda _: False)
+
+        def publish_live_window(label, *, result="pass"):
+            signed, _ = collect_window(label, result=result)
+            assert signed["artifact"]["run"] == reference.run
+            published = h["plane"].publish_migration_observation(
+                h["people"][Role.ATTESTOR], h["app"], metrics_model, signed)
+            assert published["authorizes_execution"] is False
+            return signed
 
     def open_hold(hold_id):
         with lifecycle.transaction() as conn:
@@ -454,8 +494,6 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
             "Incident reviewed", "release-proof", "e" * 64, hold.raised_at, hold.raised_at + timedelta(minutes=5),
         ))
 
-    stack = ExitStack()
-    request.addfinalizer(stack.close)
     client_journal = RequestJournal.create(tmp_path / "program-client.sqlite", run_id=reference.run_id,
                                           tenant_id=h["tenant"], profile_digest=workload, capture_uploads=True)
     stack.callback(client_journal.close)
@@ -524,12 +562,15 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
     assert h["route"].get() == business["names"]["src"]
-    publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
+    publish_fixtures(include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
+    if metrics_image:
+        publish_live_window("before-fence")
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     assert h["route"].get() == business["names"]["src"]
     release_hold(open_hold("preflight-review"))
-    with pytest.raises(ProtectionBlocked, match="collected after the latest security hold release"):
+    denied = ("observations are incomplete" if metrics_image else "collected after the latest security hold release")
+    with pytest.raises(ProtectionBlocked, match=denied):
         drive()
     assert h["route"].get() == business["names"]["src"]
     with lifecycle.transaction() as conn:
@@ -569,7 +610,9 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
         from qualification_intake_cli import capture_receipt_program
 
         cli_intake = capture_receipt_program(tmp_path, request, capsys, postgres_database, business, h, observer_role)
-    publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
+    publish_fixtures(include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
+    if metrics_image:
+        activation_window = publish_live_window("before-activation")
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         drive()
     assert h["route"].get() == business["names"]["tgt"]
@@ -659,12 +702,14 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     cutover = by_action["commit_route"]
     early_postflight = cutover.observation.observed_at
     assert early_postflight < admission_window[1]
-    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+    publish_fixtures(include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(real_receipt, VerificationResult.PASS), observed_at=early_postflight,
                            service_level=({"report_sha256": sha256(before_raw).hexdigest()}, VerificationResult.UNKNOWN))
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     after_slo, after_raw = measure("target", program.target_scope)
+    if metrics_image:
+        publish_live_window("after-route")
     qualified_slo = service_level_observation(policy, before_slo, after_slo)
     assert post_change_slo.brackets_cutover(qualified_slo, admission_window[1], pause_at=admission_window[0])
     cli_files = {"program": json.dumps(program.document), "contract": h["world"]["contract"].canonical,
@@ -686,7 +731,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     premature_target = after_slo | {"started_at": too_early.isoformat(),
                                     "ended_at": (too_early + timedelta(seconds=policy["window_seconds"])).isoformat()}
     signed_too_early = service_level_observation(policy, before_slo, premature_target)
-    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+    publish_fixtures(include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(real_receipt, VerificationResult.PASS),
                            service_level=(signed_too_early, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must bracket the confirmed traffic handoff"):
@@ -697,32 +742,32 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     for wrong in (shortened_sample, real_receipt | {"workload_profile_sha256": "0" * 64},
                   real_receipt | {"maximum_first_upload_delay_ms": 1001}):
         with pytest.raises(ContractError, match="does not match the registered program"):
-            publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+            publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                                    client_observation=(wrong, VerificationResult.PASS))
     shortened = {**real_receipt, "write_admission_pause_ms": bound - 1}
-    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+    publish_fixtures(include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(shortened, VerificationResult.PASS),
                            service_level=(qualified_slo, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
     stamp = datetime.fromisoformat(real_receipt["fenced_intake"]["fenced_at"]) + timedelta(microseconds=1)
     mismatched_fence = real_receipt | {"fenced_intake": real_receipt["fenced_intake"] | {"fenced_at": stamp.isoformat()}}
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+    publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(mismatched_fence, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="must match the durable write window"):
         drive()
-    publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
+    publish_fixtures(include=lambda ob: ob.due_gate == Gate.POSTFLIGHT,
                            client_observation=(failure, VerificationResult.FAIL),
                            service_level=(qualified_slo, VerificationResult.PASS))
     with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
         drive()
-    profile = publish_program_proofs(h, include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
+    profile = publish_fixtures(include=lambda ob: ob.due_gate == Gate.POSTFLIGHT
                                      and ob.obligation_id != post_change_slo.OBLIGATION,
                                      client_observation=(real_receipt, VerificationResult.PASS))
     if independent:
         from qualification_intake_cli import sign_and_publish_receipt_program
 
-        sign_and_publish_receipt_program(cli_intake, capsys, business, h, client_journal, profile)
+        signed_client = sign_and_publish_receipt_program(cli_intake, capsys, business, h, client_journal, profile)
 
     def publish_actual_slo(after, raw):
         from oidc_fixture import AUDIENCE, ISSUER, Issuer
@@ -754,13 +799,29 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
             first = api.post(url, headers=issuer.token(h["tenant"], "attestor"), json=signed)
             assert first.status_code == 201 and first.json()["evidence_id"] == summary["evidence_id"]
             assert api.post(url, headers=issuer.token(h["tenant"], "attestor"), json=signed).json() == first.json()
+        return signed
 
     after_slo, after_raw = measure("target", program.target_scope)
     qualified_slo = service_level_observation(policy, before_slo, after_slo)
-    publish_actual_slo(after_slo, after_raw)
+    signed_slo = publish_actual_slo(after_slo, after_raw)
     auditor = h["people"][Role.AUDITOR]
     def report():
         return h["plane"].migration_readiness(auditor, h["app"], profile)["report"]["run_verification"]
+    if metrics_image:
+        gap.set()
+        try:
+            wait_target_scrapes(present=False)
+            missing_window = publish_live_window("target-series-missing", result="unknown")
+            assert report()["status"] == "incomplete"
+            with pytest.raises(ProtectionBlocked, match="Required program observations have not passed"):
+                drive()
+            assert h["route"].get() == business["names"]["tgt"]
+            before_recovery = h["plane"].plan_detail(auditor, h["app"], h["plan"].plan_id)["recorded_gate_checks"]
+            assert [item["phase"] for item in before_recovery] == ["before_activation"]
+        finally:
+            gap.clear()
+        wait_target_scrapes(present=True)
+        stabilization_window = publish_live_window("before-stabilization")
     assert report()["reason"] == "postcheck_unverified"
     assert drive().state == HandoffState.HANDOFF_COMPLETE
     verified = report()
@@ -779,6 +840,35 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     assert gate_history[0]["authority_revision"] > gate_history[1]["authority_revision"]
     assert gate_history[0]["evidence_count"] == len(program.requirements) > gate_history[1]["evidence_count"]
     assert len({item["receipt_sha256"] for item in gate_history}) == 2
+    if metrics_image:
+        with lifecycle.transaction() as conn:
+            selected = conn.execute("""SELECT program_gate_receipt FROM sova_control.handoff_authority_events
+                WHERE tenant_id=%s AND application_id=%s AND unit_digest=%s AND plan_digest=%s
+                  AND program_gate_receipt IS NOT NULL ORDER BY revision""",
+                (h["tenant"], h["app"], h["unit"], h["plan"].fingerprint)).fetchall()
+        (activated,), (stabilized,) = selected
+        assert activated["gate"] == Gate.PREFLIGHT and stabilized["gate"] == Gate.POSTFLIGHT
+        for recorded, documents in (
+            (activated, (activation_window,)),
+            (stabilized, (stabilization_window, signed_slo, signed_client)),
+        ):
+            assert recorded["program_sha256"] == program.fingerprint
+            rows = {row["obligation_id"]: row for row in recorded["evidence"]}
+            for document in documents:
+                evidence = document["envelope"]["evidence"]
+                assert document["artifact"]["run"] == reference.run
+                assert rows[evidence["obligation_id"]]["evidence_id"] == evidence["evidence_id"]
+                assert rows[evidence["obligation_id"]]["artifact_sha256"] == evidence["artifact_digest"]
+        if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+            telemetry_proof = {
+                "program_sha256": program.fingerprint, "run": reference.run, "plan_sha256": h["plan"].fingerprint,
+                "prometheus_image": metrics_image, "metrics_input": "controlled_mtls_http_canaries",
+                "activation_telemetry": activation_window, "stabilization_telemetry": stabilization_window,
+                "missing_telemetry": missing_window, "stabilization_slo": signed_slo,
+                "stabilization_client": signed_client, "gate_receipts": gate_history,
+                "run_verification": verified,
+            }
+            private_file(Path(parent) / "same-run-observability.json", json.dumps(telemetry_proof, sort_keys=True))
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         directory = Path(parent)
         private_file(directory / "independent-program-slo-source.json", before_raw.decode())
@@ -829,7 +919,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     release_hold(review)
     assert report()["reason"] == "evidence_predates_hold_release"
     assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version != CLIENT_COMPLETION_VERIFIER,
+    publish_fixtures(include=lambda ob: ob.verifier_version != CLIENT_COMPLETION_VERIFIER,
                            service_level=(qualified_slo, VerificationResult.PASS))
     assert report()["reason"] == "evidence_predates_hold_release"
     assert client.lookup(first) == 200 and durable.lookup(during) == 200
@@ -839,16 +929,23 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     }))
     assert verdict == VerificationResult.PASS
     assert renewed["report_sha256"] != real_receipt["report_sha256"]
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+    publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, verdict))
     assert report()["reason"] == "evidence_predates_hold_release"
     after_release, fresh_raw = measure("target", program.target_scope)
     publish_actual_slo(after_release, fresh_raw)
+    if metrics_image:
+        stale = h["plane"].migration_readiness(auditor, h["app"], profile)["report"]
+        assert stale["run_verification"]["status"] == "incomplete"
+        current_window, = (row for area in stale["areas"] for row in area["requirements"]
+                           if row["id"] == telemetry_window.OBLIGATION)
+        assert current_window["result"] == "unknown"
+        publish_live_window("after-final-hold-release")
     assert report()["status"] == "verified"
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+    publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(missing, VerificationResult.UNKNOWN))
     assert report()["reason"] == "evidence_missing"
-    publish_program_proofs(h, include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
+    publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(renewed, VerificationResult.PASS))
     from sova.service import program_observation
 

@@ -457,6 +457,37 @@ def test_real_prometheus_window_requires_traffic_from_both_registered_deployment
             assert min(target["history_gaps_ms"].values()) > 2100
 
 
+def telemetry_commands(directory, h, policy_file, capsys):
+    """Measure and sign retained Prometheus frames for the admitted run."""
+    directory.mkdir(mode=0o700)
+    program, _, reference = h["program_gate"]
+    signer, key = h["telemetry_verifier"]
+    program_path = private_file(directory / "program.json", canonical_json(program.document, limit=131072))
+    contract_path = private_file(directory / "contract.json", h["world"]["contract"].canonical)
+    binding_path = private_file(directory / "run.json", canonical_json({
+        "program_sha256": program.fingerprint, "run": reference.run,
+    }))
+    required = ["--program", str(program_path), "--contract", str(contract_path), "--run-binding", str(binding_path)]
+
+    def measure_and_sign(label, *, result):
+        report = directory / (label + "-private.json")
+        signed = directory / (label + "-signed.json")
+        assert qualification(["measure-telemetry-window", *required, "--metrics-backend", str(policy_file),
+                              "--output", str(report)]) == (0 if result == "pass" else 3)
+        measured = json.loads(capsys.readouterr().out)
+        key_path = private_file(directory / "metrics.key", key.private_bytes_raw().hex())
+        try:
+            assert qualification(["sign-telemetry-window", *required, "--telemetry-report", str(report),
+                                  "--telemetry-report-sha256", measured["report_sha256"], "--key-file", str(key_path),
+                                  "--key-id", signer.key_id, "--issuer", signer.issuer_id, "--output", str(signed)]) == 0
+        finally:
+            key_path.unlink()
+        assert json.loads(capsys.readouterr().out)["result"] == result
+        return json.loads(signed.read_text()), measured["report_sha256"]
+
+    return measure_and_sign
+
+
 def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, http_business, now, tmp_path, capsys):
     image = os.environ.get("SOVA_TEST_INTAKE_PROMETHEUS_IMAGE")
     if not image:
@@ -476,8 +507,6 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         h = admitted(postgres_database, now, http_business, witness_dir=tmp_path, program_gate=True,
                      telemetry_window_policy=policy)
         program, _, reference = h["program_gate"]
-        signer, key = h["telemetry_verifier"]
-        contract = h["world"]["contract"]
         with changes:
             scopes.update(source=program.source_scope, target=program.target_scope)
         controlled = worker(h, "telemetry-bound-worker")
@@ -487,32 +516,18 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         assert h["route"].get() == http_business["names"]["src"]
         read_model = publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT
                                             and ob.obligation_id != telemetry_window.OBLIGATION)
-        program_path = private_file(tmp_path / "program.json", canonical_json(program.document, limit=131072))
-        contract_path = private_file(tmp_path / "contract.json", contract.canonical)
-        binding_path = private_file(tmp_path / "run.json", canonical_json({
-            "program_sha256": program.fingerprint, "run": reference.run,
-        }))
-        key_path = private_file(tmp_path / "metrics.key", key.private_bytes_raw().hex())
-        required = ["--program", str(program_path), "--contract", str(contract_path), "--run-binding", str(binding_path)]
+        measurements = tmp_path / "telemetry-measurements"
+        measure_and_sign = telemetry_commands(measurements, h, policy_file, capsys)
 
         def writer_enabled(side):
             with http_business["connect"](http_business["names"][side]) as conn:
                 return conn.execute("SELECT has_table_privilege(%s, 'public.orders', 'INSERT')", (http_business["app"],)).fetchone()[0]
 
         def observe_and_submit(label, *, result):
-            report = tmp_path / (label + "-private.json")
-            signed = tmp_path / (label + "-signed.json")
-            assert qualification(["measure-telemetry-window", *required, "--metrics-backend", str(policy_file),
-                                  "--output", str(report)]) == (0 if result == "pass" else 3)
-            measured = json.loads(capsys.readouterr().out)
-            assert qualification(["sign-telemetry-window", *required, "--telemetry-report", str(report),
-                                  "--telemetry-report-sha256", measured["report_sha256"], "--key-file", str(key_path),
-                                  "--key-id", signer.key_id, "--issuer", signer.issuer_id, "--output", str(signed)]) == 0
-            assert json.loads(capsys.readouterr().out)["result"] == result
-            body = json.loads(signed.read_text())
+            body, report_sha256 = measure_and_sign(label, result=result)
             published = h["plane"].publish_migration_observation(h["people"][Role.ATTESTOR], h["app"], read_model, body)
             assert published["authorizes_execution"] is False
-            return measured["report_sha256"]
+            return report_sha256
 
         pause_target.set()
         sleep(1.4)
@@ -526,7 +541,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         pause_target.clear()
 
         observe_and_submit("before-scrape-loss", result="pass")
-        earlier = json.loads((tmp_path / "before-scrape-loss-signed.json").read_text())["envelope"]["evidence"]
+        earlier = json.loads((measurements / "before-scrape-loss-signed.json").read_text())["envelope"]["evidence"]
         gap.set()
         try:
             wait_target_scrapes(present=False)
@@ -542,7 +557,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
 
         wait_target_scrapes(present=True)
         observe_and_submit("recovered-scrape", result="pass")
-        prior = json.loads((tmp_path / "recovered-scrape-signed.json").read_text())["envelope"]["evidence"]
+        prior = json.loads((measurements / "recovered-scrape-signed.json").read_text())["envelope"]["evidence"]
         target_alert.set()
         target_refusal.set()
         try:
@@ -575,7 +590,7 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
             recorded, = conn.execute("""SELECT program_gate_receipt FROM sova_control.handoff_authority_events
                 WHERE tenant_id=%s AND application_id=%s AND plan_digest=%s AND program_gate_receipt IS NOT NULL""",
                 (h["tenant"], h["app"], h["plan"].fingerprint)).fetchone()
-            signed = json.loads((tmp_path / "both-healthy-signed.json").read_text())
+            signed = json.loads((measurements / "both-healthy-signed.json").read_text())
             selected = next(row for row in recorded["evidence"] if row["obligation_id"] == telemetry_window.OBLIGATION)
             assert selected["artifact_sha256"] == signed["envelope"]["evidence"]["artifact_digest"]
             assert selected["evidence_id"] == signed["envelope"]["evidence"]["evidence_id"]
@@ -584,8 +599,8 @@ def test_measured_window_unlocks_only_its_admitted_cutover(postgres_database, ht
         assert len(summary["receipt_sha256"]) == 64 and summary["phase"] == "before_activation"
         assert summary["evidence_count"] == len(recorded["evidence"])
         if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
-            failure_file = tmp_path / "verified-refusal-with-alert-signed.json"
-            recovery_file = tmp_path / "both-healthy-signed.json"
+            failure_file = measurements / "verified-refusal-with-alert-signed.json"
+            recovery_file = measurements / "both-healthy-signed.json"
             private_file(Path(directory) / "alert-cutover-readback.json", canonical_json({
                 "failure_envelope_sha256": sha256(failure_file.read_bytes()).hexdigest(),
                 "prior_pass_current_when_failure_selected": True,

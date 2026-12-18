@@ -51,6 +51,49 @@ CORE_TESTS = (
 )
 
 
+def pinned_prometheus(parser, runtime):
+    binding = json.loads(runtime.read_text())
+    image = binding.get("prometheus", "") if type(binding) is dict else ""
+    if (os.environ.get("DOCKER_CONTEXT") != "desktop-linux"
+            or type(image) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)):
+        parser.error("Qualification requires the pinned local Docker Desktop Prometheus image")
+    return image
+
+
+def same_run_observability(output, image, slo_reports):
+    from sova.adapters.postgres_evidence_observations import observation_text
+    from sova.domain import post_change_slo, telemetry_window
+
+    raw = (output / "same-run-observability.json").read_bytes()
+    proof = json.loads(raw)
+    for name, obligation, result in (
+        ("activation_telemetry", telemetry_window.OBLIGATION, "pass"),
+        ("stabilization_telemetry", telemetry_window.OBLIGATION, "pass"),
+        ("missing_telemetry", telemetry_window.OBLIGATION, "unknown"),
+        ("stabilization_slo", post_change_slo.OBLIGATION, "pass"),
+        ("stabilization_client", "migration:client-receipts", "pass"),
+    ):
+        candidate = proof[name]
+        record = candidate["envelope"]["evidence"]
+        artifact = candidate["artifact"]
+        if (record["obligation_id"] != obligation or record["result"] != result
+                or artifact["program_sha256"] != proof["program_sha256"] or artifact["run"] != proof["run"]
+                or record["artifact_digest"] != sha256(observation_text(artifact).encode()).hexdigest()):
+            raise ValueError("Signed observation differs from the recorded handoff")
+    client = proof["stabilization_client"]["artifact"]["observation"]
+    slo = proof["stabilization_slo"]["artifact"]["observation"]
+    verification = proof["run_verification"]
+    if (proof["prometheus_image"] != image or proof["metrics_input"] != "controlled_mtls_http_canaries"
+            or verification["status"] != "verified" or verification["run_id"] != proof["run"]["run_id"]
+            or [item["phase"] for item in proof["gate_receipts"]] != ["stabilized", "before_activation"]
+            or client["database_reconciled"] != 2 or client["fenced_intake"]["confirmed"] != 1
+            or any(slo[side]["report_sha256"] != fingerprint for side, fingerprint in slo_reports.items())):
+        raise ValueError("Same-run local TLS qualification is incomplete")
+    return {"record_sha256": sha256(raw).hexdigest(), "prometheus_image": image,
+            "gate_receipts": {item["phase"]: item["receipt_sha256"] for item in proof["gate_receipts"]},
+            "two_independent_database_receipts": True, "missing_target_telemetry_blocked_stabilization": True}
+
+
 def intake_cpu_layout(available, client_count, reserved, *, reserve_journal):
     service_count = len(available) - reserved - int(reserve_journal)
     if not 1 <= reserved <= client_count or service_count < 3:
@@ -567,6 +610,7 @@ def main(argv=None):
             if file_digest(executable, "sha256").hexdigest() != args.journey_haproxy_sha256:
                 parser.error("HAProxy binary differs from the qualification pin")
     suite_env, identity_owner, suite_timeout = {}, None, 270
+    program_prometheus = None
     linux_intake_owner = None
     if args.intake_linux_client_image:
         if (args.suite != "intake" or not args.independent_intake_gateway
@@ -603,11 +647,7 @@ def main(argv=None):
                         "or pooled_intake_checks or gateway_readiness or queue_observer or role_bound_durable_intake "
                         "or registered_intake_duty")
         if args.alert_runtime:
-            binding = json.loads(args.alert_runtime.read_text())
-            image = binding.get("prometheus", "") if type(binding) is dict else ""
-            if (os.environ.get("DOCKER_CONTEXT") != "desktop-linux"
-                    or type(image) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)):
-                parser.error("Order scrape qualification requires the pinned local Docker Desktop Prometheus image")
+            image = pinned_prometheus(parser, args.alert_runtime)
             suite_env = {"DOCKER_CONTEXT": "desktop-linux", "SOVA_TEST_INTAKE_PROMETHEUS_IMAGE": image}
         if args.suite == "telemetry-window" and any((args.browser_tools, args.browser_node, args.browser_executable)):
             from qualification_workspace_oidc import OPTIMIZED_IMAGE
@@ -777,6 +817,9 @@ def main(argv=None):
         selector = ("test_native_readiness or test_opted_in_worker_requires_current_and_causal_program_evidence "
                     "or test_program_rejects_superseded_environment_before_target_writes")
         suite_timeout = 420
+        if args.alert_runtime:
+            program_prometheus = pinned_prometheus(parser, args.alert_runtime)
+            suite_env.update(DOCKER_CONTEXT="desktop-linux", SOVA_TEST_PROGRAM_TELEMETRY_IMAGE=program_prometheus)
     elif args.suite == "cutover-budget":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
         selector = "pause_budget or durable_pause_start or test_real_timing_is_plan_bound"
@@ -1008,7 +1051,14 @@ def main(argv=None):
             "src/sova/service/program_observation.py", "src/sova/service/worker.py",
             "src/sova/adapters/postgres_migration_programs.py", "tests/qualification_orders.py",
             "tests/integration/test_order_intake.py", "tests/postgres_business.py",
+            "tests/qualification_intake_cli.py",
         ))
+        if program_prometheus:
+            sources.extend(repo / path for path in (
+                "tests/integration/test_telemetry_window_live.py", "tests/integration/order_prometheus_scrape.py",
+                "src/sova/domain/telemetry_window.py", "src/sova/qualification/telemetry_window.py",
+                "src/sova/service/plan_gate_receipts.py", "src/sova/service/prometheus_samples.py",
+            ))
     if args.suite == "telemetry-window" and identity_owner:
         sources.extend(repo / "tests" / name for name in ("qualification_gate_receipt_browser.py",
                                                          "qualification_gate_receipt_browser.mjs"))
@@ -1498,6 +1548,9 @@ def main(argv=None):
                 label: sha256((output / f"independent-program-slo-{side}.json").read_bytes()).hexdigest()
                 for label, side in (("before", "source"), ("after", "target"))
             }
+            if program_prometheus:
+                report["program_same_run_observability"] = same_run_observability(
+                    output, program_prometheus, report["program_service_level"])
             quality_results = {}
             for label, decision, correct, latency in (("pass", "pass", 1, 125), ("wrong-output", "fail", 0, 125),
                                                        ("latency", "fail", 1, 5001)):

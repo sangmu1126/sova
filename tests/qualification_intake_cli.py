@@ -238,3 +238,4 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
             "wrong_database_denied": True, "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,
             "destination_write_grant_denied": True, "authorizes_execution": response.json()["authorizes_execution"],
         }, sort_keys=True))
+    return candidate
