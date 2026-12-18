@@ -3,11 +3,21 @@
 from datetime import datetime, timedelta
 from hashlib import sha256
 from itertools import pairwise
+from time import sleep as wait_for_ingestion
 from time import sleep
 
 from sova.domain import telemetry_window
 from sova.domain.contracts import ContractError, canonical_json, utc
 from sova.service.prometheus_samples import ATTACHMENT_ALERT, HEALTH_ALERTS, read_prometheus_samples
+
+
+def _settled_frame(backend, bindings, *, clock, history_since=None):
+    # A scrape can become visible after its timestamp. Preserve the intended
+    # observation time and give boundary samples a bounded settling period.
+    evaluation_time = utc(clock())
+    wait_for_ingestion(1)
+    return read_prometheus_samples(backend, bindings, clock=clock, history_since=history_since,
+                                   evaluation_time=evaluation_time)
 
 
 def capture(program, policy, backend, *, clock):
@@ -18,12 +28,12 @@ def capture(program, policy, backend, *, clock):
         if registered is None:
             raise ContractError("Missing telemetry registration for a program environment")
         bindings[scope] = (registered["deployment_digest"], program.valid_until, registered["health_route"])
-    first = read_prometheus_samples(backend, bindings, clock=clock)
+    first = _settled_frame(backend, bindings, clock=clock)
     if utc(clock()) >= program.valid_until:
         raise ContractError("The migration program expired while reading the telemetry baseline")
     sleep(policy["window_seconds"])
     baseline, _ = _frame_times(first)
-    return first, read_prometheus_samples(backend, bindings, clock=clock, history_since=baseline)
+    return first, _settled_frame(backend, bindings, clock=clock, history_since=baseline)
 
 
 def _frame_times(frame):

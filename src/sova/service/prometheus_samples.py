@@ -401,11 +401,11 @@ def _alerts_clear_over_window(document, labels, baseline_at, requested_at):
     return evaluated and clear and not active, gap
 
 
-async def _collect(spec, context, bindings, started, clock, transport, history_since):
+async def _collect(spec, context, bindings, started, evaluation_time, clock, transport, history_since):
     import httpx
 
     budget = started + timedelta(seconds=8)
-    timestamp = started.timestamp()
+    timestamp = evaluation_time.timestamp()
     slots = asyncio.Semaphore(4)
     async def inspect(routes, scope, revision, deadline, health_route=DEFAULT_HEALTH_ROUTE):
         row = {"environment_id": scope.environment_id, "resource_id": scope.resource_id,
@@ -424,13 +424,13 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
                 rows, alerts, sample_expiry = _observe(raw, labels, timestamp)
                 history = None
                 if history_since is not None and rows:
-                    seconds = ceil((started - history_since).total_seconds()) + _WINDOW_SECONDS + 1
+                    seconds = ceil((evaluation_time - history_since).total_seconds()) + _WINDOW_SECONDS + 1
                     selector = SAMPLED_HEALTH_METRIC + "{" + label_matchers(labels) + "}"
                     registered_route = tuple(endpoint for endpoint in routes if endpoint[0] == route)
                     raw_history, _ = await _read_current_route(registered_route, f"{selector}[{seconds}s]", timestamp,
                                                                cutoff=cutoff, clock=clock)
                     history, counter_gap = _counter_history(raw_history, labels, history_since.timestamp(), timestamp)
-                    alert_seconds = ceil((started - history_since).total_seconds()) + _ALERT_WINDOW_SECONDS + 1
+                    alert_seconds = ceil((evaluation_time - history_since).total_seconds()) + _ALERT_WINDOW_SECONDS + 1
                     alerts_raw, _ = await _read_current_route(registered_route, _alert_history_selector(labels, alert_seconds),
                         timestamp, cutoff=cutoff, clock=clock)
                     alerts_clear, alert_gap = _alerts_clear_over_window(alerts_raw, labels, history_since.timestamp(), timestamp)
@@ -456,18 +456,21 @@ async def _collect(spec, context, bindings, started, clock, transport, history_s
         return await asyncio.gather(*(inspect(routes, scope, *binding) for scope, binding in bindings.items()))
 
 
-def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_since=None):
+def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_since=None, evaluation_time=None):
     started = utc(clock())
-    if history_since is not None and not timedelta(seconds=2) <= started - utc(history_since) <= timedelta(seconds=30):
+    evaluation_time = started if evaluation_time is None else utc(evaluation_time)
+    if not started - timedelta(seconds=2) <= evaluation_time <= started:
+        raise ContractError("Prometheus evaluation time must be recent and cannot be ahead of collection")
+    if history_since is not None and not timedelta(seconds=2) <= evaluation_time - utc(history_since) <= timedelta(seconds=30):
         raise ContractError("Counter history requires a bounded earlier observation")
     try:
         check_metrics_backend(spec)
         context = _context(spec)
     except (ContractError, ValueError, OSError):
         context = None
-    collected = asyncio.run(_collect(spec, context, bindings, started, clock, transport, history_since))
+    collected = asyncio.run(_collect(spec, context, bindings, started, evaluation_time, clock, transport, history_since))
     finished = utc(clock())
-    latest_view = started + timedelta(seconds=20)
+    latest_view = evaluation_time + timedelta(seconds=20)
     expires, workloads = latest_view, []
     for row, deadline, sample_expiry in collected:
         if sample_expiry is not None and not started <= finished < min(sample_expiry, latest_view):
@@ -481,7 +484,7 @@ def read_prometheus_samples(spec, bindings, *, clock, transport=None, history_si
             expires = min(expires, sample_expiry)
         workloads.append(row)
     return {"source": "prometheus_sampled_http", "authorizes_execution": False,
-            "observed_at": started.isoformat(), "valid_until": expires.isoformat(),
+            "observed_at": evaluation_time.isoformat(), "valid_until": expires.isoformat(),
             "workloads": workloads}
 
 

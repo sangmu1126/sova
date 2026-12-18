@@ -342,3 +342,37 @@ def test_view_expires_at_sample_window_even_with_newer_placement(monkeypatch):
     }, clock=lambda: NOW, transport=transport)
     assert report["workloads"][0]["status"] == "observed"
     assert report["valid_until"] == (NOW + timedelta(seconds=1)).isoformat()
+
+
+def test_settled_evaluation_pins_query_time_but_cannot_extend_sample_expiry(monkeypatch):
+    from sova.service import prometheus_samples
+
+    monkeypatch.setattr(prometheus_samples, "check_metrics_backend", lambda _: None)
+    monkeypatch.setattr(prometheus_samples, "_context", lambda _: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    evaluation_time = NOW - timedelta(seconds=1)
+    requests = []
+
+    def collect(scraped_at):
+        point = sample() | {"value": [evaluation_time.timestamp(), "2"]}
+        raw = observed_vector(point, when=scraped_at)
+
+        def backend(request):
+            requests.append(float(request.url.params["time"]))
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps(raw).encode()))
+
+        return read_prometheus_samples({"origin": "https://metrics.invalid"}, {
+            SCOPE: (REVISION, NOW + timedelta(minutes=1)),
+        }, clock=lambda: NOW, transport=httpx.MockTransport(backend), evaluation_time=evaluation_time)
+
+    fresh = collect(NOW - timedelta(seconds=44))
+    assert fresh["observed_at"] == evaluation_time.isoformat()
+    assert fresh["valid_until"] == (NOW + timedelta(seconds=1)).isoformat()
+    assert fresh["workloads"][0]["counts"] == [{"http_status": 200, "sampled_count": 2}]
+    expired = collect(NOW - timedelta(seconds=45))
+    assert expired["workloads"][0]["status"] == "unavailable"
+    assert expired["workloads"][0]["counts"] == []
+    assert requests == [evaluation_time.timestamp()] * 2
+
+    for invalid in (NOW - timedelta(seconds=3), NOW + timedelta(milliseconds=1)):
+        with pytest.raises(ContractError, match="evaluation time"):
+            read_prometheus_samples({}, {}, clock=lambda: NOW, evaluation_time=invalid)
