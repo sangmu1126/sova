@@ -1494,9 +1494,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     overlapping_writer_calls = Counter()
     missed_uploads = []
     timing_samples = sorted(timings.values(), key=lambda sample: sample["offered_slot"])
-    if measure_journal_worker:
-        timing_samples.sort(key=lambda sample: (sample["first_upload_delay_ms"] is None,
-                                               sample["first_upload_delay_ms"] or 0), reverse=True)
+    # Retain missing send observations first, then the longest delays.
+    # The report uses the same order with or without scheduler diagnostics.
+    timing_samples.sort(key=lambda sample: (sample["first_upload_delay_ms"] is None,
+                                           sample["first_upload_delay_ms"] or 0), reverse=True)
     for timing in timing_samples:
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
@@ -1524,6 +1525,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
                   "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
+    assert len(missed_uploads) == min(32, len(timings) - on_time_uploads)
+    if max_upload_delay is not None and max_upload_delay > interval_ms and len(timings) - len(uploads) < 32:
+        longest = next(sample for sample in missed_uploads if sample["outcome"] == "late")
+        assert longest["first_upload_delay_ms"] == max_upload_delay
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
     assert {timing["writer_keepalive_seconds"] for timing in timings.values()} == {writer_keepalive}
     if measure_journal_worker:
