@@ -1033,6 +1033,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
+    measure_journal_worker = os.environ.get("SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
     defer_wal_checkpoint = os.environ.get("SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
@@ -1091,6 +1092,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
         pytest.fail("Intake journal worker requires captured client evidence")
+    assert not measure_journal_worker or (offload_journal and sys.platform == "linux")
     if defer_wal_checkpoint and not exclusive_wal:
         pytest.fail("Deferred checkpointing requires a dedicated WAL journal")
     workload = {"profile": profile, "requests": count, "interval_ns": round(interval * 1_000_000_000),
@@ -1114,6 +1116,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["status_batch_wait_ms"] = status_batch_wait_ms
         if offload_journal:
             workload["execution"]["offload_journal"] = True
+        if measure_journal_worker:
+            workload["execution"]["measure_journal_worker"] = True
         if defer_wal_checkpoint:
             workload["execution"]["defer_wal_checkpoint"] = True
     if exclusive_wal:
@@ -1255,6 +1259,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 body["defer_wal_checkpoint"] = True
             if offload_journal:
                 body["offload_journal"] = True
+            if measure_journal_worker:
+                body["measure_journal_worker"] = True
         root = Path(__file__).resolve().parents[2]
         local_command = [sys.executable, str(root / "tests/qualification_intake_client.py")]
         if linux_image:
@@ -1449,6 +1455,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("initial_journal_before_commit", "first_journal_before_commit_ms", timings),
         ("initial_journal_sqlite_commit", "first_journal_sqlite_commit_ms", timings),
         ("initial_journal_commit_thread_cpu", "first_journal_commit_thread_cpu_ms", timings),
+        ("initial_journal_runnable_wait", "first_journal_runnable_wait_ms", timings),
+        ("initial_journal_worker_gc", "first_journal_worker_gc_ms", timings),
         ("initial_journal_resume", "first_journal_resume_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("launch_to_http_client", "first_upload_launch_to_client_call_ms", timings),
@@ -1475,7 +1483,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     transport = Counter()
     overlapping_writer_calls = Counter()
     missed_uploads = []
-    for timing in sorted(timings.values(), key=lambda sample: sample["offered_slot"]):
+    timing_samples = sorted(timings.values(), key=lambda sample: sample["offered_slot"])
+    if measure_journal_worker:
+        timing_samples.sort(key=lambda sample: (sample["first_upload_delay_ms"] is None,
+                                               sample["first_upload_delay_ms"] or 0), reverse=True)
+    for timing in timing_samples:
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
         outcome = "unobserved" if delay is None else "late" if delay > interval_ms else "in_interval"
@@ -1489,6 +1501,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_journal_commit_ms", "first_journal_wake_to_enqueue_ms", "first_journal_queue_ms",
                 "first_journal_transaction_wall_ms",
                 "first_journal_before_commit_ms", "first_journal_sqlite_commit_ms", "first_journal_commit_thread_cpu_ms",
+                "first_journal_runnable_wait_ms", "first_journal_worker_gc_ms",
                 "first_journal_resume_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
@@ -1633,6 +1646,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ), "First upload timing must reconcile with the journal within one microsecond"
     assert stages["initial_journal_commit"]["samples"] == (count if capture_client else 0)
     assert stages["initial_journal_thread_cpu"]["samples"] == (count if capture_client else 0)
+    journal_sample_count = count if measure_journal_worker else 0
+    assert stages["initial_journal_runnable_wait"]["samples"] == stages["initial_journal_worker_gc"]["samples"] == journal_sample_count
     assert stages["initial_journal_wake_to_enqueue"]["samples"] == (count if offload_journal else 0)
     assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)

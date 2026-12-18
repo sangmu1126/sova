@@ -308,7 +308,8 @@ def test_scheduled_writer_measures_wait_before_the_transport(monkeypatch, slots)
     asyncio.run(exercise())
 
 
-def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scheduler_available", [True, False])
+def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path, scheduler_available):
     path = tmp_path / "captured.sqlite"
     release = Event()
     sent = []
@@ -333,6 +334,15 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         loop = asyncio.get_running_loop()
         waiting = asyncio.Event()
         begin = journal.begin_offered
+        scheduler_reads = iter((1000, 81000))
+
+        def scheduler_sample():
+            assert get_ident() != loop_thread
+            return {"wait_ns": next(scheduler_reads)} if scheduler_available else {}
+
+        def overlap(start_ns, end_ns):
+            assert get_ident() != loop_thread and start_ns < end_ns
+            return 0.0
 
         def delayed_begin(intent, *, offered_ns, before_commit):
             assert get_ident() != loop_thread
@@ -350,10 +360,12 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
             return begin(intent, offered_ns=offered_ns, before_commit=check_boundary)
 
         loop_thread = get_ident()
+        monkeypatch.setattr(intake_client, "linux_thread_cpu_counters", scheduler_sample)
         journal.begin_offered = delayed_begin
         async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
             workload = tasks.create_task(observe_intake("https://localhost", tls=True, headers={}, count=1,
-                interval=.0625, accepted=lambda: None, confirmed=lambda _: None, journal=journal, journal_worker=worker))
+                interval=.0625, accepted=lambda: None, confirmed=lambda _: None, journal=journal, journal_worker=worker,
+                journal_collection_overlap=overlap))
             try:
                 await waiting.wait()
                 assert sent == []
@@ -370,6 +382,8 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         assert 0 <= before_commit and 0 <= commit
         assert timing["first_journal_transaction_wall_ms"] == pytest.approx(before_commit + commit, abs=.000001, rel=0)
         assert 0 <= timing["first_journal_commit_thread_cpu_ms"] <= timing["first_journal_thread_cpu_ms"]
+        assert timing["first_journal_worker_gc_ms"] == 0
+        assert timing["first_journal_runnable_wait_ms"] == (0.08 if scheduler_available else None)
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: Client())
     with ThreadPoolExecutor(max_workers=1) as worker:

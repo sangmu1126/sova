@@ -304,6 +304,8 @@ def main(argv=None):
                         help="Increase the checkpoint threshold for the bounded exclusive WAL trial")
     parser.add_argument("--offload-intake-journal", action="store_true",
                         help="Keep each captured client journal on a dedicated worker thread")
+    parser.add_argument("--measure-intake-journal-worker", action="store_true",
+                        help="Sample Linux run-queue wait and Python GC around each first journal transaction")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
@@ -407,6 +409,8 @@ def main(argv=None):
         parser.error("Deferred checkpointing requires a dedicated WAL journal")
     if args.offload_intake_journal and not args.capture_intake_client_evidence:
         parser.error("Journal worker requires native client evidence capture")
+    if args.measure_intake_journal_worker and (not args.offload_intake_journal or sys.platform != "linux"):
+        parser.error("Journal scheduler sampling requires the native Linux journal worker")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
@@ -1173,6 +1177,7 @@ def main(argv=None):
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
                              SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT="1" if args.defer_intake_wal_checkpoint else "0",
                              SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
+                             SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER="1" if args.measure_intake_journal_worker else "0",
                              SOVA_TEST_INTAKE_PIN_JOURNAL_TO_CLIENT="1" if args.pin_intake_journal_to_client else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
@@ -1749,6 +1754,8 @@ def main(argv=None):
                     expected_execution["status_batch_wait_ms"] = args.intake_status_batch_wait_ms
                 if args.offload_intake_journal:
                     expected_execution["offload_journal"] = True
+                if args.measure_intake_journal_worker:
+                    expected_execution["measure_journal_worker"] = True
                 if args.defer_intake_wal_checkpoint:
                     expected_execution["defer_wal_checkpoint"] = True
                 report["intake_execution_reconciled"] = (
@@ -1761,6 +1768,10 @@ def main(argv=None):
                     and (args.intake_writer_slots is None or (
                         proof["client_stage_latency"]["writer_slot_wait"]["samples"] == count
                         and proof["client_stage_latency"]["writer_slot_to_transport"]["samples"] == count
+                    ))
+                    and (not args.measure_intake_journal_worker or (
+                        proof["client_stage_latency"]["initial_journal_runnable_wait"]["samples"] == count
+                        and proof["client_stage_latency"]["initial_journal_worker_gc"]["samples"] == count
                     ))
                     and proof["batch_status"] is args.batch_intake_status
                     and proof["status_batch_wait_ms"] == report["intake_status_batch_wait_ms"]

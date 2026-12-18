@@ -49,7 +49,7 @@ def elapsed_ms(start, end):
 
 @contextmanager
 def observe_collection_windows(*, clock=time.monotonic_ns, limit=256):
-    """Retain a bounded history of GC time on this load client's event-loop thread."""
+    """Retain a bounded history of GC time on the registering thread."""
     windows = deque(maxlen=limit)
     thread = get_ident()
     started = None
@@ -257,7 +257,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
                          status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
-                         writer_keepalive_seconds=5, writer_slots=None):
+                         writer_keepalive_seconds=5, writer_slots=None, journal_collection_overlap=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
@@ -266,6 +266,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
     if writer_slots is not None and (single_writer_connection or type(writer_slots) is not int
                                      or not 1 <= writer_slots <= 16 // client_count):
         raise ValueError("Writer slots must fit the client connection budget and select a single connection mode")
+    if journal_collection_overlap is not None and (journal is None or journal_worker is None):
+        raise ValueError("Journal scheduler sampling requires the dedicated journal worker")
     writer_connection_limit = writer_slots or (1 if single_writer_connection else 16 // client_count)
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
@@ -331,6 +333,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_journal_sqlite_commit_ms = None
             first_journal_commit_thread_cpu_ms = None
             first_journal_resume_ms = None
+            first_journal_runnable_wait_ms = None
+            first_journal_worker_gc_ms = None
             intent = OrderIntent(key, "load-test", key, "12.34") if journal is not None else None
 
             async def trace_first_attempt(event, _details):
@@ -359,14 +363,21 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     boundary_ns = time.monotonic_ns()
                     boundary_cpu_ns = time.thread_time_ns()
 
+                scheduler_before = linux_thread_cpu_counters() if journal_collection_overlap is not None else {}
                 started_ns = time.monotonic_ns()
                 started_cpu_ns = time.thread_time_ns()
                 attempt_id = journal.begin_offered(intent, offered_ns=offered_ns, before_commit=measure_commit_boundary)
                 committed_ns = time.monotonic_ns()
                 committed_cpu_ns = time.thread_time_ns()
+                runnable_wait_ms = worker_gc_ms = None
+                if journal_collection_overlap is not None:
+                    waited_ns = cpu_counter_delta(scheduler_before, linux_thread_cpu_counters()).get("wait_ns")
+                    if waited_ns is not None:
+                        runnable_wait_ms = waited_ns / 1_000_000
+                    worker_gc_ms = journal_collection_overlap(started_ns, committed_ns)
                 return (attempt_id, started_ns, boundary_ns, committed_ns,
                         (committed_cpu_ns - started_cpu_ns) / 1_000_000,
-                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000)
+                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000, runnable_wait_ms, worker_gc_ms)
 
             for attempt in range(3):
                 attempt_id = None
@@ -376,7 +387,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         if journal_worker is not None:
                             first_journal_wake_to_enqueue_ms = (queued_ns - round(awake * 1_000_000_000)) / 1_000_000
                         (attempt_id, began_ns, boundary_ns, committed_ns, first_journal_thread_cpu_ms,
-                         first_journal_commit_thread_cpu_ms) = await journal_call(begin_first_attempt)
+                         first_journal_commit_thread_cpu_ms, first_journal_runnable_wait_ms,
+                         first_journal_worker_gc_ms) = await journal_call(begin_first_attempt)
                         resumed_ns = time.monotonic_ns()
                         first_journal_commit_ms = (resumed_ns - queued_ns) / 1_000_000
                         first_journal_transaction_wall_ms = (committed_ns - began_ns) / 1_000_000
@@ -460,6 +472,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_journal_sqlite_commit_ms": first_journal_sqlite_commit_ms,
                 "first_journal_commit_thread_cpu_ms": first_journal_commit_thread_cpu_ms,
                 "first_journal_resume_ms": first_journal_resume_ms,
+                "first_journal_runnable_wait_ms": first_journal_runnable_wait_ms,
+                "first_journal_worker_gc_ms": first_journal_worker_gc_ms,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
                 "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
@@ -613,6 +627,7 @@ def main():
     exclusive_wal = config.pop("exclusive_journal_wal", False)
     defer_wal_checkpoint = config.pop("defer_wal_checkpoint", False)
     offload_journal = config.pop("offload_journal", False)
+    measure_journal_worker = config.pop("measure_journal_worker", False)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
         raise ValueError("Invalid independent intake client partition")
     if type(exclusive_wal) is not bool or (exclusive_wal and (profile_digest is None or clock != "native")):
@@ -621,6 +636,8 @@ def main():
         raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
+    if type(measure_journal_worker) is not bool or (measure_journal_worker and (not offload_journal or sys.platform != "linux")):
+        raise ValueError("Journal scheduler sampling requires the native Linux journal worker")
     if journal_cpu is not None and (cpu is None or not offload_journal or type(journal_cpu) is not int or journal_cpu < 0):
         raise ValueError("An explicit journal CPU requires a native client reservation and offloading")
     journal_cpus = None
@@ -693,6 +710,7 @@ def main():
         collections = observe_collection_windows() if profile_digest is not None and clock == "native" else nullcontext()
         with ExitStack() as owned_journal, collections as collection_overlap:
             worker = capture = None
+            journal_collection_overlap = None
             if profile_digest is not None:
                 create = partial(RequestJournal.create, directory / f"client-{shard}.sqlite",
                                  run_id=headers["x-qualification-run"], tenant_id=headers["x-qualification-tenant"],
@@ -706,6 +724,10 @@ def main():
                             raise RuntimeError("The journal worker CPU reservation was not applied")
                     capture = worker.submit(create).result()
                     owned_journal.callback(lambda: worker.submit(capture.close).result())
+                    if measure_journal_worker:
+                        worker_collections = observe_collection_windows()
+                        journal_collection_overlap = worker.submit(worker_collections.__enter__).result()
+                        owned_journal.callback(lambda: worker.submit(worker_collections.__exit__, None, None, None).result())
                     mode = worker.submit(lambda: capture.db.execute("PRAGMA journal_mode").fetchone()[0]).result()
                 else:
                     capture = create()
@@ -717,7 +739,8 @@ def main():
                 journal_before = worker.submit(linux_thread_cpu_counters).result()
             outcome = await observe_intake(**config, tls=tls, accepted=accepted, confirmed=confirmed,
                                            synchronize_start=synchronize_start, journal=capture,
-                                           journal_worker=worker, collection_overlap=collection_overlap)
+                                           journal_worker=worker, collection_overlap=collection_overlap,
+                                           journal_collection_overlap=journal_collection_overlap)
             if worker is not None and measure_cpu:
                 journal_after = worker.submit(linux_thread_cpu_counters).result()
                 journal_cpu_delta = cpu_counter_delta(journal_before, journal_after)
