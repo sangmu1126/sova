@@ -1,0 +1,54 @@
+{
+  "artifact_sha256": {
+    "durable-order-independent-arrivals.json": "08718c97a7d03da350d0fa0d6717ac17cf68fecd429b4da1302643bae6386f3f",
+    "intake-client-evidence.json": "7747200d5c20bbb7a20de423a98b641e714a641e7d63819672c556a4e63e5311",
+    "intake-program-client-report.json": "f27a41617ee6e20aaf852c2831a1f74d4e1fdbba6a5d94eedfe5c6356a7951d4",
+    "intake-program-signed-receipt.json": "ffeb6a790472d9a1e7fc21481385be6d1392a387287e9384088d5f823ed18f3c",
+    "results.xml": "70d808509812f70040c04bbcd89a787b497f77925dfaaa8113ce96e9c3adbec3",
+    "run.json": "b3964224f2ac29a1385ad5b300d3ef3a199f7cef8e89f023687cdc404fae9c30"
+  },
+  "cleanup": {
+    "cloud_resources_created": false,
+    "database_files_removed": true,
+    "dispatcher_processes_removed": true,
+    "intake_gateway_removed": true
+  },
+  "data_integrity": "SATISFIED",
+  "late_first_uploads": 3,
+  "max_first_upload_ms": 182.014709,
+  "native_runtime": "owned local TLS PostgreSQL and HTTPS services",
+  "orders_confirmed": 3600,
+  "orders_initially_accepted": 3600,
+  "qualification_issued": false,
+  "registered_workload_sha256": "9876844916bda1998022e7eaa72f53231b4b621ac00fc1b66b8f5f37a3cf2bf6",
+  "retained_late_sample_count": 3,
+  "scheduled_interval_us": 62500,
+  "shorter_native_run": {
+    "file": "durable-intake-upstream-deadline-20261218.json",
+    "same_workload_except_count_and_profile_name": true,
+    "sha256": "f0fcf3b55a4af2e476a905ec6174239600d391326a19fb3b7f1a4a15e6183359"
+  },
+  "signed_result": "fail",
+  "signed_run_state": "incomplete",
+  "source_commit": "4782fec8a0c16af455a52418269781a0f9189d5b",
+  "status_query_failures": 0,
+  "submission_retries": 0,
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 21
+  },
+  "worst_retained_late_sample": {
+    "event_loop_gc_before_launch_ms": 0.0,
+    "first_journal_queue_ms": 0.791417,
+    "first_journal_resume_ms": 32.725583,
+    "first_journal_sqlite_commit_ms": 95.638583,
+    "first_upload_delay_ms": 182.014709,
+    "first_upload_tcp_started": false,
+    "first_upload_tls_ms": null,
+    "first_upload_writer_slot_wait_ms": 0.01191598130390048,
+    "scheduler_wake_delay_ms": 14.886166987707838
+  },
+  "write_admission_pause_upper_bound_ms": 1548
+}
