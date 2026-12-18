@@ -448,14 +448,20 @@ class PostgresOfflineCopyAdapter:
                 copy_public_rows(source, target, self.tables)
                 self._copy_sequences(target)
 
-    def _copy_sequences(self, target):
-        """Restore sequence positions inside the transaction that owns the copy."""
+    def _source_sequences(self):
         with self.connect(self.source_db) as source:
             source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             definitions = self._sequence_definitions(source)
-            if definitions != self._sequence_definitions(target):
-                raise ContractError("PostgreSQL sequence definitions differ")
-            positions = self._sequence_states(source, definitions)
+            return definitions, self._sequence_states(source, definitions)
+
+    def _copy_sequences(self, target):
+        """Restore sequence positions inside the transaction that owns the copy."""
+        with ThreadPoolExecutor(max_workers=1) as readers:
+            source_snapshot = readers.submit(self._source_sequences)
+            target_definitions = self._sequence_definitions(target)
+            definitions, positions = source_snapshot.result()
+        if definitions != target_definitions:
+            raise ContractError("PostgreSQL sequence definitions differ")
         if not definitions:
             return
         use_pipeline = Pipeline.is_supported()

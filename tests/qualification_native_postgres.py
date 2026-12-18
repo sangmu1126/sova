@@ -1868,6 +1868,7 @@ def main(argv=None):
                     "unexpected_subscribed_table_rejected",
                     "unexpected_replication_left_blocks_checkpoint",
                     "data_drift_after_checkpoint_blocks_independent_final_state",
+                    "mismatched_sequence_definitions_left_replication_open",
                 )) and recorded.get("different_publications_left_untouched") == 4
                 report["passed"] = report["passed"] and all(
                     recorded.get(key) == {"source": 1, "target": 1} for key in (

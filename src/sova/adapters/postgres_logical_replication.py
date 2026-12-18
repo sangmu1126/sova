@@ -33,6 +33,7 @@ in the target's subscription catalog, so it should carry no password (use a
 password file or certificate). It never appears in evidence.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import hashlib
 import logging
@@ -360,8 +361,11 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         # Autocommit makes each slot poll observe current progress.
         with self._autocommit("source") as source:
             with self._measure_final_changes("replication_registration"):
-                publication, slot = self._read_source_replication_state(source, verify_reader=True)
-                subscription = self._subscription()
+                # Both registered peers must agree before taking the WAL checkpoint.
+                with ThreadPoolExecutor(max_workers=1) as readers:
+                    target_registration = readers.submit(self._subscription)
+                    publication, slot = self._read_source_replication_state(source, verify_reader=True)
+                    subscription = target_registration.result()
             enabled = subscription is not None and subscription["enabled"]
             if enabled:
                 if publication is None or slot is None or slot["wal_status"] not in _USABLE_WAL_STATES:

@@ -220,6 +220,21 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             with world["connect"](source) as conn:
                 conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, replication_role))
 
+        with world["connect"](target) as conn:
+            conn.execute("ALTER SEQUENCE order_number_seq CACHE 2")
+            target_state = conn.execute("SELECT last_value, is_called FROM order_number_seq").fetchone()
+        try:
+            with pytest.raises(ContractError, match="sequence definitions differ"):
+                apply(adapter, "apply_final_changes")
+            assert adapter.replication_released() == (
+                False, {"publication": True, "slot": True, "subscription": True},
+            )
+            with world["connect"](target) as conn:
+                assert conn.execute("SELECT last_value, is_called FROM order_number_seq").fetchone() == target_state
+        finally:
+            with world["connect"](target) as conn:
+                conn.execute("ALTER SEQUENCE order_number_seq CACHE 1")
+
         connect = adapter.connect
         opened = Counter()
         final_phases = []
@@ -280,6 +295,7 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "write_capable_replication_reader_denied": True,
             "reader_reconnected_after_fence": True,
             "reader_connect_revoked_before_final_checkpoint_denied": True,
+            "mismatched_sequence_definitions_left_replication_open": True,
             "final_checkpoint_action_connections": {"source": apply_connections[source], "target": apply_connections[target]},
             "post_release_checkpoint_connections": {
                 "source": checkpoint_connections[source], "target": checkpoint_connections[target],
