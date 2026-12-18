@@ -1,0 +1,28 @@
+{
+  "after": {
+    "all_longest_samples_present": true,
+    "journal_sha256": "3eadf951cb53aa1cbf17c978eea3eda02349c32cb2cc9301a52e2cc0050e70fa",
+    "late_requests": 20,
+    "longest_omitted_top_sample_ms": null,
+    "measurements_sha256": "4447511649b303ad79c8c76e784c8390e493c8d792589ae0af1a1701fb3ff652",
+    "ranked": true,
+    "retained_samples": 20
+  },
+  "before": {
+    "all_longest_samples_present": false,
+    "journal_sha256": "5d7a422d6eaa19786c9ee786a386e55c7f78c9bdbe6b9a29b143b9b5d2ab352e",
+    "late_requests": 49,
+    "longest_omitted_top_sample_ms": 493.715272,
+    "measurements_sha256": "650119809ad1d2d25f022614fb51f39dd1b26c4d72334a3354fdc6310f07a604",
+    "ranked": false,
+    "retained_samples": 32
+  },
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "maximum_first_send_ms": 188.370658,
+  "orders_confirmed": 3600,
+  "signed_result": "fail",
+  "source": "0236c953d1531eba21f5c6340d8f9f2608dc5d3a",
+  "trials_overlapped": false,
+  "vm_disk_removed": true
+}
