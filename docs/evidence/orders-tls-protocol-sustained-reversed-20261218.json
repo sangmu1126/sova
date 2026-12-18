@@ -1,0 +1,89 @@
+{
+  "cloud_resources_created": false,
+  "proxy_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+  "same_registered_schedule_except_writer_protocol": true,
+  "sequence": [
+    "http2",
+    "http1"
+  ],
+  "source": "560e89a3e9112fc0669f8bef40762c021a3c2e3f",
+  "trials": {
+    "http1": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "79e9ef5c2221e3bfb4c55dcd3dec01e09623f1140d223d361a0a56b7e7cef2bd",
+        "intake-client-evidence.json": "596031c5bb3d99470ae68bca202102bfd33726948c4c9a9dc29c775feaa37de3",
+        "intake-program-client-report.json": "78e53a1445022cde113e44af178fb80dc15833e85d78f24818fa5900e5712b92",
+        "intake-program-signed-receipt.json": "232b0b82fa6283235563a9a4b3ea5063c1d208fabb266d9e8183c3986fe33dcc",
+        "run.json": "8aedb43f5e195408508589985fd3575016023201d1b193b40265ea7280e1b427"
+      },
+      "confirmed": 3600,
+      "database_files_removed": true,
+      "first_attempt_accepted": 3600,
+      "late": 7,
+      "latest_wait_upper_bound_ms": 1756,
+      "new_tls_handshake": {
+        "max_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "observed_connections": {
+        "no_new_tcp_observed_in_interval": 3593,
+        "no_new_tcp_observed_late": 7
+      },
+      "registered_profile_sha256": "0c9025036429701c2ae3a72936ec658019be0a0ef73bb614074739791f045b87",
+      "signed_result": "fail",
+      "signed_state": "incomplete",
+      "submission_retries": 0,
+      "worst_first_send_ms": 157.543542,
+      "writer_slot_to_transport": {
+        "max_ms": 95.69,
+        "p95_ms": 1.71,
+        "samples": 3600
+      },
+      "writer_slot_wait": {
+        "max_ms": 0.42,
+        "p95_ms": 0.01,
+        "samples": 3600
+      }
+    },
+    "http2": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "80afa337c48d259af3e38380db352d4d33b3a8622fb6f9788bed7405c680a084",
+        "intake-client-evidence.json": "ae110ccb9d2c041e2dc4ca3e33427718b9d8aa94c24acef1af45d5070ff1d133",
+        "intake-program-client-report.json": "200905f4fa085f90e3051c37b1a8bad72545ab70b6c37510df65b3f9ff3ce3d1",
+        "intake-program-signed-receipt.json": "00960c61e1245e731de4f32f15865799888e1469b0cd439fe0f9d5b7ed0afc76",
+        "run.json": "144ff16cced1aec222c02f9897f0cb050ecf3edb61225a459abfe949c2c5d65a"
+      },
+      "confirmed": 3600,
+      "database_files_removed": true,
+      "first_attempt_accepted": 3600,
+      "late": 7,
+      "latest_wait_upper_bound_ms": 1571,
+      "new_tls_handshake": {
+        "max_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "observed_connections": {
+        "no_new_tcp_observed_in_interval": 3593,
+        "no_new_tcp_observed_late": 7
+      },
+      "registered_profile_sha256": "00fbff0958c7c4aa9591d819cb7635d904f584686fe03cdbb80e422ac2cbfa14",
+      "signed_result": "fail",
+      "signed_state": "incomplete",
+      "submission_retries": 0,
+      "worst_first_send_ms": 179.730208,
+      "writer_slot_to_transport": {
+        "max_ms": 49.17,
+        "p95_ms": 1.79,
+        "samples": 3600
+      },
+      "writer_slot_wait": {
+        "max_ms": 0.29,
+        "p95_ms": 0.01,
+        "samples": 3600
+      }
+    }
+  },
+  "trials_did_not_overlap": true
+}
