@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
+from platform import python_version
 import re
 import ssl
 import sys
@@ -175,8 +176,9 @@ def retry_delay(response, default):
     return min(4, max(1, int(value))) if value.isascii() and value.isdecimal() and len(value) <= 2 else default
 
 
-async def launch_offered_slots(tasks, submit, slots, *, start, interval):
+async def launch_offered_slots(tasks, submit, slots, *, start, interval, offer_dispatch=None):
     """Offer each registered slot on one absolute timer, independent of completions."""
+    task_options = {} if offer_dispatch is None else {"eager_start": offer_dispatch == "eager"}
     loop = asyncio.get_running_loop()
     numbers = iter(slots)
     first = next(numbers, None)
@@ -192,7 +194,7 @@ async def launch_offered_slots(tasks, submit, slots, *, start, interval):
         if awake < due:
             timer = loop.call_at(due, offer, number, due)
             return
-        tasks.create_task(submit(number, due, awake))
+        tasks.create_task(submit(number, due, awake), **task_options)
         following = next(numbers, None)
         if following is None:
             offered.set_result(None)
@@ -278,7 +280,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
                          status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
-                         writer_keepalive_seconds=5, writer_slots=None, journal_collection_overlap=None, edge_protocol=None):
+                         writer_keepalive_seconds=5, writer_slots=None, journal_collection_overlap=None, edge_protocol=None,
+                         offer_dispatch=None):
+    if offer_dispatch is not None and (
+            offer_dispatch not in ("queued", "eager") or sys.version_info < (3, 14)
+            or journal is None or journal_worker is None):
+        raise ValueError("Explicit offer dispatch requires Python 3.14 or newer and a dedicated durable journal worker")
+    dispatch_observation = ({"offer_dispatch": offer_dispatch, "client_python_version": python_version()}
+                            if offer_dispatch is not None else {})
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
@@ -522,6 +531,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             tcp_at = first_attempt_events.get("tcp_started")
             transport_start = tcp_at if tcp_at is not None else headers_at
             timing = {
+                **dispatch_observation,
                 "offered_slot": number,
                 "writer_connection_limit": writer_connection_limit,
                 "writer_keepalive_seconds": writer_limits.keepalive_expiry,
@@ -670,7 +680,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             try:
                 async with asyncio.TaskGroup() as tasks:
                     await launch_offered_slots(tasks, complete_order, range(shard, count, client_count),
-                                               start=start, interval=interval)
+                                               start=start, interval=interval, offer_dispatch=offer_dispatch)
             finally:
                 if batcher is not None:
                     batcher.cancel()

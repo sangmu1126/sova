@@ -11,6 +11,7 @@ import json
 from math import ceil
 import os
 from pathlib import Path
+from platform import python_version
 from shutil import copyfile
 import signal
 import socket
@@ -1033,6 +1034,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     count, interval = INTAKE_LOAD_PROFILES[profile]
     capture_client = os.environ.get("SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE") == "1"
     offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
+    offer_dispatch = os.environ.get("SOVA_TEST_INTAKE_OFFER_DISPATCH") or None
     measure_journal_worker = os.environ.get("SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
     page_bytes = os.environ.get("SOVA_TEST_INTAKE_WAL_PAGE_BYTES")
@@ -1098,6 +1100,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("Intake client evidence requires native independent clients and databases")
     if offload_journal and not capture_client:
         pytest.fail("Intake journal worker requires captured client evidence")
+    if offer_dispatch is not None and (
+            offer_dispatch not in ("queued", "eager") or sys.version_info < (3, 14) or not offload_journal
+            or not program_gate or cloud_pair):
+        pytest.fail("Explicit offer dispatch requires signed local intake with Python 3.14 and a journal worker")
+    dispatch_profile = ({"offer_dispatch": offer_dispatch, "client_python_version": python_version()}
+                        if offer_dispatch is not None else {})
     assert not measure_journal_worker or (offload_journal and sys.platform == "linux")
     if defer_wal_checkpoint and not exclusive_wal:
         pytest.fail("Deferred checkpointing requires a dedicated WAL journal")
@@ -1105,7 +1113,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "customer": "load-test", "amount": "12.34"}
     client_journal_modes, client_wal_states = [], []
     if capture_client:
-        workload["execution"] = {"client_processes": client_count, "prewarm_writers": prewarm_writers,
+        workload["execution"] = {**dispatch_profile, "client_processes": client_count, "prewarm_writers": prewarm_writers,
                                  "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
                                  "split_status_pool": split_status, "independent_gateway": separate_gateway,
                                  "native_cpu_affinity": registered_affinity}
@@ -1263,6 +1271,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             body["writer_slots"] = writer_slots
         if edge_protocol is not None:
             body["edge_protocol"] = edge_protocol
+        if offer_dispatch is not None:
+            body["offer_dispatch"] = offer_dispatch
         if prewarm_writer_pool:
             body["prewarm_writer_pool"] = True
         if writer_keepalive != 5:
@@ -1566,7 +1576,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             assert holders > 0 or overlap == 0
             if total is not None:
                 assert ready is not None and ready >= 0 and abs(total - (wait + ready)) < 0.001
-    summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
+    assert all(all(timing.get(key) == expected for key, expected in dispatch_profile.items())
+               for timing in timings.values()), "Observed client dispatch must match the registered workload"
+    summary = {**dispatch_profile, "scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,
                "client_processes": client_count if separate_client else 0,

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
 from hashlib import sha256
 import json
+import sys
 from threading import Event, get_ident
 from types import SimpleNamespace
 
@@ -163,11 +164,17 @@ def test_linux_clock_calibration_keeps_all_samples_and_never_expands_the_bound(t
         assert requested == list(range(6))
 
 
-def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending():
+@pytest.mark.parametrize("dispatch", [
+    None,
+    pytest.param("queued", marks=pytest.mark.skipif(sys.version_info < (3, 14), reason="explicit task start needs Python 3.14")),
+    pytest.param("eager", marks=pytest.mark.skipif(sys.version_info < (3, 14), reason="explicit task start needs Python 3.14")),
+])
+def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending(dispatch):
     async def exercise():
         loop = asyncio.get_running_loop()
         release = asyncio.Event()
         rows = []
+        started_in_callback = []
         start = loop.time() + .01
         slots = range(1, 7, 2)
 
@@ -178,11 +185,19 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending()
             elif number == 5:
                 release.set()
 
-        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
-            await launch_offered_slots(group, submit, slots, start=start, interval=.01)
+        class ObservedTasks(asyncio.TaskGroup):
+            def create_task(self, coro, **kwargs):
+                before = len(rows)
+                task = super().create_task(coro, **kwargs)
+                started_in_callback.append(len(rows) > before)
+                return task
+
+        async with asyncio.timeout(2), ObservedTasks() as group:
+            await launch_offered_slots(group, submit, slots, start=start, interval=.01, offer_dispatch=dispatch)
         assert [row[0] for row in rows] == list(slots)
         assert all(due == start + number * .01 and due <= awake <= launched
                    for number, due, awake, launched in rows)
+        assert started_in_callback == [dispatch == "eager"] * len(slots)
 
     asyncio.run(exercise())
 

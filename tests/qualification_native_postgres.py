@@ -311,6 +311,8 @@ def main(argv=None):
                         help="Increase the checkpoint threshold for the bounded exclusive WAL trial")
     parser.add_argument("--offload-intake-journal", action="store_true",
                         help="Keep each captured client journal on a dedicated worker thread")
+    parser.add_argument("--intake-offer-dispatch", choices=("queued", "eager"),
+                        help="Compare asyncio task start modes under the signed local intake workload")
     parser.add_argument("--measure-intake-journal-worker", action="store_true",
                         help="Sample Linux run-queue wait, Python GC, and worker result delivery for first journal writes")
     parser.add_argument("--intake-program-gate", action="store_true",
@@ -422,6 +424,10 @@ def main(argv=None):
         parser.error("Journal scheduler sampling requires the native Linux journal worker")
     if args.intake_program_gate and not args.capture_intake_client_evidence:
         parser.error("The intake program gate requires per-order client evidence")
+    if args.intake_offer_dispatch and (
+            sys.version_info < (3, 14) or not args.offload_intake_journal
+            or not args.intake_program_gate or args.intake_cloud_pair):
+        parser.error("Explicit offer dispatch requires Python 3.14 or newer and signed local intake with a journal worker")
     if args.intake_cloud_pair and not (args.suite == "intake" and args.intake_program_gate):
         parser.error("Cloud intake requires the intake suite and signed program evidence")
     if args.intake_cloud_preflight_only and not args.intake_cloud_pair:
@@ -1226,6 +1232,7 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_WAL_PAGE_BYTES=str(args.intake_journal_page_bytes) if args.intake_journal_page_bytes is not None else "",
                              SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT="1" if args.defer_intake_wal_checkpoint else "0",
                              SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
+                             SOVA_TEST_INTAKE_OFFER_DISPATCH=args.intake_offer_dispatch or "",
                              SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER="1" if args.measure_intake_journal_worker else "0",
                              SOVA_TEST_INTAKE_PIN_JOURNAL_TO_CLIENT="1" if args.pin_intake_journal_to_client else "0",
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
@@ -1801,6 +1808,9 @@ def main(argv=None):
                 if args.intake_writer_slots is not None:
                     expected_execution["writer_slots"] = args.intake_writer_slots
                 expected_execution.update(intake_edge)
+                if args.intake_offer_dispatch:
+                    expected_execution.update(offer_dispatch=args.intake_offer_dispatch,
+                                              client_python_version=platform.python_version())
                 if args.prewarm_intake_writer_pool:
                     expected_execution["prewarm_writer_pool"] = True
                 if args.intake_writer_keepalive_seconds is not None:
@@ -1820,6 +1830,8 @@ def main(argv=None):
                     and proof["writer_connection_limit"] == writer_connection_limit
                     and proof["writer_keepalive_seconds"] == writer_keepalive
                     and proof["writer_edge_protocol"] == args.intake_edge_protocol
+                    and proof.get("offer_dispatch") == args.intake_offer_dispatch
+                    and (not args.intake_offer_dispatch or proof.get("client_python_version") == platform.python_version())
                     and proof["gateway_keepalive_seconds"] == (gateway_keepalive if args.independent_intake_gateway else None)
                     and proof["writer_health_reads_before_offers"] == writer_probes
                     and (args.intake_writer_slots is None or (
