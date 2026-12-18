@@ -1473,6 +1473,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("http_client_to_transport", "first_upload_client_call_to_transport_ms", timings),
         ("writer_slot_wait", "first_upload_writer_slot_wait_ms", timings),
         ("writer_slot_to_transport", "first_upload_writer_slot_to_transport_ms", timings),
+        ("writer_initial_holder_overlap", "first_upload_writer_initial_holder_overlap_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
         ("http_headers_start_to_body_sent", "first_upload_http_send_ms", timings),
@@ -1518,6 +1519,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
                 "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
+                "first_upload_writer_initial_slot_holders", "first_upload_writer_initial_holder_overlap_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
                 "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
                 "other_writer_calls_at_first_post", "first_response_headers_ms",
@@ -1542,7 +1544,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             wait = timing["first_upload_writer_slot_wait_ms"]
             ready = timing["first_upload_writer_slot_to_transport_ms"]
             total = timing["first_upload_client_call_to_transport_ms"]
+            holders = timing["first_upload_writer_initial_slot_holders"]
+            overlap = timing["first_upload_writer_initial_holder_overlap_ms"]
             assert wait is not None and wait >= 0
+            assert 0 <= holders <= writer_slots and 0 <= overlap <= wait
+            assert holders > 0 or overlap == 0
             if total is not None:
                 assert ready is not None and ready >= 0 and abs(total - (wait + ready)) < 0.001
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),

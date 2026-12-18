@@ -47,6 +47,11 @@ def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
 
 
+@dataclass(slots=True)
+class WriterSlotUse:
+    released_at: float | None = None
+
+
 @contextmanager
 def observe_collection_windows(*, clock=time.monotonic_ns, limit=256):
     """Retain a bounded history of GC time on the registering thread."""
@@ -286,6 +291,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         timings = {}
         writer_calls_in_progress = 0
         writer_admission = asyncio.BoundedSemaphore(writer_slots) if writer_slots is not None else nullcontext()
+        holding_slots = {}
         queue = asyncio.Queue() if batch_status else None
 
         async def journal_call(method, *args, observe_delivery=None, **kwargs):
@@ -326,6 +332,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_attempt_events = {}
             writer_called_at = None
             writer_slot_acquired_at = None
+            initial_slot_holders = ()
+            initial_holder_overlap_ms = None
             other_writer_calls_at_first_post = None
             sent_ns = None
             first_journal_commit_ms = None
@@ -427,17 +435,32 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     if attempt == 0:
                         writer_called_at = loop.time()
                         other_writer_calls_at_first_post = writer_calls_in_progress
+                        if writer_slots is not None and writer_admission.locked():
+                            # Keep holders present on arrival, excluding callers already in the queue.
+                            initial_slot_holders = tuple(holding_slots.values())
                     writer_calls_in_progress += 1
+                    slot_use = None
                     try:
                         async with writer_admission:
-                            if attempt == 0 and writer_slots is not None:
-                                writer_slot_acquired_at = loop.time()
+                            if writer_slots is not None:
+                                if attempt == 0:
+                                    writer_slot_acquired_at = loop.time()
+                                    initial_holder_overlap_ms = max((
+                                        elapsed_ms(writer_called_at, writer_slot_acquired_at
+                                                   if use.released_at is None else use.released_at)
+                                        for use in initial_slot_holders
+                                    ), default=0)
+                                slot_use = WriterSlotUse()
+                                holding_slots[number] = slot_use
                             response = await writer.post(
                                 entry + "/order-intake", headers=headers | {"idempotency-key": key},
                                 json={"customer": "load-test", "amount": "12.34"},
                                 extensions={"trace": trace_first_attempt} if attempt == 0 else None,
                             )
                     finally:
+                        if slot_use is not None:
+                            slot_use.released_at = loop.time()
+                            del holding_slots[number]
                         writer_calls_in_progress -= 1
                     statuses.append(response.status_code)
                     if journal is not None:
@@ -506,6 +529,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
                 "first_upload_writer_slot_wait_ms": elapsed_ms(writer_called_at, writer_slot_acquired_at),
                 "first_upload_writer_slot_to_transport_ms": elapsed_ms(writer_slot_acquired_at, transport_start),
+                "first_upload_writer_initial_slot_holders": len(initial_slot_holders) if writer_slots is not None else None,
+                "first_upload_writer_initial_holder_overlap_ms": initial_holder_overlap_ms,
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_attempt_events.get("tcp_complete")),
                 "first_upload_tls_ms": elapsed_ms(first_attempt_events.get("tls_started"),
                                                   first_attempt_events.get("tls_complete")),

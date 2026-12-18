@@ -302,6 +302,10 @@ def test_scheduled_writer_measures_wait_before_the_transport(monkeypatch, slots)
         deferred = timings[f"cutover-{slots:03d}"]
         wait = deferred["first_upload_writer_slot_wait_ms"]
         assert len(calls) == slots + 1 and wait >= 10
+        assert deferred["first_upload_writer_initial_slot_holders"] == slots
+        assert 10 <= deferred["first_upload_writer_initial_holder_overlap_ms"] <= wait
+        assert timings["cutover-000"]["first_upload_writer_initial_slot_holders"] == 0
+        assert timings["cutover-000"]["first_upload_writer_initial_holder_overlap_ms"] == 0
         assert deferred["first_upload_client_call_to_transport_ms"] == pytest.approx(
             wait + deferred["first_upload_writer_slot_to_transport_ms"], abs=.001, rel=0,
         )
