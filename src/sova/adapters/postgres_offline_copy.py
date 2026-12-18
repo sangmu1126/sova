@@ -34,9 +34,10 @@ it is a reference for one PostgreSQL profile, not a general data mover.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import time
 
-from psycopg import sql
+from psycopg import Pipeline, sql
 
 from sova.adapters.evidence_bounds import bounded
 from sova.adapters.postgres_digest import set_portable_row_format, table_digests
@@ -50,6 +51,7 @@ ACTIONS = frozenset({"stage_target", "verify_return_target", "start_sync", "paus
                      "verify_final_state", "activate_target", "commit_route"})
 _MARKS = "sova_handoff_sync_marks"
 _WRITE = ("INSERT", "UPDATE", "DELETE", "TRUNCATE")
+_SEQUENCE_WRITE_BATCH = 16
 
 
 def _content_digest(texts):
@@ -178,9 +180,9 @@ class PostgresOfflineCopyAdapter:
         with self.connect(self._db(which)) as conn:
             return self._table_digests(conn)
 
-    def _table_digests(self, conn):
+    def _table_digests(self, conn, *, within_transaction=False):
         # Compare on the servers: only row counts and hashes travel.
-        return table_digests(conn, (table for table, _ in self.tables))
+        return table_digests(conn, (table for table, _ in self.tables), within_transaction=within_transaction)
 
     def _unsupported_table_topology(self, conn):
         return conn.execute(
@@ -250,7 +252,7 @@ class PostgresOfflineCopyAdapter:
         with self.connect(self._db(which)) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             definitions = self._sequence_definitions(conn)
-            return self._table_digests(conn), self._sequence_states(conn, definitions), definitions
+            return self._table_digests(conn, within_transaction=True), self._sequence_states(conn, definitions), definitions
 
     def _final_contents(self):
         """Read both fenced peers with independent, read-only connections."""
@@ -418,19 +420,25 @@ class PostgresOfflineCopyAdapter:
             if definitions != self._sequence_definitions(target):
                 raise ContractError("PostgreSQL sequence definitions differ")
             positions = self._sequence_states(source, definitions)
-        target.execute("SET LOCAL lock_timeout='2s'")
-        for name, _, _, _, _, _, cache, _ in definitions:
-            last, called = positions[name]
-            relation = sql.Identifier("public", name)
-            # RESTART is transactional. Apply nextval to the restarted storage
-            # with one value cached when the source had already used that value.
-            target.execute(sql.SQL("ALTER SEQUENCE {} RESTART WITH {} CACHE {}").format(
-                relation, sql.Literal(last), sql.Literal(1 if called else cache)))
-            if called:
-                target.execute("SELECT pg_catalog.nextval(%s::pg_catalog.regclass)",
-                               (relation.as_string(target),))
-                if cache != 1:
-                    target.execute(sql.SQL("ALTER SEQUENCE {} CACHE {}").format(relation, sql.Literal(cache)))
+        if not definitions:
+            return
+        use_pipeline = Pipeline.is_supported()
+        for first in range(0, len(definitions), _SEQUENCE_WRITE_BATCH):
+            with target.pipeline() if use_pipeline else nullcontext():
+                if first == 0:
+                    target.execute("SET LOCAL lock_timeout='2s'")
+                for name, _, _, _, _, _, cache, _ in definitions[first:first + _SEQUENCE_WRITE_BATCH]:
+                    last, called = positions[name]
+                    relation = sql.Identifier("public", name)
+                    # RESTART is transactional. Apply nextval to the restarted storage
+                    # with one value cached when the source had already used that value.
+                    target.execute(sql.SQL("ALTER SEQUENCE {} RESTART WITH {} CACHE {}").format(
+                        relation, sql.Literal(last), sql.Literal(1 if called else cache)))
+                    if called:
+                        target.execute("SELECT pg_catalog.nextval(%s::pg_catalog.regclass)",
+                                       (relation.as_string(target),))
+                        if cache != 1:
+                            target.execute(sql.SQL("ALTER SEQUENCE {} CACHE {}").format(relation, sql.Literal(cache)))
 
     def _check_copy_content(self):
         source, target = self._digests("source"), self._digests("target")

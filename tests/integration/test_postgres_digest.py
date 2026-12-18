@@ -141,8 +141,21 @@ def test_multiple_tables_keep_the_same_digest_in_a_pipeline_and_in_streaming_fal
                 streamed.append(True)
                 return conn.cursor()
 
+        class ObserveSnapshot(ObservePipeline):
+            def transaction(self):
+                pytest.fail("Digest opened a savepoint inside the caller's snapshot")
+
         actual = table_digests(ObservePipeline(), expected, server_limit_bytes=131072)
         assert actual == expected and batches == [True] and streamed == [True]
         with pytest.raises(psycopg.errors.UndefinedTable):
             table_digests(conn, ("small_orders", "unregistered_table"))
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+        conn.rollback()
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            assert table_digests(ObserveSnapshot(), expected, server_limit_bytes=131072,
+                                 within_transaction=True) == expected
+        with pytest.raises(psycopg.errors.UndefinedTable), conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            table_digests(ObserveSnapshot(), ("small_orders", "unregistered_table"), within_transaction=True)
         assert conn.execute("SELECT 1").fetchone() == (1,)

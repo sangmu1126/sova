@@ -50,16 +50,16 @@ def test_fenced_final_comparison_reads_both_databases_concurrently(business, mon
     sessions = {}
     digests = adapter._table_digests
 
-    def read_concurrently(conn):
+    def read_concurrently(conn, *, within_transaction=False):
         database, pid, read_only, isolation = conn.execute(
             "SELECT current_database(), pg_backend_pid(), current_setting('transaction_read_only'),"
             "current_setting('transaction_isolation')"
         ).fetchone()
-        assert (read_only, isolation) == ("on", "repeatable read")
+        assert within_transaction and (read_only, isolation) == ("on", "repeatable read")
         with lock:
             sessions[database] = pid
         barrier.wait()
-        return digests(conn)
+        return digests(conn, within_transaction=within_transaction)
 
     monkeypatch.setattr(adapter, "_table_digests", read_concurrently)
     assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED

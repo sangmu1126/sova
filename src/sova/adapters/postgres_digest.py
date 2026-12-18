@@ -16,6 +16,8 @@ style, float digits, bytea output). Two servers with different defaults would
 show equal data differently, so both ways pin them for the transaction.
 """
 
+from contextlib import nullcontext
+
 from psycopg import Pipeline, sql
 
 from sova.adapters.row_digest import client_digest as client_digest, ordered_digest
@@ -63,33 +65,41 @@ def _stream_digest(conn, name):
         return ordered_digest(row for (row,) in stream.rows())
 
 
+def _read_digest(conn, name, server_limit_bytes):
+    size = conn.execute("SELECT pg_catalog.pg_total_relation_size(%s::pg_catalog.regclass)",
+                        (name.as_string(conn),)).fetchone()[0]
+    if size <= server_limit_bytes:
+        count, digest = conn.execute(_server_digest(name), (server_limit_bytes,)).fetchone()
+        if digest is not None:
+            return {"rows": count, "sha256": digest}
+    return _stream_digest(conn, name)
+
+
 def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
     """``{"rows", "sha256"}`` of ``table``; on the server when it is small enough."""
     name = _relation(table)
-    server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     with conn.transaction():
         set_portable_row_format(conn)
-        size = conn.execute("SELECT pg_catalog.pg_total_relation_size(%s::pg_catalog.regclass)",
-                            (name.as_string(conn),)).fetchone()[0]
-        if size <= server_limit_bytes:
-            count, digest = conn.execute(_server_digest(name), (server_limit_bytes,)).fetchone()
-            if digest is not None:
-                return {"rows": count, "sha256": digest}
-        return _stream_digest(conn, name)
+        return _read_digest(conn, name, min(server_limit_bytes, SERVER_LIMIT_BYTES))
 
 
-def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES):
-    """Compare multiple tables with fewer network round trips and the same digests."""
+def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES, within_transaction=False):
+    """Read table digests, optionally inside the caller's snapshot.
+
+    The caller owns rollback and transaction-local settings when reusing a snapshot.
+    """
     tables = tuple(tables)
-    if len(tables) < 2 or not Pipeline.is_supported():
-        return {table: table_digest(conn, table, server_limit_bytes=server_limit_bytes) for table in tables}
     names = {table: _relation(table) for table in tables}
     if len(names) != len(tables):
         raise ContractError("Distinct PostgreSQL table names required")
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
     digests = {}
-    with conn.transaction():
+    if not names:
+        return digests
+    with nullcontext() if within_transaction else conn.transaction():
         set_portable_row_format(conn)
+        if len(names) == 1 or not Pipeline.is_supported():
+            return {table: _read_digest(conn, name, server_limit_bytes) for table, name in names.items()}
         for first in range(0, len(tables), _PIPELINE_BATCH):
             batch = tables[first:first + _PIPELINE_BATCH]
             qualified = [names[table].as_string(conn) for table in batch]
