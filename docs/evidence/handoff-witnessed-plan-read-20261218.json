@@ -1,0 +1,149 @@
+{
+  "client_python_version": "3.14.6",
+  "cloud_resources_created": false,
+  "orders_per_trial": 3600,
+  "program_suite": {
+    "database_files_removed": true,
+    "negative_cases": [
+      "compiled_plan_application_mismatch",
+      "superseded_environment"
+    ],
+    "passed": 14,
+    "run_sha256": "331f427b68516c1f6dc180c7e3fd640cdeda8b43239a7755749a711f6ee4262b"
+  },
+  "protocol": "http2",
+  "proxy_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+  "scheduled_interval_ms": 62.5,
+  "source": "39252b9b6bea484a04c575ff033af8ae153e61fd",
+  "trial": {
+    "artifacts_sha256": {
+      "durable-order-independent-arrivals.json": "8dd1d01acadb39019141a650afe2557b185f0402a69a6c0828cd3741ce6eaad6",
+      "intake-client-evidence.json": "f3d52518bfa79d85caefa771f41c6b024145763f689f9490d121010ecee580c0",
+      "intake-program-client-report.json": "988ce21b4fc9eaee65c62ae7395fceb70d96f645963b102ac189e97f0e19baf9",
+      "intake-program-signed-receipt.json": "b7be2025b064c68b3376ea135622b5bbe0ce857ddb608c62c197ec1f178a0a64",
+      "run.json": "5528171b67d1f86dc346b6ea9395b362b07a04055abd47d75949d8bf5ec6d427"
+    },
+    "confirmed": 3600,
+    "database_files_removed": true,
+    "first_attempt_accepted": 3600,
+    "initial_journal_commit": {
+      "max_ms": 86.66,
+      "p95_ms": 2.85,
+      "samples": 3600
+    },
+    "late": 14,
+    "latest_wait_upper_bound_ms": 1955,
+    "new_tls_handshake": {
+      "max_ms": null,
+      "p95_ms": null,
+      "samples": 0
+    },
+    "observed_connections": {
+      "no_new_tcp_observed_in_interval": 3586,
+      "no_new_tcp_observed_late": 14
+    },
+    "registered_profile_sha256": "9cfdfc43058c1820d3b4d9ed1e53ed450e4b7556ca7e16f4388d031c86bdc349",
+    "scheduled_to_wake": {
+      "max_ms": 59.02,
+      "p95_ms": 2.11,
+      "samples": 3600
+    },
+    "signed_result": "fail",
+    "signed_state": "incomplete",
+    "submission_retries": 0,
+    "transport_entry_to_wire_start": {
+      "max_ms": 34.56,
+      "p95_ms": 2.42,
+      "samples": 3600
+    },
+    "wake_to_launch": {
+      "max_ms": 41.21,
+      "p95_ms": 0.06,
+      "samples": 3600
+    },
+    "worst_first_send_ms": 171.520208,
+    "worst_late_offer_stages_ms": {
+      "first_journal_before_commit_ms": 24.054083,
+      "first_journal_commit_ms": 33.520209,
+      "first_journal_queue_ms": 0.326584,
+      "first_journal_resume_ms": 0.485209,
+      "first_journal_sqlite_commit_ms": 8.654333,
+      "first_journal_thread_cpu_ms": 0.789416,
+      "first_upload_http_body_ms": 2.7920419815927744,
+      "first_upload_http_headers_ms": 3.592041990486905,
+      "first_upload_transport_entry_to_wire_start_ms": 27.989541995339096,
+      "first_upload_writer_slot_to_transport_entry_ms": 100.76820800895803,
+      "first_upload_writer_slot_to_transport_ms": 128.75775000429712,
+      "first_upload_writer_slot_wait_ms": 0.6517499859910458,
+      "scheduler_wake_delay_ms": 2.079750003758818,
+      "wake_to_launch_ms": 0.02870798925869167
+    },
+    "write_effect_timeline": {
+      "activate_target": 141,
+      "apply_final_changes": 152,
+      "commit_route": 135,
+      "fence_source_writes": 69,
+      "pause_admission": 99,
+      "verify_final_state": 84
+    },
+    "write_effect_timeline_state": "observed",
+    "writer_slot_to_transport": {
+      "max_ms": 128.76,
+      "p95_ms": 3.1,
+      "samples": 3600
+    },
+    "writer_slot_to_transport_entry": {
+      "max_ms": 100.77,
+      "p95_ms": 0.62,
+      "samples": 3600
+    },
+    "writer_slot_wait": {
+      "max_ms": 1.04,
+      "p95_ms": 0.02,
+      "samples": 3600
+    }
+  },
+  "worker_before_lease": {
+    "baseline-read": {
+      "categories": {
+        "compiled_plan_read": 1,
+        "connection_reset": 4,
+        "lifecycle_plan_read": 2,
+        "other": 6,
+        "tenant_scoped_transaction": 4
+      },
+      "cloud_resources_created": false,
+      "database_files_removed": true,
+      "source_commit": "61aa597ad3fe8e632029891195e7f2b3d9aeb4b0",
+      "sql_calls": 17,
+      "verified_tls": true,
+      "wall_ms_before_lease": 13.037,
+      "worker_completed_handoff": true
+    },
+    "joined-read": {
+      "categories": {
+        "connection_reset": 1,
+        "joined_plan_read": 1,
+        "other": 3,
+        "tenant_scoped_transaction": 1
+      },
+      "cloud_resources_created": false,
+      "database_files_removed": true,
+      "source_commit": "39252b9b6bea484a04c575ff033af8ae153e61fd",
+      "sql_calls": 6,
+      "verified_tls": true,
+      "wall_ms_before_lease": 9.072,
+      "worker_completed_handoff": true
+    }
+  },
+  "cutover_budget_suite": {
+    "tests": {
+      "tests": 5,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0
+    },
+    "run_sha256": "614aee0e23a0a6bad0a185c84fc7a2d23085e9d8b63d6b47be6cc792f528292a",
+    "database_files_removed": true
+  }
+}
