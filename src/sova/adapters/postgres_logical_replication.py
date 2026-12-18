@@ -365,8 +365,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(name))
 
     def _final_content_equal(self):
-        source, source_sequences, source_definitions = self._content_and_sequences("source")
-        target, target_sequences, target_definitions = self._content_and_sequences("target")
+        (source, source_sequences, source_definitions), (target, target_sequences, target_definitions) = self._final_contents()
         rows = {t: [source[t]["rows"], target[t]["rows"]] for t in source}
         same_definitions = source_definitions == target_definitions
         return source == target and source_sequences == target_sequences and same_definitions, {

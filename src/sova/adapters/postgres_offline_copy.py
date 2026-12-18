@@ -33,6 +33,7 @@ UNKNOWN: current state alone never proves that an action had no effect
 it is a reference for one PostgreSQL profile, not a general data mover.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import time
 
 from psycopg import sql
@@ -251,6 +252,13 @@ class PostgresOfflineCopyAdapter:
             definitions = self._sequence_definitions(conn)
             return self._table_digests(conn), self._sequence_states(conn, definitions), definitions
 
+    def _final_contents(self):
+        """Read both fenced peers with independent, read-only connections."""
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            source = readers.submit(self._content_and_sequences, "source")
+            target = readers.submit(self._content_and_sequences, "target")
+            return source.result(), target.result()
+
     def _revoke_access_statements(self, which):
         writers = self._writers()
         return (
@@ -433,8 +441,7 @@ class PostgresOfflineCopyAdapter:
         return None  # measurement only; the readback is the comparison
 
     def _check_verify_final_state(self):
-        source, source_sequences, source_definitions = self._content_and_sequences("source")
-        target, target_sequences, target_definitions = self._content_and_sequences("target")
+        (source, source_sequences, source_definitions), (target, target_sequences, target_definitions) = self._final_contents()
         same_definitions = source_definitions == target_definitions
         return source == target and source_sequences == target_sequences and same_definitions, {
             "source": source, "target": target,

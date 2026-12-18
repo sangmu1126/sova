@@ -9,8 +9,10 @@ signed evidence decide every step. No cloud resource is touched.
 
 from datetime import UTC, datetime, timedelta
 import json
+from threading import Barrier, Lock
 from uuid import uuid4
 
+from adapter_conformance import apply, readback
 from contract_world import build_world
 from handoff_drive import (
     drive,
@@ -21,6 +23,7 @@ from handoff_drive import (
 from handoff_support import complete_feeds
 from qualification_fixture_placement import run_local_handoff as run_handoff
 from postgres_business import TABLES, PROBE_INSERT
+from postgres_world import PostgresWorld
 import psycopg
 from psycopg import sql
 import pytest
@@ -35,6 +38,36 @@ from sova.domain.plan_lowering import lower_plan
 from sova.domain.plans import PlanApproval, PlanPurpose
 
 pytestmark = pytest.mark.postgres
+
+
+def test_fenced_final_comparison_reads_both_databases_concurrently(business, monkeypatch):
+    world = PostgresWorld(business)
+    adapter = world.adapter()
+    for action in ("stage_target", "pause_admission", "fence_source_writes", "copy_content"):
+        apply(adapter, action)
+    barrier = Barrier(2, timeout=5)
+    lock = Lock()
+    sessions = {}
+    digests = adapter._table_digests
+
+    def read_concurrently(conn):
+        database, pid, read_only, isolation = conn.execute(
+            "SELECT current_database(), pg_backend_pid(), current_setting('transaction_read_only'),"
+            "current_setting('transaction_isolation')"
+        ).fetchone()
+        assert (read_only, isolation) == ("on", "repeatable read")
+        with lock:
+            sessions[database] = pid
+        barrier.wait()
+        return digests(conn)
+
+    monkeypatch.setattr(adapter, "_table_digests", read_concurrently)
+    assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+    assert set(sessions) == {adapter.source_db, adapter.target_db} and len(set(sessions.values())) == 2
+    world.tamper_target()
+    assert readback(adapter, "verify_final_state") == EffectStatus.UNKNOWN
+
+
 def test_data_really_moves_and_authority_really_changes(postgres_database, now, business):
     names, app = business["names"], business["app"]
     lingering = business["connect_as"](names["src"], app)  # an app session left open

@@ -967,9 +967,10 @@ def main(argv=None):
         ))
     if args.suite in ("core", "platform-sessions", "platform-exit"):
         sources.append(repo / "tests" / "platform_exit_support.py")
-    if args.suite in ("core", "journey", "independence", "authority", "platform-exit"):
+    if args.suite in ("core", "journey", "independence", "authority", "platform-exit", "intake"):
         sources.extend(repo / "src/sova/adapters" / name for name in (
             "postgres_offline_copy.py", "postgres_handoff_probes.py", "postgres_digest.py", "postgres_row_copy.py",
+            "postgres_logical_replication.py", "postgres_connections.py",
         ))
     if args.suite == "platform-exit":
         sources.extend(repo / "tests" / path for path in (

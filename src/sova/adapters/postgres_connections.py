@@ -54,7 +54,8 @@ class ReusedConnections:
             if usable:
                 return conn
             conn.close()
-        self.opened += 1
+        with self._lock:
+            self.opened += 1
         conn = self.open_connection(database)
         # DISCARD ALL drops server-side prepared statements, but the driver's
         # cache would still name them ("prepared statement does not exist",
