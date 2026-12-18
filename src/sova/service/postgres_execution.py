@@ -91,6 +91,7 @@ def postgres_factory(adapter_id, resolve, *, cdc=False):
             adapter = PostgresLogicalReplicationAdapter(adapter_id,
                                                         source_conninfo=d["source_conninfo"],
                                                         verify_subscription_source=d.get("verify_subscription_source", False),
+                                                        final_changes_timing=d.get("final_changes_timing"),
                                                         **common)
         else:
             adapter = PostgresOfflineCopyAdapter(adapter_id, **common)

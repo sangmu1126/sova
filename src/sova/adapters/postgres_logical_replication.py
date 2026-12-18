@@ -35,6 +35,7 @@ password file or certificate). It never appears in evidence.
 
 from contextlib import contextmanager, nullcontext
 import hashlib
+import logging
 import time
 
 from psycopg import sql
@@ -45,6 +46,7 @@ from sova.domain.contracts import ContractError
 
 _READY = "r"
 _USABLE_WAL_STATES = ("reserved", "extended")
+log = logging.getLogger(__name__)
 
 
 def replication_name(source_db, target_db):
@@ -55,7 +57,7 @@ def replication_name(source_db, target_db):
 
 class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
     def __init__(self, adapter_id, *, source_conninfo, sync_wait_seconds=120.0,
-                 final_sync_wait_seconds=30.0, verify_subscription_source=False, **kwargs):
+                 final_sync_wait_seconds=30.0, verify_subscription_source=False, final_changes_timing=None, **kwargs):
         super().__init__(adapter_id, **kwargs)
         if type(source_conninfo) is not str or not source_conninfo.strip():
             raise ContractError("The source connection as seen from the target required")
@@ -67,6 +69,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         self.sync_wait_seconds = sync_wait_seconds
         self.final_sync_wait_seconds = final_sync_wait_seconds
         self.name = replication_name(self.source_db, self.target_db)
+        if final_changes_timing is not None and not callable(final_changes_timing):
+            raise ContractError("The final replication observer must be callable")
+        self.final_changes_timing = final_changes_timing
 
     # -- observations ----------------------------------------------------------
     @contextmanager
@@ -304,39 +309,56 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         with self._autocommit("source") as conn:
             return self._confirmed_position(conn, position)
 
+    @contextmanager
+    def _measure_final_changes(self, phase):
+        if self.final_changes_timing is None:
+            yield
+            return
+        start = time.monotonic_ns()
+        try:
+            yield
+        finally:
+            try:
+                self.final_changes_timing(phase, time.monotonic_ns() - start)
+            except Exception:  # noqa: BLE001 - a diagnostic sink cannot change an effect or its readback
+                log.warning("PostgreSQL final changes timing could not be recorded for %s", phase)
+
     def _apply_final_changes(self):
-        self._require_source_fenced()
+        with self._measure_final_changes("source_fence"):
+            self._require_source_fenced()
         # Retain the authenticated source connection through the final checkpoint.
         # Autocommit makes each slot poll observe current progress.
         with self._autocommit("source") as source:
-            self._verify_source_reader(source)
-            publication, slot = self._read_publication(source), self._read_slot(source)
-            subscription = self._subscription()
+            with self._measure_final_changes("replication_registration"):
+                self._verify_source_reader(source)
+                publication, slot = self._read_publication(source), self._read_slot(source)
+                subscription = self._subscription()
             enabled = subscription is not None and subscription["enabled"]
             if enabled:
                 if publication is None or slot is None or slot["wal_status"] not in _USABLE_WAL_STATES:
                     return
-                position = source.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
-                deadline = time.monotonic() + self.final_sync_wait_seconds
-                while not self._confirmed_position(source, position):
-                    if time.monotonic() >= deadline:
-                        return  # left running for repair; the readback stays UNKNOWN
-                    time.sleep(0.05)
-        if not enabled:
-            # During a retry, cleanup might already have disabled or removed the
-            # subscriber. Preserve the remaining WAL unless parity is proven.
-            if subscription is not None or publication is not None or slot is not None:
-                equal, _ = self._final_content_equal()
-                if equal:
-                    self.release_replication()
+                with self._measure_final_changes("wal_acknowledgement"):
+                    position = source.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
+                    deadline = time.monotonic() + self.final_sync_wait_seconds
+                    while not self._confirmed_position(source, position):
+                        if time.monotonic() >= deadline:
+                            return  # left running for repair; the readback stays UNKNOWN
+                        time.sleep(0.05)
+        # During a retry there may be no replication objects left. The
+        # readback still checks parity independently.
+        if subscription is None and publication is None and slot is None:
             return
-        with self.connect(self.target_db) as target:
-            self._copy_sequences(target)
+        if enabled:
+            with self._measure_final_changes("sequence_copy"):
+                with self.connect(self.target_db) as target:
+                    self._copy_sequences(target)
         # Slot progress does not establish that the subscriber's business rows match.
         # Keep the registered channel available for reconciliation until they do.
-        equal, _ = self._final_content_equal()
+        with self._measure_final_changes("parity_before_release"):
+            equal, _ = self._final_content_equal()
         if equal:
-            self.release_replication()
+            with self._measure_final_changes("replication_release"):
+                self.release_replication()
 
     def release_replication(self):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
@@ -377,6 +399,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "same_sequence_definitions": same_definitions}
 
     def _check_apply_final_changes(self):
-        equal, content = self._final_content_equal()
-        released, detail = self.replication_released()
+        with self._measure_final_changes("parity_readback"):
+            equal, content = self._final_content_equal()
+        with self._measure_final_changes("replication_release_readback"):
+            released, detail = self.replication_released()
         return equal and released, {**content, "replication_left": detail}

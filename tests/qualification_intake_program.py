@@ -36,12 +36,19 @@ from sova.service.control_plane import Role
 
 
 def prepare_intake_program(postgres_database, business, witness_dir, profile, budgets):
-    return admitted(
+    final_changes_timings = []
+
+    def record_phase(phase, elapsed_ns):
+        final_changes_timings.append({"phase": phase, "elapsed_ns": elapsed_ns})
+
+    handoff = admitted(
         postgres_database, datetime.now(UTC) - timedelta(seconds=1), business, witness_dir=witness_dir,
         strategy="snapshot-cdc", valid_for=timedelta(minutes=20), program_gate=True, client_workload_profile=profile,
         pause_budget_ms=budgets["max_write_admission_pause_ms"],
         client_completion_budget_ms=budgets["max_client_completion_wait_ms"],
+        final_changes_timing=record_phase,
     )
+    return handoff | {"final_changes_timings": final_changes_timings}
 
 
 def allow_intake_witness(admin_dsn, role):
@@ -111,7 +118,7 @@ def route_intake_program(handoff, registration, *, wait_for_fenced_order):
             return
         state = str(record.state) if record is not None else "no_execution_lease"
         if record is not None and record.state == HandoffState.SAFE_HOLD:
-            timing = capture_held_intake(handoff, record)
+            timing = capture_held_intake(handoff, record) | {"postgres_final_changes_phases": handoff["final_changes_timings"]}
             if (pool := handoff.get("business_admin_pool")) is not None:
                 timing["handoff_admin_connections_opened"] = pool.opened
             if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):

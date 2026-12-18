@@ -95,7 +95,8 @@ def protection_for(tenant, app, now):
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
              program_gate=False, service_level_policy=None, telemetry_window_policy=None,
              independent_placement=False, client_workload_profile=None, client_completion_budget_ms=None,
-             strategy="offline-copy", valid_for=timedelta(minutes=4), tenant_id=None, restore_policy=None, audit_policy=None):
+             strategy="offline-copy", valid_for=timedelta(minutes=4), tenant_id=None, restore_policy=None, audit_policy=None,
+             final_changes_timing=None):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = tenant_id or ("tenant-" + uuid4().hex)
@@ -197,6 +198,7 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         if strategy == "snapshot-cdc":
             resources["source_conninfo"] = business["subscription_conninfo"](names["src"])
             resources["verify_subscription_source"] = business.get("workspace_cloud_source") is not None
+            resources["final_changes_timing"] = final_changes_timing
         return resources
 
     adapter_id = world["manifest"].adapter_id

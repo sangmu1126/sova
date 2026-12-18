@@ -2073,6 +2073,7 @@ def main(argv=None):
                 from sova.adapters.signed_evidence_codec import decode_envelope
                 from sova.qualification.client_completion import matches_offer_schedule
 
+                report["postgres_final_changes_phases"] = proof["postgres_final_changes_phases"]
                 receipt = (output / "intake-program-signed-receipt.json").read_bytes()
                 private_report = (output / "intake-program-client-report.json").read_bytes()
                 signed = json.loads(receipt)

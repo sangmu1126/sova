@@ -11,12 +11,12 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg import sql
 import pytest
 
-from adapter_conformance import apply
+from adapter_conformance import apply, readback
 from postgres_business import Route
 from qualification_runtime import private_file
 from test_order_intake import independent_business
 
-from sova.domain.contracts import ContractError
+from sova.domain.contracts import ContractError, EffectStatus
 from sova.qualification.order_schema import PROBE_INSERT, SCHEMA, TABLES
 from sova.service.catalog import catalog_from
 
@@ -222,6 +222,7 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
 
         connect = adapter.connect
         opened = Counter()
+        final_phases = []
 
         def count_connections(db):
             opened[db] += 1
@@ -229,10 +230,18 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
 
         with monkeypatch.context() as counters:
             counters.setattr(adapter, "connect", count_connections)
+            counters.setattr(adapter, "final_changes_timing", lambda phase, elapsed: final_phases.append((phase, elapsed)))
             start = perf_counter_ns()
             apply(adapter, "apply_final_changes")
             elapsed_ms = (perf_counter_ns() - start) / 1_000_000
-        assert opened == {source: 5, target: 4}
+            apply_connections = dict(opened)
+            assert readback(adapter, "apply_final_changes") == EffectStatus.APPLIED
+        assert apply_connections == {source: 5, target: 4}
+        assert [phase for phase, _ in final_phases] == [
+            "source_fence", "replication_registration", "wal_acknowledgement", "sequence_copy",
+            "parity_before_release", "replication_release", "parity_readback", "replication_release_readback",
+        ]
+        assert all(elapsed > 0 for _, elapsed in final_phases)
         with world["connect"](target) as conn:
             assert conn.execute("SELECT count(*) FROM orders WHERE id=771").fetchone() == (1,)
         assert adapter.replication_released()[0]
@@ -252,8 +261,9 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "write_capable_replication_reader_denied": True,
             "reader_reconnected_after_fence": True,
             "reader_connect_revoked_before_final_checkpoint_denied": True,
-            "final_checkpoint_action_connections": {"source": opened[source], "target": opened[target]},
+            "final_checkpoint_action_connections": {"source": apply_connections[source], "target": apply_connections[target]},
             "final_checkpoint_action_elapsed_ms": round(elapsed_ms, 3),
+            "final_checkpoint_phases": [{"phase": phase, "elapsed_ns": elapsed} for phase, elapsed in final_phases],
             "different_slot_left_untouched": True,
             "different_subscription_resources_left_untouched": True,
             "unexpected_subscribed_table_rejected": True,
