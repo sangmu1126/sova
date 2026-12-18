@@ -1562,6 +1562,32 @@ Azure Blob 객체 한 개와 Key Vault 버전 한 개는 통제된 공급자 입
 
 기능 시험은 각 22개 통과했고 예약 슬롯과 목적지 금액·영수증, 제출 서명을 독립 검산했다. 두 실행 모두 부하 중 새 TLS 연결이 관측되지 않았고 최초 제출 재시도는 0건이었다. HTTP/2 실행의 프로그램 상태는 `verified`이며 운영 자격은 발급하지 않았다. 실행 순서와 호스트 변동의 영향은 한 쌍으로 확정할 수 없다. 시험 DB와 프로세스를 회수했고 클라우드 자원은 생성하지 않았다. [부하 원장·프로토콜·서명 대조](../evidence/orders-tls-protocol-sustained-20261218.json)
 
+#### 프로토콜 비교 재실행
+
+로컬 시험 실행기는 선택한 프로토콜, HAProxy 바이너리 SHA-256, HTTP/2 의존성 목록 SHA-256을 계약에 등록한다. 지정한 wheel을 검산한 뒤 각 실행의 임시 디렉터리에서 읽고, HAProxy는 등록 CA로 접수기의 이름과 인증서를 확인한다. 발행기는 준비 조회에서 등록한 프로토콜이 협상되지 않으면 주문을 보내기 전에 중단한다.
+
+```bash
+python -m pip download --only-binary=:all: --no-deps --require-hashes \
+  --dest "$SOVA_HTTP2_WHEELS" -r examples/qualification/intake-http2-requirements.txt
+
+for protocol in http1 http2; do
+  python tests/qualification_native_postgres.py \
+    --suite intake --profile sustained-double-rate --intake-edge-protocol "$protocol" \
+    --intake-edge-haproxy "$SOVA_HAPROXY" --intake-edge-haproxy-sha256 "$SOVA_HAPROXY_SHA256" \
+    --intake-http2-wheels "$SOVA_HTTP2_WHEELS" \
+    --intake-clients 4 --intake-writer-slots 2 --prewarm-intake-writers \
+    --independent-intake-gateway --capture-intake-client-evidence --intake-program-gate \
+    --offload-intake-journal --exclusive-intake-journal-wal --defer-intake-wal-checkpoint \
+    --intake-journal-page-bytes 4096 --batch-intake-status \
+    --intake-status-start-delay-ms 188 --intake-status-batch-wait-ms 300 \
+    --postgres-bin "$SOVA_POSTGRES_BIN" --postgres-sha256 "$SOVA_POSTGRES_SHA256" \
+    --initdb-sha256 "$SOVA_INITDB_SHA256" --security-source "$SOVA_SECURITY_SOURCE" \
+    --pool-source "$SOVA_POOL_SOURCE" --artifacts "$SOVA_TRIAL_ROOT/$protocol"
+done
+```
+
+두 실행은 각각 새 결과 디렉터리를 사용한다. 시간 기준을 벗어나면 실행기가 종료 코드 1을 반환한다. 그 경우에도 시험 통과 수, DB 회수 여부와 서명 결과는 각 실행의 `run.json`과 증거에서 확인할 수 있다.
+
 ### 12월 18일 · 공유 TLS 연결이 끊긴 뒤 두 주문 복구
 
 로컬 시험 코드 `b9f24745`에서 출발지 쓰기를 차단한 동안 HTTP/2의 같은 TLS 연결로 서로 다른 주문 두 건을 제출했다. 두 건이 실제 PostgreSQL에 접수된 시점에 시험 HAProxy를 종료해 응답이 고객에게 도달하지 않게 했다. 접수 게이트웨이와 DB는 유지했다.
