@@ -33,6 +33,12 @@ const evidenceClock = (): EvidenceClock => ({
   monotonicTime: performance.now(),
 });
 
+const observationTime = new Intl.DateTimeFormat("ko-KR", {
+  dateStyle: "medium",
+  timeStyle: "long",
+  timeZone: "UTC",
+});
+
 const evidenceReasons = new Map([
   ["ambiguous_latest_evidence", "같은 시각에 제출된 근거가 여러 개입니다"],
   [
@@ -70,6 +76,17 @@ function ServiceLevelReadback({ value }: { value: ServiceLevelProof }) {
             {window.within_latency.toLocaleString("ko-KR")}건
             {window.peak_in_flight !== undefined &&
               ` · 동시 요청 최대 ${window.peak_in_flight}/${value.maximum_concurrency}건`}
+            <br />
+            환경 <code>{window.environment_id}</code> · 측정{" "}
+            <time dateTime={window.started_at}>
+              {observationTime.format(new Date(window.started_at))}
+            </time>{" "}
+            ~{" "}
+            <time dateTime={window.ended_at}>
+              {observationTime.format(new Date(window.ended_at))}
+            </time>
+            <br />
+            측정 원문 SHA-256 <code>{window.report_sha256}</code>
             <br />
           </span>
         );

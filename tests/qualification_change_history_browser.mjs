@@ -230,6 +230,17 @@ try {
   await slo.locator("summary").click();
   await slo.getByText(/전환 전 · 요청 100건 · 오류 2건 · 250ms 이내 성공 96건/).waitFor();
   await slo.getByText(/전환 후 · 요청 100건 · 오류 2건 · 250ms 이내 성공 97건/).waitFor();
+  const serviceLevel = observation.report.areas.flatMap(area => area.requirements)
+    .find(row => row.id === "cost_observability:post-change-slo")?.proof?.service_level;
+  if (!serviceLevel) throw new Error("The signed service level windows were missing");
+  const timeElements = slo.locator("time");
+  for (const [index, window] of [serviceLevel.before, serviceLevel.after].entries()) {
+    await slo.getByText(window.environment_id, { exact: true }).waitFor();
+    await slo.getByText(window.report_sha256, { exact: true }).waitFor();
+    if (await timeElements.nth(index * 2).getAttribute("datetime") !== window.started_at ||
+        await timeElements.nth(index * 2 + 1).getAttribute("datetime") !== window.ended_at)
+      throw new Error("The displayed service level window differs from its evidence");
+  }
   const storage = await page.evaluate(() => [...Object.entries(localStorage), ...Object.entries(sessionStorage)]);
   if (storage.some(([k, v]) => /access_token|refresh_token|id_token/.test(v) || k.startsWith("oidc.user:"))) throw new Error("Persistent token");
   if (errors) throw new Error("Browser error");
