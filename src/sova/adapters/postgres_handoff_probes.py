@@ -91,7 +91,7 @@ class PostgresHandoffProbes:
                              OR has_any_column_privilege(r.oid, relation, 'INSERT,UPDATE')
                           ORDER BY ordinal)
                 FROM pg_roles r WHERE r.rolname::text=ANY(%s::text[])""",
-                (tables, [sql.Identifier(table).as_string(conn) for table in tables], list(roles)),
+                (tables, [sql.Identifier("public", table).as_string(conn) for table in tables], list(roles)),
             ).fetchall()
         views = {role: {"may_write": False, "role_exists": False} for role in roles}
         for role, can_login, can_connect, sessions, writable in rows:

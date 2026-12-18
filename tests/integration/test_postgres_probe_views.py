@@ -89,13 +89,25 @@ def test_an_unreachable_server_decides_nothing(business):
     assert not passed and observation["outcome"] == "undecided:unreachable"
 
 
-def test_column_write_grant_keeps_the_authority_gate_closed(business):
+@pytest.mark.parametrize("shadow_schema", [False, True])
+def test_column_write_grant_keeps_the_authority_gate_closed(business, shadow_schema):
     source, app = business["names"]["src"], business["app"]
     with business["connect"](source) as admin:
         admin.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM {}")
                       .format(sql.Identifier(app)))
         admin.execute(sql.SQL("GRANT UPDATE (amount) ON orders TO {}").format(sql.Identifier(app)))
-    passed, observation = probes(business).write_denied("source")
+        if shadow_schema:
+            admin.execute("CREATE SCHEMA handoff_shadow")
+            admin.execute("CREATE TABLE handoff_shadow.orders (id bigint PRIMARY KEY)")
+
+    @contextmanager
+    def administrative(database):
+        with business["connect"](database) as conn:
+            if shadow_schema:
+                conn.execute("SET search_path TO handoff_shadow, public")
+            yield conn
+
+    passed, observation = probes(business, connect=administrative).write_denied("source")
     outcome = observation["outcomes"][app]
     assert not passed
     assert outcome["attempt"] == "write_privilege_denied"
