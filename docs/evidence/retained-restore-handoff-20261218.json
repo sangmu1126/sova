@@ -1,0 +1,65 @@
+{
+  "backward_compatible_retained_archive_regression": {
+    "database_files_removed": true,
+    "excluded_later_rows": 1,
+    "owned_storage_container_and_volumes_removed": true,
+    "recovered_rows": 2,
+    "restore_to_paused_seconds": 0.922,
+    "run_sha256": "34ff944f49319602ba128ba8a0d4df03af97bb4f5177089660c4ee0c6f266194",
+    "store_restarted": true
+  },
+  "billing": {
+    "aws": {
+      "allocation_tag": "Inactive",
+      "amount": null,
+      "identity_verified": true,
+      "resource_cost_status": "AccessDeniedException"
+    },
+    "gcp": {
+      "amount": null,
+      "currency": null,
+      "reason": "no_visible_export_dataset",
+      "source": "gcp_bigquery_export",
+      "status": "unavailable"
+    },
+    "readback_sha256": "ed1da73063a587ccb33f25898244621750ca139781592d4bedc77bada89f018f",
+    "resources_created": false,
+    "settings_changed": false,
+    "trial_receipt_sha256": "054e42f8492898b2fdaf9ef2253fce1b0fe8e7dd3acbdf50ce68b341f7d0c889",
+    "utc_interval": [
+      "2026-12-16",
+      "2026-12-17"
+    ]
+  },
+  "cloud_resources_created": false,
+  "program": {
+    "database_files_removed": true,
+    "owned_storage_container_and_volumes_removed": true,
+    "retained_restore_handoff": {
+      "activation_gate_receipt_sha256": "951b915397448e4501c8a23d0d5c9bf58967f1eaa64caf68d651620e7f6fe781",
+      "archive_profile_sha256": "2830fd36861d2cedbcd80b4d17fa6830f21c7cae9e4cf491e6506cbba2acd1e1",
+      "excluded_rehearsal_rows": 1,
+      "independent_restore_signature_selected": true,
+      "isolated_rehearsal_data": true,
+      "missing_restore_preserved_source_writer": true,
+      "recorded_at": "2026-12-18T05:16:52.042797+00:00",
+      "rehearsal_database_removed": true,
+      "restore_artifact_sha256": "7041d8a4188f86bcc860c4fb9285f33d6eb9a6bb1f4feb517473785fbcc6b568",
+      "restored_rehearsal_rows": 2,
+      "retained_restore_report_sha256": "a8d1df54f81b9096daab7ada37574b51cedc99b2bceeee8757846ff77413c625",
+      "same_https_order_receipt_in_destination": true,
+      "same_run": true,
+      "stabilization_verified": false
+    },
+    "retained_restore_handoff_sha256": "54db8c4c0af73955dd1f40caac0f5295260072f55f650557d55c48c4ca5bd49a",
+    "run_sha256": "912bb0f1a58e47608c6f58f0fbdfb17607301b7d661bf6374925f39e243220be",
+    "separate_telemetry_plan_verified": true,
+    "test_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    }
+  },
+  "source_commit": "5a63df67531d4a94c19a8019746ff669f89ecf2e"
+}
