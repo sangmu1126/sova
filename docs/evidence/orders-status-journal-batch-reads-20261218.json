@@ -1,0 +1,395 @@
+{
+  "client_python_version": "3.14.6",
+  "cloud_resources_created": false,
+  "microbenchmark_reports_sha256": {
+    "mixed_widths": "c3143f84f2d3c6329a838ba4ac1ec8d80e2b46e649807543af1fe4d0df015520",
+    "observed_width": "8a33bd219c8860b8b1b1664a30620392a55d800789285f46bf4baf93bba98332"
+  },
+  "microbenchmark_sources_sha256": {
+    "base": "016bbc635154e7b42c3ee4bd6d74842557cdc6833457bb2ac027fb4865781c1a",
+    "candidate": "7065930889f2ee49f2775c21ee0224a74b7781b198245b94f21f660adfe249bb"
+  },
+  "orders_per_trial": 3600,
+  "protocol": "http2",
+  "proxy_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+  "same_registered_workload": true,
+  "scheduled_interval_ms": 62.5,
+  "sequence": [
+    "batched",
+    "control"
+  ],
+  "source_commits": {
+    "batched": "715eaca6ec9b291dd38b51b5e8cefef5bc5ec2c6",
+    "control": "5f4a1d4ce2df3d436a6943d2e70a7363cc4b5493"
+  },
+  "sqlite_batch_wall_p50_us_by_repeat": {
+    "1": {
+      "base": {
+        "begin": [
+          81.5,
+          82.417
+        ],
+        "finish": [
+          78.708,
+          80.313
+        ]
+      },
+      "candidate": {
+        "begin": [
+          82.479,
+          82.667
+        ],
+        "finish": [
+          79.521,
+          80.334
+        ]
+      }
+    },
+    "16": {
+      "base": {
+        "begin": [
+          461.354,
+          475.812
+        ],
+        "finish": [
+          400.979,
+          432.084
+        ]
+      },
+      "candidate": {
+        "begin": [
+          419.354,
+          437.104
+        ],
+        "finish": [
+          373.084,
+          391.771
+        ]
+      }
+    },
+    "2": {
+      "base": {
+        "begin": [
+          136.229,
+          186.188
+        ],
+        "finish": [
+          134.0,
+          179.563
+        ]
+      },
+      "candidate": {
+        "begin": [
+          122.645,
+          131.625
+        ],
+        "finish": [
+          120.624,
+          133.063
+        ]
+      }
+    },
+    "32": {
+      "base": {
+        "begin": [
+          877.833,
+          1188.667
+        ],
+        "finish": [
+          755.542,
+          1071.001
+        ]
+      },
+      "candidate": {
+        "begin": [
+          796.625,
+          889.416
+        ],
+        "finish": [
+          747.167,
+          820.667
+        ]
+      }
+    },
+    "4": {
+      "base": {
+        "begin": [
+          136.833,
+          137.625
+        ],
+        "finish": [
+          133.167,
+          137.855
+        ]
+      },
+      "candidate": {
+        "begin": [
+          135.188,
+          146.083
+        ],
+        "finish": [
+          136.833,
+          142.042
+        ]
+      }
+    },
+    "8": {
+      "base": {
+        "begin": [
+          251.083,
+          281.729
+        ],
+        "finish": [
+          233.02,
+          263.312
+        ]
+      },
+      "candidate": {
+        "begin": [
+          299.562,
+          376.603
+        ],
+        "finish": [
+          262.312,
+          357.667
+        ]
+      }
+    }
+  },
+  "sqlite_runtime": {
+    "journal": {
+      "mode": "exclusive-wal",
+      "page_bytes": 4096,
+      "synchronous": "FULL"
+    },
+    "python": "3.14.6",
+    "sequence": [
+      "base",
+      "candidate",
+      "candidate",
+      "base"
+    ],
+    "sqlite": "3.53.4"
+  },
+  "status_batch_select_counts": {
+    "base": {
+      "1": {
+        "finish": 1,
+        "start": 1
+      },
+      "16": {
+        "finish": 16,
+        "start": 16
+      },
+      "2": {
+        "finish": 2,
+        "start": 2
+      },
+      "32": {
+        "finish": 32,
+        "start": 32
+      },
+      "4": {
+        "finish": 4,
+        "start": 4
+      },
+      "8": {
+        "finish": 8,
+        "start": 8
+      }
+    },
+    "candidate": {
+      "1": {
+        "finish": 1,
+        "start": 1
+      },
+      "16": {
+        "finish": 1,
+        "start": 1
+      },
+      "2": {
+        "finish": 1,
+        "start": 1
+      },
+      "32": {
+        "finish": 1,
+        "start": 1
+      },
+      "4": {
+        "finish": 1,
+        "start": 1
+      },
+      "8": {
+        "finish": 1,
+        "start": 1
+      }
+    }
+  },
+  "trials": {
+    "batched": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "539dcf96947ea6c0ea567848edc53b1bca78955656cdc8bd7453fac3b36af774",
+        "intake-client-evidence.json": "e48dd43fc05e5e7943b4dd561e132851012f4352c55052cc01ca87fd830ba34e",
+        "intake-program-client-report.json": "7dce5a25f6f957426f459e41d1fd256eabed9b5885f2bdb8d4b6ac3630740715",
+        "intake-program-signed-receipt.json": "ca790c93f85a8f425149aa7e9cdfd4b65a23d77979f65c85c59865e589942e4c",
+        "run.json": "4f060cf69e6e89ee698c39fdd0cbcb5f9e98e7459d76104beb79b72d2f7a7d9a"
+      },
+      "confirmed": 3600,
+      "database_files_removed": true,
+      "first_attempt_accepted": 3600,
+      "initial_journal_commit": {
+        "max_ms": 156.17,
+        "p95_ms": 2.88,
+        "samples": 3600
+      },
+      "late": 13,
+      "latest_wait_upper_bound_ms": 1432,
+      "new_tls_handshake": {
+        "max_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "observed_connections": {
+        "no_new_tcp_observed_in_interval": 3587,
+        "no_new_tcp_observed_late": 13
+      },
+      "registered_profile_sha256": "9cfdfc43058c1820d3b4d9ed1e53ed450e4b7556ca7e16f4388d031c86bdc349",
+      "scheduled_to_wake": {
+        "max_ms": 101.45,
+        "p95_ms": 2.13,
+        "samples": 3600
+      },
+      "signed_result": "fail",
+      "signed_state": "incomplete",
+      "status_http_multi_order_requests": 1789,
+      "status_http_requested_ids": 3619,
+      "status_http_requests": 1808,
+      "submission_retries": 0,
+      "transport_entry_to_wire_start": {
+        "max_ms": 188.66,
+        "p95_ms": 2.6,
+        "samples": 3600
+      },
+      "wake_to_launch": {
+        "max_ms": 2.09,
+        "p95_ms": 0.07,
+        "samples": 3600
+      },
+      "worst_first_send_ms": 227.487167,
+      "worst_late_offer_stages_ms": {
+        "first_journal_before_commit_ms": 35.563708,
+        "first_journal_commit_ms": 156.165709,
+        "first_journal_queue_ms": 1.575584,
+        "first_journal_resume_ms": 118.286,
+        "first_journal_sqlite_commit_ms": 0.740417,
+        "first_journal_thread_cpu_ms": 0.550125,
+        "first_upload_http_body_ms": 6.310958997346461,
+        "first_upload_http_headers_ms": 6.597166007850319,
+        "first_upload_transport_entry_to_wire_start_ms": 49.434833985287696,
+        "first_upload_writer_slot_to_transport_entry_ms": 2.2845000203233212,
+        "first_upload_writer_slot_to_transport_ms": 51.71933400561102,
+        "first_upload_writer_slot_wait_ms": 0.007166003342717886,
+        "scheduler_wake_delay_ms": 3.7794999952893704,
+        "wake_to_launch_ms": 0.020083010895177722
+      },
+      "writer_slot_to_transport": {
+        "max_ms": 193.43,
+        "p95_ms": 3.19,
+        "samples": 3600
+      },
+      "writer_slot_to_transport_entry": {
+        "max_ms": 9.08,
+        "p95_ms": 0.62,
+        "samples": 3600
+      },
+      "writer_slot_wait": {
+        "max_ms": 0.44,
+        "p95_ms": 0.02,
+        "samples": 3600
+      }
+    },
+    "control": {
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "5f0886375a30e91467dfa7255f62392762b68c2cf40ff3b5ad89cf3fa8cfdf94",
+        "intake-client-evidence.json": "6a0e818feaf428b5f492e341fb9a6b9836e81e498cf74688d19bb76221b87ce0",
+        "intake-program-client-report.json": "2d651ccfaf2fa964d385ef14d273635abd07a338cf8eb042198fb990537beaea",
+        "intake-program-signed-receipt.json": "7b055551d4a42be23956706f93ac9bec5d3a8021afd3b38556241707cb73c5fe",
+        "run.json": "5862bd076b97030fd28a997f90fa661b0cea56353732b70458238c6e8b2665f0"
+      },
+      "confirmed": 3600,
+      "database_files_removed": true,
+      "first_attempt_accepted": 3600,
+      "initial_journal_commit": {
+        "max_ms": 78.63,
+        "p95_ms": 3.05,
+        "samples": 3600
+      },
+      "late": 10,
+      "latest_wait_upper_bound_ms": 3380,
+      "new_tls_handshake": {
+        "max_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "observed_connections": {
+        "no_new_tcp_observed_in_interval": 3590,
+        "no_new_tcp_observed_late": 10
+      },
+      "registered_profile_sha256": "9cfdfc43058c1820d3b4d9ed1e53ed450e4b7556ca7e16f4388d031c86bdc349",
+      "scheduled_to_wake": {
+        "max_ms": 41.22,
+        "p95_ms": 2.12,
+        "samples": 3600
+      },
+      "signed_result": "fail",
+      "signed_state": "incomplete",
+      "status_http_multi_order_requests": 1804,
+      "status_http_requested_ids": 3786,
+      "status_http_requests": 1817,
+      "submission_retries": 0,
+      "transport_entry_to_wire_start": {
+        "max_ms": 69.82,
+        "p95_ms": 2.55,
+        "samples": 3600
+      },
+      "wake_to_launch": {
+        "max_ms": 11.52,
+        "p95_ms": 0.07,
+        "samples": 3600
+      },
+      "worst_first_send_ms": 135.032875,
+      "worst_late_offer_stages_ms": {
+        "first_journal_before_commit_ms": 0.087292,
+        "first_journal_commit_ms": 78.633333,
+        "first_journal_queue_ms": 16.718833,
+        "first_journal_resume_ms": 5.561916,
+        "first_journal_sqlite_commit_ms": 56.265292,
+        "first_journal_thread_cpu_ms": 0.581125,
+        "first_upload_http_body_ms": 5.003500002203509,
+        "first_upload_http_headers_ms": 2.9940829845145345,
+        "first_upload_transport_entry_to_wire_start_ms": 34.37320899683982,
+        "first_upload_writer_slot_to_transport_entry_ms": 0.3519160090945661,
+        "first_upload_writer_slot_to_transport_ms": 34.72512500593439,
+        "first_upload_writer_slot_wait_ms": 0.009792012860998511,
+        "scheduler_wake_delay_ms": 13.386708014877513,
+        "wake_to_launch_ms": 0.03304198617115617
+      },
+      "writer_slot_to_transport": {
+        "max_ms": 77.15,
+        "p95_ms": 3.09,
+        "samples": 3600
+      },
+      "writer_slot_to_transport_entry": {
+        "max_ms": 25.34,
+        "p95_ms": 0.65,
+        "samples": 3600
+      },
+      "writer_slot_wait": {
+        "max_ms": 0.84,
+        "p95_ms": 0.02,
+        "samples": 3600
+      }
+    }
+  },
+  "trials_did_not_overlap": true
+}
