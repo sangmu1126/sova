@@ -1,6 +1,8 @@
 from contextlib import closing
 from copy import deepcopy
 import json
+import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -391,7 +393,8 @@ def test_conflicting_first_offer_leaves_the_existing_intent_unchanged(tmp_path, 
 
 
 @pytest.mark.parametrize("defer_checkpoint", [False, True])
-def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path, defer_checkpoint):
+@pytest.mark.parametrize("page_bytes", [None, 1024, 4096])
+def test_interrupted_exclusive_wal_is_not_signed_before_recovery(tmp_path, defer_checkpoint, page_bytes):
     from sova.domain.contracts import ContractError
     from sova.qualification.client_completion_runtime import snapshot_journals
 
@@ -402,21 +405,30 @@ import os
 import sys
 from time import monotonic_ns
 from sova.qualification.requests import OrderIntent, RequestJournal, wal_checkpoint_pages
+journal_page = int(sys.argv[3]) or None
 journal = RequestJournal.create(sys.argv[1], run_id="r", tenant_id="t", profile_digest="a" * 64,
-                                capture_uploads=True, exclusive_wal=True, defer_wal_checkpoint=sys.argv[2] == "True")
+                                capture_uploads=True, exclusive_wal=True, defer_wal_checkpoint=sys.argv[2] == "True",
+                                wal_page_bytes=journal_page)
 journal.begin_offered(OrderIntent("r", "c", "i", "12.34"), offered_ns=monotonic_ns())
 state = journal.wal_checkpoint_state()
 assert state["synchronous"] == 2
+if journal_page is not None:
+    assert state["page_bytes"] == journal_page
+assert state["wal_bytes"] > 32 and (state["wal_bytes"] - 32) % (state["page_bytes"] + 24) == 0
 if sys.argv[2] == "True":
     assert state["checkpoint_pages"] == wal_checkpoint_pages(state["page_bytes"])
 os._exit(0)
 """
-    subprocess.run([sys.executable, "-c", writer, str(path), str(defer_checkpoint)], check=True, timeout=10)
+    source = Path(__file__).resolve().parents[2] / "src"
+    subprocess.run([sys.executable, "-c", writer, str(path), str(defer_checkpoint), str(page_bytes or 0)],
+                   check=True, timeout=10, env=os.environ | {"PYTHONPATH": str(source)})
     assert path.with_name(path.name + "-wal").is_file()
     with pytest.raises(ContractError, match="sealed as a standalone SQLite database"):
         snapshot_journals([path])
     with closing(sqlite3.connect(path)) as recovery:
         assert recovery.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
+        if page_bytes is not None:
+            assert recovery.execute("PRAGMA page_size").fetchone() == (page_bytes,)
         assert recovery.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
     snapshot = snapshot_journals([path])
     assert len(snapshot["requests"]) == len(snapshot["offers"]) == len(snapshot["attempts"]) == 1
@@ -428,6 +440,15 @@ def test_checkpoint_option_requires_exclusive_wal_before_creating_a_file(tmp_pat
     with pytest.raises(ValueError, match="dedicated WAL journal"):
         RequestJournal.create(path, run_id="r", tenant_id="t", profile_digest="a" * 64,
                               capture_uploads=True, defer_wal_checkpoint=True)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(("exclusive_wal", "page_bytes"), [(False, 1024), (True, 1025), (True, True)])
+def test_page_size_option_rejects_incompatible_journal_before_creating_a_file(tmp_path, exclusive_wal, page_bytes):
+    path = tmp_path / "requests.sqlite"
+    with pytest.raises(ValueError, match="page size requires a new dedicated WAL journal"):
+        RequestJournal.create(path, run_id="r", tenant_id="t", profile_digest="a" * 64,
+                              capture_uploads=True, exclusive_wal=exclusive_wal, wal_page_bytes=page_bytes)
     assert not path.exists()
 
 

@@ -1035,6 +1035,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     offload_journal = os.environ.get("SOVA_TEST_OFFLOAD_INTAKE_JOURNAL") == "1"
     measure_journal_worker = os.environ.get("SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER") == "1"
     exclusive_wal = os.environ.get("SOVA_TEST_EXCLUSIVE_INTAKE_WAL") == "1"
+    page_bytes = os.environ.get("SOVA_TEST_INTAKE_WAL_PAGE_BYTES")
+    wal_page_bytes = int(page_bytes) if page_bytes else None
     defer_wal_checkpoint = os.environ.get("SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT") == "1"
     batch_status = os.environ.get("SOVA_TEST_BATCH_INTAKE_STATUS") == "1"
     status_start_delay_ms = int(os.environ.get("SOVA_TEST_INTAKE_STATUS_START_DELAY_MS", "0"))
@@ -1123,6 +1125,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     if exclusive_wal:
         assert capture_client
         workload["journal_mode"] = "exclusive-wal"
+    if wal_page_bytes is not None:
+        assert exclusive_wal
+        workload["journal_wal_page_bytes"] = wal_page_bytes
     workload_digest = sha256(json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     budgets = example_service_contract().document["spec"]["availability"]
     if program_gate:
@@ -1255,6 +1260,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         if capture_client:
             body["journal_profile_digest"] = workload_digest
             body["exclusive_journal_wal"] = exclusive_wal
+            if wal_page_bytes is not None:
+                body["journal_wal_page_bytes"] = wal_page_bytes
             if defer_wal_checkpoint:
                 body["defer_wal_checkpoint"] = True
             if offload_journal:
@@ -1650,6 +1657,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert stages["initial_journal_runnable_wait"]["samples"] == stages["initial_journal_worker_gc"]["samples"] == journal_sample_count
     assert stages["initial_journal_wake_to_enqueue"]["samples"] == (count if offload_journal else 0)
     assert client_journal_modes == (["wal" if exclusive_wal else "delete"] * client_count if capture_client else [])
+    if wal_page_bytes is not None:
+        assert len(client_wal_states) == client_count
+        assert all(state["page_bytes"] == wal_page_bytes and state["synchronous"] == 2 for state in client_wal_states)
     assert stages["http_headers_start_to_body_sent"]["samples"] == len(uploads)
     for timing in timings.values():
         if timing["first_upload_delay_ms"] is not None:

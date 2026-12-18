@@ -110,6 +110,7 @@ CREATE TABLE uploads (
 """
 
 DEFERRED_WAL_BYTES = 128 * 1024**2
+WAL_PAGE_SIZES = tuple(2**bits for bits in range(9, 17))
 
 
 def wal_checkpoint_pages(page_bytes):
@@ -171,13 +172,17 @@ class RequestJournal:
 
     @classmethod
     def create(cls, path, *, run_id, tenant_id, profile_digest, clock=time.monotonic_ns, capture_uploads=False,
-               exclusive_wal=False, defer_wal_checkpoint=False):
+               exclusive_wal=False, defer_wal_checkpoint=False, wal_page_bytes=None):
         if type(capture_uploads) is not bool or type(exclusive_wal) is not bool:
             raise ValueError("Explicit upload observation setting required")
         if exclusive_wal and not capture_uploads:
             raise ValueError("Exclusive WAL requires a dedicated upload journal")
         if type(defer_wal_checkpoint) is not bool or (defer_wal_checkpoint and not exclusive_wal):
             raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
+        if wal_page_bytes is not None and (
+            not exclusive_wal or type(wal_page_bytes) is not int or wal_page_bytes not in WAL_PAGE_SIZES
+        ):
+            raise ValueError("A supported page size requires a new dedicated WAL journal")
         scope = {"version": 2 if capture_uploads else 1, "run_id": identifier(run_id),
                  "tenant_id": identifier(tenant_id), "profile_digest": profile_digest}
         if not isinstance(profile_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", profile_digest):
@@ -186,7 +191,11 @@ class RequestJournal:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         with closing(sqlite3.connect(path)) as db, db:
+            if wal_page_bytes is not None:
+                db.execute(f"PRAGMA page_size={wal_page_bytes}")
             db.executescript(_SCHEMA)
+            if wal_page_bytes is not None and db.execute("PRAGMA page_size").fetchone()[0] != wal_page_bytes:
+                raise ValueError("The journal could not establish the requested WAL page size")
             tables = ("metadata", "requests", "attempts", "outcomes")
             if capture_uploads:
                 db.executescript(_UPLOAD_SCHEMA)

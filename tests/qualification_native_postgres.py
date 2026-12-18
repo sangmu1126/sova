@@ -300,6 +300,8 @@ def main(argv=None):
                         help="Preserve private per-order journal and independent database evidence for this intake run")
     parser.add_argument("--exclusive-intake-journal-wal", action="store_true",
                         help="Compare fully synchronized exclusive WAL on dedicated native client journals")
+    parser.add_argument("--intake-journal-page-bytes", type=int, choices=tuple(2**bits for bits in range(9, 17)),
+                        help="Pin the page size of each new dedicated WAL journal")
     parser.add_argument("--defer-intake-wal-checkpoint", action="store_true",
                         help="Increase the checkpoint threshold for the bounded exclusive WAL trial")
     parser.add_argument("--offload-intake-journal", action="store_true",
@@ -405,6 +407,8 @@ def main(argv=None):
         parser.error("Client evidence capture requires the intake suite with native client processes")
     if args.exclusive_intake_journal_wal and not args.capture_intake_client_evidence:
         parser.error("Exclusive WAL requires native client evidence capture")
+    if args.intake_journal_page_bytes is not None and not args.exclusive_intake_journal_wal:
+        parser.error("The journal page size requires dedicated WAL")
     if args.defer_intake_wal_checkpoint and not args.exclusive_intake_journal_wal:
         parser.error("Deferred checkpointing requires a dedicated WAL journal")
     if args.offload_intake_journal and not args.capture_intake_client_evidence:
@@ -1175,6 +1179,7 @@ def main(argv=None):
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
+                             SOVA_TEST_INTAKE_WAL_PAGE_BYTES=str(args.intake_journal_page_bytes) if args.intake_journal_page_bytes is not None else "",
                              SOVA_TEST_DEFER_INTAKE_WAL_CHECKPOINT="1" if args.defer_intake_wal_checkpoint else "0",
                              SOVA_TEST_OFFLOAD_INTAKE_JOURNAL="1" if args.offload_intake_journal else "0",
                              SOVA_TEST_MEASURE_INTAKE_JOURNAL_WORKER="1" if args.measure_intake_journal_worker else "0",
@@ -1727,7 +1732,7 @@ def main(argv=None):
                 report["passed"] = report["passed"] and proof.get("cloud_databases") == report["intake_cloud_databases"]
             if args.capture_intake_client_evidence:
                 from qualification_intake_client import readback_first_uploads
-                from sova.qualification.requests import reconcile, wal_checkpoint_pages
+                from sova.qualification.requests import WAL_PAGE_SIZES, reconcile, wal_checkpoint_pages
 
                 raw_client = (output / "intake-client-evidence.json").read_bytes()
                 client_evidence = json.loads(raw_client)
@@ -1784,6 +1789,7 @@ def main(argv=None):
                     workload["profile"] == args.profile and workload["requests"] == count
                     and workload["interval_ns"] == interval_ns
                     and report["intake_execution_reconciled"]
+                    and workload.get("journal_wal_page_bytes") == args.intake_journal_page_bytes
                     and workload_sha == client_evidence["journal"]["scope"]["profile_digest"]
                     == proof["client_evidence"]["profile_sha256"]
                 )
@@ -1800,7 +1806,6 @@ def main(argv=None):
                 report["intake_client_journal_mode"] = "exclusive-wal" if args.exclusive_intake_journal_wal else "rollback"
                 expected_sqlite_mode = "wal" if args.exclusive_intake_journal_wal else "delete"
                 wal_states = proof["client_wal_states"]
-                page_sizes = {2**bits for bits in range(9, 17)}
                 report["intake_wal_checkpoint_readback"] = wal_states
                 wal_state_matches = len(wal_states) == (intake_clients if args.exclusive_intake_journal_wal else 0)
                 for state in wal_states:
@@ -1811,7 +1816,8 @@ def main(argv=None):
                     page = state["page_bytes"]
                     pages = state["checkpoint_pages"]
                     size = state["wal_bytes"]
-                    if page not in page_sizes or pages <= 0 or state["synchronous"] != 2:
+                    if (page not in WAL_PAGE_SIZES or pages <= 0 or state["synchronous"] != 2
+                            or (args.intake_journal_page_bytes is not None and page != args.intake_journal_page_bytes)):
                         wal_state_matches = False
                         continue
                     frame_bytes = page + 24

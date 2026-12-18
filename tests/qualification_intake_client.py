@@ -626,6 +626,7 @@ def main():
     profile_digest = config.pop("journal_profile_digest", None)
     exclusive_wal = config.pop("exclusive_journal_wal", False)
     defer_wal_checkpoint = config.pop("defer_wal_checkpoint", False)
+    wal_page_bytes = config.pop("journal_wal_page_bytes", None)
     offload_journal = config.pop("offload_journal", False)
     measure_journal_worker = config.pop("measure_journal_worker", False)
     if type(shard) is not int or type(client_count) is not int or client_count not in (1, 2, 4) or not 0 <= shard < client_count:
@@ -634,6 +635,8 @@ def main():
         raise ValueError("Exclusive WAL requires a native upload journal")
     if type(defer_wal_checkpoint) is not bool or (defer_wal_checkpoint and not exclusive_wal):
         raise ValueError("Deferred checkpointing requires a dedicated WAL journal")
+    if wal_page_bytes is not None and not exclusive_wal:
+        raise ValueError("The journal page size requires dedicated WAL")
     if type(offload_journal) is not bool or (offload_journal and (profile_digest is None or clock != "native")):
         raise ValueError("Journal worker requires a native upload journal")
     if type(measure_journal_worker) is not bool or (measure_journal_worker and (not offload_journal or sys.platform != "linux")):
@@ -715,7 +718,7 @@ def main():
                 create = partial(RequestJournal.create, directory / f"client-{shard}.sqlite",
                                  run_id=headers["x-qualification-run"], tenant_id=headers["x-qualification-tenant"],
                                  profile_digest=profile_digest, capture_uploads=True, exclusive_wal=exclusive_wal,
-                                 defer_wal_checkpoint=defer_wal_checkpoint)
+                                 defer_wal_checkpoint=defer_wal_checkpoint, wal_page_bytes=wal_page_bytes)
                 if offload_journal:
                     worker = owned_journal.enter_context(ThreadPoolExecutor(max_workers=1))
                     if journal_cpus is not None:
