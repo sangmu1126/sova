@@ -41,7 +41,7 @@ from sova.application.execution_recovery import ExecutionRecovery
 from sova.application.handoff_coordinator import (
     _BLOCKED, CUTOVER_PROTECTION_STEPS, PlacementEvidencePending, ProtectionBlocked, activation_budget_failure,
 )
-from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, identifier
+from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, digest, identifier
 from sova.domain.placement import PLACEMENT_VERIFIER
 from sova.domain.handoff_authority import HandoffState
 from sova.ports.execution import ExecutionBusy, RecoveryRequired
@@ -138,15 +138,24 @@ class HandoffWorker:
                 (tenant, blocked)).fetchall()
         return [tuple(r) for r in rows]
 
-    def _plan_of(self, lifecycle, application_id, plan_digest):
-        with lifecycle.transaction() as conn:
-            row = conn.execute(
-                """SELECT plan_id FROM sova_control.plans WHERE tenant_id=%s
-                AND application_id=%s AND digest=%s""",
-                (lifecycle.tenant_id, application_id, plan_digest)).fetchone()
-        if row is None:
-            raise ContractError("The admitted plan is not stored")
-        return lifecycle.get_plan(application_id, row[0])
+    def _read_admitted_plans(self, conn, lifecycle, record):
+        rows = conn.execute(
+            """SELECT p.plan_id,p.document,c.canonical FROM sova_control.plans p
+            JOIN sova_control.compiled_plans c USING (tenant_id,application_id)
+            WHERE p.tenant_id=%s AND p.application_id=%s AND p.digest=%s
+            AND c.compiled_digest=%s LIMIT 2""",
+            (lifecycle.tenant_id, record.application_id, record.plan_digest, record.compiled_digest),
+        ).fetchall()
+        if len(rows) != 1:
+            raise ContractError("One stored plan and compiled revision are required for the admitted handoff")
+        plan_id, plan_document, canonical = rows[0]
+        plan = lifecycle._decode_stored_plan(record.application_id, plan_id, record.plan_digest, plan_document)
+        compiled = PostgresCompiledPlans(lifecycle.connect, tenant_id=lifecycle.tenant_id)
+        revision = compiled._decode_stored_revision(record.compiled_digest, canonical)
+        doc = json.loads(revision.canonical)
+        if plan.origin_plan_digest != record.compiled_digest or doc.get("service_id") != record.application_id:
+            raise ContractError("Stored plan and compiled revision do not describe the admitted application")
+        return plan, revision, doc
 
     def _confirmed_budget_times(self, lifecycle, plan):
         """Availability evidence uses durable dispatch and confirmation of the approved plan."""
@@ -193,13 +202,15 @@ class HandoffWorker:
             return self._drive(tenant, application_id, unit_digest, coordinator, store, lifecycle)
 
     def _drive(self, tenant, application_id, unit_digest, coordinator, store, lifecycle):
-        record = store.current(application_id, unit_digest)
-        if record is None or record.state in _BLOCKED:
-            return record
-        plan = self._plan_of(lifecycle, application_id, record.plan_digest)
-        revision = PostgresCompiledPlans(lifecycle.connect, tenant_id=tenant).load(
-            record.compiled_digest)
-        doc = json.loads(revision.canonical)
+        identifier(application_id)
+        digest(unit_digest)
+        # Read the plans while the shared authority lock still protects
+        # the witnessed record. Lease acquisition and dispatch recheck it.
+        with store.transaction() as conn:
+            record = store._current(conn, application_id, unit_digest, lock=False)
+            if record is None or record.state in _BLOCKED:
+                return record
+            plan, revision, doc = self._read_admitted_plans(conn, lifecycle, record)
         operation = "handoff-" + plan.plan_id[-24:]
         ownership = PostgresExecutionOwnership(lifecycle)
         taken = self._lease(ownership, lifecycle, tenant, application_id, operation,

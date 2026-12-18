@@ -103,12 +103,15 @@ class PostgresLifecycleRepository:
         ).fetchone()
         if not row:
             raise RecordNotFound("Plan not found")
-        plan = decode_plan(row[1])
+        return self._decode_stored_plan(app, plan_id, *row)
+
+    def _decode_stored_plan(self, app, plan_id, fingerprint, document):
+        plan = decode_plan(document)
         if (plan.tenant_id, plan.application_id, plan.plan_id, plan.fingerprint) != (
             self.tenant_id,
             app,
             plan_id,
-            row[0],
+            fingerprint,
         ):
             raise ContractError("Stored plan integrity or scope mismatch")
         return plan

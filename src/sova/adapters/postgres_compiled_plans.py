@@ -76,7 +76,10 @@ class PostgresCompiledPlans:
         ).fetchone()
         if row is None:
             raise ContractError("Compiled plan not found")
-        revision = PlanRevision(row[0])
+        return self._decode_stored_revision(compiled_digest, row[0])
+
+    def _decode_stored_revision(self, compiled_digest, canonical):
+        revision = PlanRevision(canonical)
         if revision.digest != compiled_digest:
             raise ContractError("Stored compiled plan does not match its digest")
         self._check(revision)

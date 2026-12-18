@@ -882,6 +882,24 @@ def test_program_rejects_superseded_environment_before_target_writes(postgres_da
     operator = worker(h, "profile-drift-worker")
     with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
         operator.drive(h["tenant"], h["app"], h["unit"])
+    _, authority = h["plane"]._coordinator(h["tenant"], h["app"])
+    before = authority.current(h["app"], h["unit"])
+    compiled_digest = h["plan"].origin_plan_digest
+    with psycopg.connect(postgres_database[0]) as admin:
+        changed = admin.execute("""UPDATE sova_control.compiled_plans SET application_id='other-application'
+            WHERE tenant_id=%s AND application_id=%s AND compiled_digest=%s""",
+            (h["tenant"], h["app"], compiled_digest))
+        assert changed.rowcount == 1
+    try:
+        with pytest.raises(ContractError, match="stored plan and compiled revision"):
+            operator.drive(h["tenant"], h["app"], h["unit"])
+        assert authority.current(h["app"], h["unit"]) == before
+    finally:
+        with psycopg.connect(postgres_database[0]) as admin:
+            restored = admin.execute("""UPDATE sova_control.compiled_plans SET application_id=%s
+                WHERE tenant_id=%s AND application_id='other-application' AND compiled_digest=%s""",
+                (h["app"], h["tenant"], compiled_digest))
+            assert restored.rowcount == 1
     publish_program_proofs(h, include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
     h["plane"].register(h["people"][Role.REGISTRAR], "environment_profile", target.profile_id,
                         encode(replace(target, architecture="arm64", revision=target.revision + 1)), expected_revision=1)
