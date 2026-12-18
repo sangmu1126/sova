@@ -1044,6 +1044,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert writer_keepalive == 5 or (separate_gateway and prewarm_writer_pool and 6 <= writer_keepalive <= 60)
     gateway_keepalive = writer_keepalive + 5 if writer_keepalive != 5 else 5
     single_writer_connection = os.environ.get("SOVA_TEST_SINGLE_INTAKE_WRITER_CONNECTION") == "1"
+    slots = os.environ.get("SOVA_TEST_INTAKE_WRITER_SLOTS")
+    writer_slots = int(slots) if slots else None
     clients = os.environ.get("SOVA_TEST_INTAKE_CLIENT_PROCESSES")
     if clients is None:
         clients = "2" if os.environ.get("SOVA_TEST_PARALLEL_INTAKE_CLIENTS") == "1" else "1"
@@ -1051,7 +1053,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         pytest.fail("An exact bound on independent client processes is required")
     client_count = int(clients) if separate_client else 1
     assert separate_client or not single_writer_connection
-    writer_connection_limit = 1 if single_writer_connection else 16 // client_count
+    assert writer_slots is None or (separate_client and capture_client and not single_writer_connection
+                                    and 1 <= writer_slots <= 16 // client_count)
+    writer_connection_limit = writer_slots or (1 if single_writer_connection else 16 // client_count)
     assert not prewarm_writer_pool or (capture_client and prewarm_writers and writer_connection_limit > 1)
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
     reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
@@ -1091,8 +1095,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                                  "batch_status": batch_status, "status_start_delay_ms": status_start_delay_ms,
                                  "split_status_pool": split_status, "independent_gateway": separate_gateway,
                                  "native_cpu_affinity": registered_affinity}
-        if single_writer_connection or prewarm_writer_pool:
+        if single_writer_connection or prewarm_writer_pool or writer_slots is not None:
             workload["execution"]["writer_connection_limit"] = writer_connection_limit
+        if writer_slots is not None:
+            workload["execution"]["writer_slots"] = writer_slots
         if prewarm_writer_pool:
             workload["execution"]["prewarm_writer_pool"] = True
         if writer_keepalive != 5:
@@ -1230,6 +1236,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "status_start_delay_ms": status_start_delay_ms}
         if status_batch_wait_ms is not None:
             body["status_batch_wait_ms"] = status_batch_wait_ms
+        if writer_slots is not None:
+            body["writer_slots"] = writer_slots
         if prewarm_writer_pool:
             body["prewarm_writer_pool"] = True
         if writer_keepalive != 5:
@@ -1439,6 +1447,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("launch_to_http_client", "first_upload_launch_to_client_call_ms", timings),
         ("http_client_to_transport", "first_upload_client_call_to_transport_ms", timings),
+        ("writer_slot_wait", "first_upload_writer_slot_wait_ms", timings),
+        ("writer_slot_to_transport", "first_upload_writer_slot_to_transport_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
         ("http_headers_start_to_body_sent", "first_upload_http_send_ms", timings),
@@ -1476,6 +1486,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_journal_resume_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
+                "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
                 "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
                 "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
                 "other_writer_calls_at_first_post", "first_response_headers_ms",
@@ -1485,6 +1496,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
     assert {timing["writer_keepalive_seconds"] for timing in timings.values()} == {writer_keepalive}
+    if writer_slots is not None:
+        for timing in timings.values():
+            wait = timing["first_upload_writer_slot_wait_ms"]
+            ready = timing["first_upload_writer_slot_to_transport_ms"]
+            total = timing["first_upload_client_call_to_transport_ms"]
+            assert wait is not None and wait >= 0
+            if total is not None:
+                assert ready is not None and ready >= 0 and abs(total - (wait + ready)) < 0.001
     summary = {"scheduled": count, "accepted": sum(item["accepted"] for item in timings.values()),
                "load_profile": profile, "offered_interval_ms": interval_ms,
                "separate_client_process": separate_client,

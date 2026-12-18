@@ -257,13 +257,16 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
                          status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
-                         writer_keepalive_seconds=5):
+                         writer_keepalive_seconds=5, writer_slots=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
                                              or not 1 <= status_batch_wait_ms <= 500):
         raise ValueError("A bounded status batching wait requires batched polling")
-    writer_connection_limit = 1 if single_writer_connection else 16 // client_count
+    if writer_slots is not None and (single_writer_connection or type(writer_slots) is not int
+                                     or not 1 <= writer_slots <= 16 // client_count):
+        raise ValueError("Writer slots must fit the client connection budget and select a single connection mode")
+    writer_connection_limit = writer_slots or (1 if single_writer_connection else 16 // client_count)
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
     if type(writer_keepalive_seconds) is not int or not 5 <= writer_keepalive_seconds <= 60 or (
@@ -280,6 +283,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         interval_ns = round(interval * 1_000_000_000)
         timings = {}
         writer_calls_in_progress = 0
+        writer_admission = asyncio.BoundedSemaphore(writer_slots) if writer_slots is not None else nullcontext()
         queue = asyncio.Queue() if batch_status else None
 
         async def journal_call(method, *args, **kwargs):
@@ -315,6 +319,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             admitted = None
             first_attempt_events = {}
             writer_called_at = None
+            writer_slot_acquired_at = None
             other_writer_calls_at_first_post = None
             sent_ns = None
             first_journal_commit_ms = None
@@ -388,11 +393,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         other_writer_calls_at_first_post = writer_calls_in_progress
                     writer_calls_in_progress += 1
                     try:
-                        response = await writer.post(
-                            entry + "/order-intake", headers=headers | {"idempotency-key": key},
-                            json={"customer": "load-test", "amount": "12.34"},
-                            extensions={"trace": trace_first_attempt} if attempt == 0 else None,
-                        )
+                        async with writer_admission:
+                            if attempt == 0 and writer_slots is not None:
+                                writer_slot_acquired_at = loop.time()
+                            response = await writer.post(
+                                entry + "/order-intake", headers=headers | {"idempotency-key": key},
+                                json={"customer": "load-test", "amount": "12.34"},
+                                extensions={"trace": trace_first_attempt} if attempt == 0 else None,
+                            )
                     finally:
                         writer_calls_in_progress -= 1
                     statuses.append(response.status_code)
@@ -455,6 +463,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
                 "first_upload_launch_to_client_call_ms": elapsed_ms(started, writer_called_at),
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
+                "first_upload_writer_slot_wait_ms": elapsed_ms(writer_called_at, writer_slot_acquired_at),
+                "first_upload_writer_slot_to_transport_ms": elapsed_ms(writer_slot_acquired_at, transport_start),
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_attempt_events.get("tcp_complete")),
                 "first_upload_tls_ms": elapsed_ms(first_attempt_events.get("tls_started"),
                                                   first_attempt_events.get("tls_complete")),

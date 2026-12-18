@@ -254,6 +254,60 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("slots", [1, 2])
+def test_scheduled_writer_measures_wait_before_the_transport(monkeypatch, slots):
+    async def exercise():
+        queued, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        class ObservedSlots(asyncio.BoundedSemaphore):
+            async def acquire(self):
+                if self.locked():
+                    queued.set()
+                return await super().acquire()
+
+        class Client:
+            def __init__(self, *, limits, **kwargs):
+                self.limits = limits
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return None
+
+            async def post(self, url, *, headers, extensions, **kwargs):
+                assert self.limits.max_connections == self.limits.max_keepalive_connections == slots
+                calls.append(headers["idempotency-key"])
+                await extensions["trace"]("http11.send_request_headers.started", {})
+                await release.wait()
+                await extensions["trace"]("http11.send_request_body.complete", {})
+                return httpx.Response(400, json={"error": "test refusal"})
+
+        monkeypatch.setattr(httpx, "AsyncClient", Client)
+        monkeypatch.setattr(intake_client.asyncio, "BoundedSemaphore", ObservedSlots)
+        async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+            workload = tasks.create_task(observe_intake(
+                "https://localhost", tls=True, headers={}, count=slots + 1, interval=.001,
+                accepted=lambda: None, confirmed=lambda _: None, writer_slots=slots,
+            ))
+            await queued.wait()
+            assert calls == [f"cutover-{i:03d}" for i in range(slots)]
+            await asyncio.sleep(.01)
+            release.set()
+
+        timings, _ = workload.result()
+        deferred = timings[f"cutover-{slots:03d}"]
+        wait = deferred["first_upload_writer_slot_wait_ms"]
+        assert len(calls) == slots + 1 and wait >= 10
+        assert deferred["first_upload_client_call_to_transport_ms"] == pytest.approx(
+            wait + deferred["first_upload_writer_slot_to_transport_ms"], abs=.001, rel=0,
+        )
+        assert deferred["first_upload_delay_ms"] >= wait
+
+    asyncio.run(exercise())
+
+
 def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(monkeypatch, tmp_path):
     path = tmp_path / "captured.sqlite"
     release = Event()

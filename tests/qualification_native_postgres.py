@@ -289,8 +289,11 @@ def main(argv=None):
                         help="Establish and verify every writer pool connection before offering orders")
     parser.add_argument("--intake-writer-keepalive-seconds", type=int,
                         help="Compare a longer bounded writer idle lifetime on the isolated HTTPS gateway")
-    parser.add_argument("--single-intake-writer-connection", action="store_true",
-                        help="Measure one HTTPS writer connection per client without changing scheduled arrivals")
+    writer_mode = parser.add_mutually_exclusive_group()
+    writer_mode.add_argument("--single-intake-writer-connection", action="store_true",
+                             help="Measure one HTTPS writer connection per client without changing scheduled arrivals")
+    writer_mode.add_argument("--intake-writer-slots", type=int,
+                             help="Bound active writer requests per client and measure wait for a slot separately")
     parser.add_argument("--independent-intake-gateway", action="store_true",
                         help="Run the deployed intake CLI in its own local HTTPS process")
     parser.add_argument("--capture-intake-client-evidence", action="store_true",
@@ -416,7 +419,15 @@ def main(argv=None):
                                                        or not 1 <= args.intake_status_batch_wait_ms <= 500):
         parser.error("A wait from 1 to 500 ms may be used with batched intake status polling")
     intake_clients = args.intake_clients or (2 if args.parallel_intake_clients else 1)
-    writer_connection_limit = 1 if args.single_intake_writer_connection else 16 // intake_clients
+    if args.intake_writer_slots is not None and (
+        not args.capture_intake_client_evidence or not 1 <= args.intake_writer_slots <= 16 // intake_clients
+    ):
+        parser.error("Writer slots require captured intake evidence and must fit the per-client connection budget")
+    writer_connection_limit = args.intake_writer_slots or (
+        1 if args.single_intake_writer_connection else 16 // intake_clients
+    )
+    if args.prewarm_intake_writer_pool and writer_connection_limit < 2:
+        parser.error("Whole-pool prewarming requires multiple writer connections")
     writer_keepalive = args.intake_writer_keepalive_seconds or 5
     gateway_keepalive = writer_keepalive + 5 if writer_keepalive > 5 else 5
     writer_probes = (writer_connection_limit if args.prewarm_intake_writer_pool else 1) * intake_clients if args.prewarm_intake_writers else 0
@@ -1156,6 +1167,7 @@ def main(argv=None):
                              SOVA_TEST_PREWARM_INTAKE_WRITER_POOL="1" if args.prewarm_intake_writer_pool else "0",
                              SOVA_TEST_INTAKE_WRITER_KEEPALIVE_SECONDS=str(writer_keepalive),
                              SOVA_TEST_SINGLE_INTAKE_WRITER_CONNECTION="1" if args.single_intake_writer_connection else "0",
+                             SOVA_TEST_INTAKE_WRITER_SLOTS=str(args.intake_writer_slots) if args.intake_writer_slots is not None else "",
                              SOVA_TEST_INDEPENDENT_INTAKE_GATEWAY="1" if args.independent_intake_gateway else "0",
                              SOVA_TEST_CAPTURE_INTAKE_CLIENT_EVIDENCE="1" if args.capture_intake_client_evidence else "0",
                              SOVA_TEST_EXCLUSIVE_INTAKE_WAL="1" if args.exclusive_intake_journal_wal else "0",
@@ -1724,8 +1736,10 @@ def main(argv=None):
                                       "split_status_pool": args.split_status_pool,
                                       "independent_gateway": args.independent_intake_gateway,
                                       "native_cpu_affinity": expected_affinity}
-                if args.single_intake_writer_connection or args.prewarm_intake_writer_pool:
+                if args.single_intake_writer_connection or args.prewarm_intake_writer_pool or args.intake_writer_slots is not None:
                     expected_execution["writer_connection_limit"] = writer_connection_limit
+                if args.intake_writer_slots is not None:
+                    expected_execution["writer_slots"] = args.intake_writer_slots
                 if args.prewarm_intake_writer_pool:
                     expected_execution["prewarm_writer_pool"] = True
                 if args.intake_writer_keepalive_seconds is not None:
@@ -1744,6 +1758,10 @@ def main(argv=None):
                     and proof["writer_keepalive_seconds"] == writer_keepalive
                     and proof["gateway_keepalive_seconds"] == (gateway_keepalive if args.independent_intake_gateway else None)
                     and proof["writer_health_reads_before_offers"] == writer_probes
+                    and (args.intake_writer_slots is None or (
+                        proof["client_stage_latency"]["writer_slot_wait"]["samples"] == count
+                        and proof["client_stage_latency"]["writer_slot_to_transport"]["samples"] == count
+                    ))
                     and proof["batch_status"] is args.batch_intake_status
                     and proof["status_batch_wait_ms"] == report["intake_status_batch_wait_ms"]
                     and proof["status_start_delay_ms"] == args.intake_status_start_delay_ms
