@@ -1,0 +1,36 @@
+{
+  "artifact_sha256": {
+    "image": "a2be603b6ed469b9044657a01f56a3b046be6bf415e8ac7c05db63bb65502586",
+    "kind_cleanup": "e5369e5fbec3b82dff99f8bd70164f638bd7bd9e9b3a9799260936a0c34997e0",
+    "kind_report": "25dcdd58d848db9c3d75a4642f4df718b6808c450e5e0b9576645f4aef0a4779",
+    "native_report": "1c6dd13d9eaa4b2f5194902d25cf260fcff48c6435e12f59477ef6bf4cfde97f",
+    "prometheus": "b18e43d203f277ebcfcdf0c505b481e5f0a694d11eb9b7c9e45afe3f49543156"
+  },
+  "cleanup": {
+    "namespace_removed": true,
+    "native_database_files_removed": true,
+    "native_prometheus_container_removed": true,
+    "node_removed": true,
+    "temporary_image_tags_removed": true
+  },
+  "cloud_resources_created": false,
+  "copied_pool_config": {
+    "admission": 8,
+    "status": 8
+  },
+  "manifest_sha256": "f0d5095983915fb2b68e29b94caa60512961b4ec6c54fe604cdf44e041ae72ae",
+  "native_tls_test_counts": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 16
+  },
+  "observer_role_connection_limit": 2,
+  "restoration_to_service_readiness_ms": 14977,
+  "revocation_to_service_removal_ms": 7922,
+  "same_pod_without_restart": true,
+  "scope": "isolated local ARM64 kind and TLS PostgreSQL with synthetic orders",
+  "scrape_and_readiness_under_limit": true,
+  "security_commit": "27e6e85514a7cbb3e43d216464b72d9bd78f3fcf",
+  "source_commit": "f9e532178d8126d4c2b93b3aff18027f6a9d0f90"
+}
