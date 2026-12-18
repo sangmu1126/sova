@@ -115,18 +115,28 @@ class PostgresOfflineCopyAdapter:
             return self._table_write_access(conn, roles)
 
     def _table_write_access(self, conn, roles):
+        return self._write_access_by_role(self._table_write_access_rows(conn, roles))
+
+    @staticmethod
+    def _write_access_by_role(rows):
+        return {f"{role}:{table}": allowed for role, table, allowed in rows}
+
+    def _table_write_access_rows(self, conn, roles):
         # One statement for all roles and protected tables. PostgreSQL's
         # table privilege probe does not include column-level grants.
-        return {f"{role}:{table}": allowed for role, table, allowed in conn.execute(
+        return conn.execute(
             """SELECT role, name,
                       has_table_privilege(role::name, relation, %s)
                       OR has_any_column_privilege(role::name, relation, 'INSERT, UPDATE')
                FROM unnest(%s::text[]) AS roles(role)
                CROSS JOIN unnest(%s::text[]) AS tables(name)
                CROSS JOIN LATERAL (SELECT to_regclass('public.' || quote_ident(name))::oid AS relation) AS resolved""",
-            (", ".join(_WRITE), list(roles), [t for t, _ in self.tables]))}
+            (", ".join(_WRITE), list(roles), [t for t, _ in self.tables]))
 
     def _unregistered_writer(self, conn, allowed=()):
+        return self._unregistered_writer_rows(conn, allowed).fetchone()[0]
+
+    def _unregistered_writer_rows(self, conn, allowed):
         # The database administrator is trusted and remains outside the
         # application writer guarantee. An ordinary login must still be
         # checked for write privileges reachable through SET ROLE.
@@ -161,7 +171,7 @@ class PostgresOfflineCopyAdapter:
                      )
                )""",
             {"tables": [table for table, _ in self.tables], "allowed": list(allowed)},
-        ).fetchone()[0]
+        )
 
     def _can_connect(self, which, roles=None):
         roles = roles or self.writer_roles
@@ -185,6 +195,9 @@ class PostgresOfflineCopyAdapter:
         return table_digests(conn, (table for table, _ in self.tables), within_transaction=within_transaction)
 
     def _unsupported_table_topology(self, conn):
+        return self._unsupported_table_topology_rows(conn).fetchone()[0]
+
+    def _unsupported_table_topology_rows(self, conn):
         return conn.execute(
             """SELECT EXISTS (
                    SELECT FROM pg_catalog.pg_class t
@@ -194,7 +207,7 @@ class PostgresOfflineCopyAdapter:
                          SELECT FROM pg_catalog.pg_inherits i WHERE t.oid IN (i.inhrelid,i.inhparent)
                      ))
                )""", ([table for table, _ in self.tables],),
-        ).fetchone()[0]
+        )
 
     def _structure(self, which):
         names = [t for t, _ in self.tables]
@@ -332,27 +345,33 @@ class PostgresOfflineCopyAdapter:
 
     def _check_fence_source_writes(self):
         with self.connect(self.source_db) as conn:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            writable = self._table_write_access(conn, self.writer_roles)
-            connectable, sequences, sessions, prepared = conn.execute(
-                """SELECT ARRAY(
-                       SELECT role FROM unnest(%s::text[]) AS roles(role)
-                       WHERE has_database_privilege(role::name, current_database(), 'CONNECT')
-                   ), EXISTS (
-                       SELECT 1 FROM unnest(%s::text[]) AS roles(role)
-                       CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                       WHERE n.nspname = 'public' AND CASE WHEN c.relkind='S' THEN
-                             has_sequence_privilege(role::name, c.oid, 'USAGE, UPDATE') ELSE false END
-                   ), (
-                       SELECT count(*) FROM pg_stat_activity
-                       WHERE usename = ANY(%s) AND datname = current_database()
-                   ), (
-                       SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()
-                   )""",
-                (list(self.writer_roles), list(self.writer_roles), list(self.writer_roles)),
-            ).fetchone()
-            unregistered_writer = self._unregistered_writer(conn, self.writer_roles)
-            unsupported = self._unsupported_table_topology(conn)
+            # Queue independent reads, then inspect every result before confirming the fence.
+            with conn.pipeline() if Pipeline.is_supported() else nullcontext():
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                write_access = self._table_write_access_rows(conn, self.writer_roles)
+                writer_state = conn.execute(
+                    """SELECT ARRAY(
+                           SELECT role FROM unnest(%s::text[]) AS roles(role)
+                           WHERE has_database_privilege(role::name, current_database(), 'CONNECT')
+                       ), EXISTS (
+                           SELECT 1 FROM unnest(%s::text[]) AS roles(role)
+                           CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                           WHERE n.nspname = 'public' AND CASE WHEN c.relkind='S' THEN
+                                 has_sequence_privilege(role::name, c.oid, 'USAGE, UPDATE') ELSE false END
+                       ), (
+                           SELECT count(*) FROM pg_stat_activity
+                           WHERE usename = ANY(%s) AND datname = current_database()
+                       ), (
+                           SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()
+                       )""",
+                    (list(self.writer_roles), list(self.writer_roles), list(self.writer_roles)),
+                )
+                other_writers = self._unregistered_writer_rows(conn, self.writer_roles)
+                topology = self._unsupported_table_topology_rows(conn)
+            writable = self._write_access_by_role(write_access)
+            connectable, sequences, sessions, prepared = writer_state.fetchone()
+            unregistered_writer = other_writers.fetchone()[0]
+            unsupported = topology.fetchone()[0]
         return (all(value is False for value in writable.values())
                 and not (connectable or sequences or sessions or prepared or unregistered_writer or unsupported)), {
             "source_writable": writable, "source_connectable_writers": connectable,
