@@ -3088,5 +3088,390 @@
     },
     "source_commit": "fd32d887b0c6fd61569d9bbb20af18eb62900bd8"
   },
+  "sequence_metadata_cloud_repeat": {
+    "attempt": {
+      "cloud_resources_created": true,
+      "control_process_stopped": true,
+      "findings": {
+        "source": {
+          "access_role": "temporary_requested",
+          "provider": "aws",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        },
+        "target": {
+          "provider": "gcp",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        }
+      },
+      "local_db_files_removed": true,
+      "provider_direction": {
+        "source": "aws",
+        "target": "gcp"
+      },
+      "qualification_issued": false,
+      "ready_to_attempt": true,
+      "run_sha256": "58f3fce1ba9964a311b873a5b34543295b4a75eacacaa7bfb7915623c4f24448",
+      "supervisor_failure_type": null,
+      "tests": {
+        "errors": 0,
+        "failures": 1,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "authority_witness": {
+      "activation_possible": false,
+      "hash_chain_verified": true,
+      "owner_remained_source": true,
+      "record_count": 9,
+      "sha256": "d3524623e1ea3fc86f77d39d4e989b5faafc2809a701fc5daa3de7f5ca7c488b",
+      "source_fence_verified": true,
+      "state": "SAFE_HOLD"
+    },
+    "cleanup": {
+      "aws": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "07cdad763f9df9616998a3a261b6385927bd086f4f7616fb7b0813f07b12e3d0",
+        "remaining_owned_resources": {
+          "endpoint": 0,
+          "gateway": 0,
+          "instance": 0,
+          "security_group": 0,
+          "subnet": 0,
+          "volume": 0,
+          "vpc": 0
+        },
+        "runner_reported_cleanup": true,
+        "service_linked_role_absent": true,
+        "temporary_role_created": true,
+        "trial_lifetime_seconds": 777,
+        "trial_receipt_observed": true
+      },
+      "gcp": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "f688942325a4489f342dabc3460a085bc81b4150dd24cc65c7ed7225d16e6ce5",
+        "remaining_owned_resources": {
+          "disks": 0,
+          "firewall-rules": 0,
+          "instances": 0,
+          "networks": 0,
+          "networks subnets": 0
+        },
+        "runner_reported_cleanup": true,
+        "trial_lifetime_seconds": 287,
+        "trial_receipt_observed": true
+      }
+    },
+    "control_path": {
+      "authorizes_execution": false,
+      "boundaries": "pause_effect_claim_start_through_activation_budget_evaluation_end",
+      "by_group_ms": {
+        "adapter": 4012.298,
+        "authority": 60.311,
+        "authorization": 102.411,
+        "effect_journal": 61.432,
+        "worker_evidence": 1455.582
+      },
+      "clock": "worker_monotonic",
+      "duration_ms": 5696.712,
+      "independent_gate_ms": {
+        "capture_fenced_witness": null,
+        "publish_preflight_evidence": null,
+        "wait_for_fenced_order": null
+      },
+      "independent_gate_reached": false,
+      "phase_by_step_ms": {
+        "apply_final_changes": {
+          "adapter": 2702.059,
+          "authority": 10.427,
+          "authorization": 24.164,
+          "effect_journal": 15.897
+        },
+        "fence_source_writes": {
+          "adapter": 512.438,
+          "authority": 14.794,
+          "authorization": 19.014,
+          "effect_journal": 17.605,
+          "worker_evidence": 807.296
+        },
+        "pause_admission": {
+          "adapter": 362.459,
+          "authority": 8.451,
+          "authorization": 32.574,
+          "effect_journal": 9.918
+        },
+        "record_activation_intent": {
+          "authority": 5.397
+        },
+        "verify_final_state": {
+          "adapter": 435.341,
+          "authority": 21.243,
+          "authorization": 26.659,
+          "effect_journal": 18.012,
+          "worker_evidence": 648.286
+        }
+      },
+      "post_final_confirmation_to_budget_end_ms": 674.915,
+      "raw_record_sha256": "30ee8901f989a21fc2f08d9e43c8f4bccfe80afc0b6d9fc48339251cb0e14f4d",
+      "unmeasured_ms": 4.679,
+      "verified_disjoint_spans": true
+    },
+    "held": {
+      "action": "cutover_budget_expired_before_activation",
+      "activation_possible": false,
+      "authorizes_execution": false,
+      "clock": "control_database",
+      "confirmed_write_steps": [
+        "pause_admission",
+        "fence_source_writes",
+        "apply_final_changes",
+        "verify_final_state"
+      ],
+      "diagnostic_sha256": "30ee8901f989a21fc2f08d9e43c8f4bccfe80afc0b6d9fc48339251cb0e14f4d",
+      "handoff_admin_connections_opened": 4,
+      "pause_to_confirmation_ms": {
+        "apply_final_changes": 4525,
+        "fence_source_writes": 960,
+        "pause_admission": 400,
+        "verify_final_state": 5017
+      },
+      "pause_to_hold_ms": 5692,
+      "reason": "CONTRACT_BREACH",
+      "source_fence_verified": true,
+      "stage": "before_activation",
+      "state": "SAFE_HOLD"
+    },
+    "local_order_evidence_snapshot_followup": {
+      "baseline_source_commit": "471f6fb3934d6152fde307f6dd7b686719f72249",
+      "checks": {
+        "core": {
+          "database_files_removed": true,
+          "postgres_version": "postgres (PostgreSQL) 17.12",
+          "run_sha256": "547faeea274bc08a3665030fb8918cb25923ed33c5709cb6d7b62e78382bb9d4",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 11,
+            "tests": 352
+          }
+        },
+        "cutover-budget": {
+          "database_files_removed": true,
+          "postgres_version": "postgres (PostgreSQL) 17.12",
+          "run_sha256": "bcaa9134874fa9e46517a8c15af97a75bb378abd075ef4d51b99cb150e23f343",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 7
+          }
+        },
+        "subscription": {
+          "database_files_removed": true,
+          "postgres_version": "postgres (PostgreSQL) 17.12",
+          "run_sha256": "b4afb401bf5e5afd750c88f81ac4af3302d203555ee96adb989883c1127bc1c4",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 1
+          }
+        }
+      },
+      "cloud_qualification": false,
+      "comparison": {
+        "db_response_delay_30ms": {
+          "baseline": {
+            "batch_medians_ms": [
+              496.464,
+              497.779
+            ],
+            "connection_checkouts": {
+              "source": 1,
+              "target": 2
+            },
+            "median_ms": 497.482,
+            "query_sync_messages": {
+              "source": 4,
+              "target": 7
+            },
+            "samples": 10
+          },
+          "candidate": {
+            "batch_medians_ms": [
+              264.427,
+              267.731
+            ],
+            "connection_checkouts": {
+              "source": 1,
+              "target": 1
+            },
+            "median_ms": 266.601,
+            "query_sync_messages": {
+              "source": 4,
+              "target": 4
+            },
+            "samples": 10
+          }
+        },
+        "loopback_relay": {
+          "baseline": {
+            "batch_medians_ms": [
+              20.569,
+              20.094
+            ],
+            "connection_checkouts": {
+              "source": 1,
+              "target": 2
+            },
+            "median_ms": 20.296,
+            "query_sync_messages": {
+              "source": 4,
+              "target": 7
+            },
+            "samples": 10
+          },
+          "candidate": {
+            "batch_medians_ms": [
+              11.993,
+              13.44
+            ],
+            "connection_checkouts": {
+              "source": 1,
+              "target": 1
+            },
+            "median_ms": 12.303,
+            "query_sync_messages": {
+              "source": 4,
+              "target": 4
+            },
+            "samples": 10
+          }
+        }
+      },
+      "comparison_order": "baseline candidate candidate baseline; five repetitions per subprocess",
+      "evidence_digest_sha256": "35ba18464820273a1d96f86e927a30fff7861fe0bab39a1040b79ed4a9e6a8b5",
+      "loopback_relay": "private loopback relay; unchanged TLS; delay on chunks from PostgreSQL to client",
+      "matched_rows_with_missing_receipt_blocked_activation": true,
+      "native_mutual_tls": true,
+      "protected_tables": 3,
+      "report_sha256": "e1b0b5c8b2383bdfd631b8bb64fc2ab9ec2b24964eff9cef667deb44b25e51e9",
+      "rows_per_table": 1000,
+      "separately_signed_plan_obligations": true,
+      "source_commit": "99aade142d3e402087e931d15e2c22bb7aac08f6"
+    },
+    "local_runner_timing_overlap": {
+      "basis": "local pytest log creation through final write",
+      "causal_latency_attribution": false,
+      "measured_postgres_core_and_cutover_suites": {
+        "core": 0,
+        "cutover-budget": 0,
+        "subscription": 0
+      }
+    },
+    "local_tls_regression": {
+      "run_sha256": "d9914c961269969cfa795dbdc47b75972b5f4fca17a770efab9a797c12b44621",
+      "test_counts": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 6
+      }
+    },
+    "measured_replication": {
+      "authorizes_execution": false,
+      "clock": "worker_monotonic",
+      "complete": true,
+      "phases_ms": [
+        {
+          "elapsed_ms": 176.135,
+          "phase": "source_fence"
+        },
+        {
+          "elapsed_ms": 289.598,
+          "phase": "replication_registration"
+        },
+        {
+          "elapsed_ms": 79.905,
+          "phase": "wal_acknowledgement"
+        },
+        {
+          "elapsed_ms": 512.917,
+          "phase": "sequence_copy"
+        },
+        {
+          "elapsed_ms": 478.021,
+          "phase": "parity_before_release"
+        },
+        {
+          "elapsed_ms": 586.868,
+          "phase": "replication_release"
+        },
+        {
+          "elapsed_ms": 547.996,
+          "phase": "post_release_checkpoint"
+        },
+        {
+          "elapsed_ms": 435.077,
+          "phase": "independent_final_state"
+        }
+      ]
+    },
+    "registered_contract": {
+      "arrival_interval_ms": 62.5,
+      "client_completion_bound_ms": 15000,
+      "client_processes": 4,
+      "first_upload_bound_ms": 62.5,
+      "max_write_admission_pause_ms": 5000,
+      "profile_sha256": "ac1f840c15359fd1c49c3c5cb5bddd6f640416e7a965b9b5eece9aaadec8152e",
+      "same_registered_availability_as_previous_run": true,
+      "scheduled_requests": 3600,
+      "sha256": "344f290cf06fcdd5fc3ab0610ef0040fac32d662496b4ed496b619267cdc132b"
+    },
+    "sample_comparison": {
+      "causal_latency_improvement_claimed": false,
+      "fence_source_writes_evidence_ms": {
+        "after": 807.296,
+        "before": 847.695
+      },
+      "independent_final_state_ms": {
+        "after": 435.077,
+        "before": 518.498
+      },
+      "parity_before_release_ms": {
+        "after": 478.021,
+        "before": 519.934
+      },
+      "pause_effect_claim_to_activation_budget_ms": {
+        "after": 5696.712,
+        "before": 5899.741
+      },
+      "post_release_checkpoint_ms": {
+        "after": 547.996,
+        "before": 609.395
+      },
+      "previous_run_measured_local_suite_overlap_seconds": 0,
+      "samples_per_version": 1,
+      "total_adapter_ms": {
+        "after": 4012.298,
+        "before": 4157.655
+      },
+      "verify_final_state_evidence_ms": {
+        "after": 648.286,
+        "before": 680.501
+      },
+      "worker_evidence_ms": {
+        "after": 1455.582,
+        "before": 1528.195
+      }
+    },
+    "source_commit": "471f6fb3934d6152fde307f6dd7b686719f72249"
+  },
   "source_commit": "e050d48113f1176a064232eb867dc0569f472df6"
 }
