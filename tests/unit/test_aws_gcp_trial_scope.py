@@ -497,6 +497,37 @@ def test_cleanup_accepts_missing_deletion_task_only_with_role_absence(runner):
     peer.remove_temporary_role("ours")
 
 
+def test_cleanup_rechecks_the_owned_inventory_when_a_volume_disappears(runner, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    peer = object.__new__(runner.AWSPeer)
+    empty = {kind: [] for kind in ("instance", "volume", "endpoint", "gateway", "subnet", "security_group", "vpc")}
+    vpc_only = empty | {"vpc": ["owned-vpc"]}
+    peer.inventory = Mock(side_effect=[vpc_only | {"volume": ["owned-volume"]}, vpc_only, vpc_only, empty])
+    peer.ec2 = SimpleNamespace(
+        delete_volume=Mock(side_effect=ClientError({"Error": {"Code": "InvalidVolume.NotFound"}}, "DeleteVolume")),
+        delete_vpc=Mock(),
+    )
+    monkeypatch.setattr("aws_direct_trial.time.sleep", lambda _: None)
+    assert peer.cleanup() == empty
+    assert peer.inventory.call_count == 4
+    peer.ec2.delete_volume.assert_called_once_with(VolumeId="owned-volume")
+    peer.ec2.delete_vpc.assert_called_once_with(VpcId="owned-vpc")
+
+
+def test_cleanup_leaves_a_volume_permission_error_visible(runner):
+    from botocore.exceptions import ClientError
+
+    peer = object.__new__(runner.AWSPeer)
+    peer.inventory = Mock(return_value={"instance": [], "endpoint": [], "volume": ["owned-volume"]})
+    error = ClientError({"Error": {"Code": "UnauthorizedOperation"}}, "DeleteVolume")
+    peer.ec2 = SimpleNamespace(delete_volume=Mock(side_effect=error))
+    with pytest.raises(ClientError) as caught:
+        peer.cleanup()
+    assert caught.value is error
+    peer.inventory.assert_called_once()
+
+
 def test_native_aws_access_key_is_retired_when_provider_cleanup_cannot_connect(runner, tmp_path):
     from aws_native_trial import _finish_trial
 

@@ -334,6 +334,7 @@ ssh-keygen -A""")
                 return remove()
             except ClientError as exc:
                 if exc.response["Error"]["Code"] not in {"DependencyViolation", "VolumeInUse", "IncorrectState",
+                                                         "InvalidVolume.NotFound",
                                                          "InvalidInternetGatewayID.NotFound", "InvalidGroup.NotFound",
                                                          "InvalidInstanceConnectEndpointId.NotFound",
                                                          "InvalidVpcID.NotFound", "InvalidSubnetID.NotFound"}:
