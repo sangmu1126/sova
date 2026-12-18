@@ -51,13 +51,14 @@ async def order_response(client, origin, *, bearer_token, tenant, run, intent, m
         "json": {"customer": intent.customer, "amount": intent.amount},
     }
     loop = asyncio.get_running_loop()
+    deadline = None
     try:
         async with asyncio.timeout(timeout) as budget:
+            deadline = budget.when()
             async with client.stream(
                 method, origin + "/orders", timeout=timeout, headers=headers, **inputs,
             ) as response:
                 observed = await _read_order_response(response)
-            deadline = budget.when()
             # A ready response can resume before the expired timeout callback.
             if deadline is not None and loop.time() >= deadline:
                 raise TimeoutError
@@ -65,6 +66,9 @@ async def order_response(client, origin, *, bearer_token, tenant, run, intent, m
     except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, TimeoutError):
         return 503, None, None, None
     except (ValueError, TypeError):
+        # A malformed response can fail parsing before the check above.
+        if deadline is not None and loop.time() >= deadline:
+            return 503, None, None, None
         return 500, None, None, None
 
 

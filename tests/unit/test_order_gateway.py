@@ -110,9 +110,10 @@ def test_long_upstream_retry_hint_does_not_extend_the_request_budget(protocol):
     assert [item.method for item in requests] == ["POST"]
 
 
-@pytest.mark.parametrize("status", [200, 404])
+@pytest.mark.parametrize("status, malformed", [(200, False), (404, False), (200, True)])
 @pytest.mark.parametrize("delay", [0.1, 1.1])
-def test_order_attempt_does_not_use_an_upstream_response_delivered_after_its_deadline(monkeypatch, status, delay):
+def test_order_attempt_does_not_use_an_upstream_response_delivered_after_its_deadline(
+        monkeypatch, status, malformed, delay):
     async def exercise():
         loop = asyncio.get_running_loop()
         real_time = loop.time
@@ -125,7 +126,8 @@ def test_order_attempt_does_not_use_an_upstream_response_delivered_after_its_dea
             def finish():
                 nonlocal elapsed
                 elapsed += delay
-                result.set_result(httpx.Response(status, headers={"x-sova-side": "target"}, json=RECEIPT))
+                data = {"content": b"{"} if malformed else {"json": RECEIPT}
+                result.set_result(httpx.Response(status, headers={"x-sova-side": "target"}, **data))
 
             loop.call_soon(finish)
             return await result
@@ -136,8 +138,13 @@ def test_order_attempt_does_not_use_an_upstream_response_delivered_after_its_dea
                                         intent=OrderIntent("gateway", "customer", "order-key", "12.34"),
                                         method="GET", timeout=1)
 
-    expected = (status, "target", RECEIPT if status == 200 else None, None)
-    assert asyncio.run(exercise()) == (expected if delay < 1 else (503, None, None, None))
+    if delay >= 1:
+        expected = (503, None, None, None)
+    elif malformed:
+        expected = (500, None, None, None)
+    else:
+        expected = (status, "target", RECEIPT if status == 200 else None, None)
+    assert asyncio.run(exercise()) == expected
 
 
 def test_gateway_does_not_confirm_an_order_after_the_request_budget(monkeypatch):
