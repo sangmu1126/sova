@@ -899,7 +899,8 @@ def main(argv=None):
     elif args.suite == "cutover-budget":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
         selector = ("pause_budget or durable_pause_start or test_real_timing_is_plan_bound "
-                    "or test_a_worker_takes_an_admitted_handoff_to_completion")
+                    "or test_a_worker_takes_an_admitted_handoff_to_completion "
+                    "or test_failed_order_effects_in_equal_data_block_target_activation")
     elif args.suite == "subscription":
         tests, selector = ("tests/integration/test_postgres_subscription_catalog.py",), None
     elif args.suite == "scanned-runtime":

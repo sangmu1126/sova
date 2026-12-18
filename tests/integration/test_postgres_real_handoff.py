@@ -522,6 +522,36 @@ def test_equal_content_in_a_different_row_order_is_equal(business):
     assert {fact["table"] for passed, fact in changed if not passed} == {"orders"}
 
 
+def test_batched_order_observation_reads_registered_data_once_on_each_peer(business):
+    names = business["names"]
+    with business["connect"](names["src"]) as conn:
+        removed = conn.execute(
+            "DELETE FROM public.idempotency_results WHERE (customer, idempotency_key) = "
+            "(SELECT customer, idempotency_key FROM public.orders ORDER BY id LIMIT 1)"
+        )
+        assert removed.rowcount == 1
+    from postgres_business import Route
+
+    _, probes = pieces(business, "postgres-offline-copy", source="src", target="tgt", route=Route(names["src"]))
+    tables = tuple(table for table, _ in TABLES)
+    expected_order = (False, {"probe": "order_effects_once", "duplicates": 0, "unrecorded": 1})
+    adapter = PostgresWorld(business).adapter()
+    apply(adapter, "copy_content")
+    opened = []
+    connect = probes.admin_connect
+
+    def track(database):
+        opened.append(database)
+        return connect(database)
+
+    probes.admin_connect = track
+    observations, order_effects = probes.compare_contents_and_order_effects(tables)
+    assert all(passed for passed, _ in observations)
+    assert order_effects == expected_order
+    assert sorted(opened) == sorted((names["src"], names["tgt"]))
+    assert order_effects == probes.order_effects_once()
+
+
 def test_offline_copy_readback_rejects_changed_content_with_the_same_row_counts(business):
     from postgres_business import Route
 

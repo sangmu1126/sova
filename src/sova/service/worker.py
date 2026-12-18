@@ -60,7 +60,7 @@ class Execution:
     the measurement of each obligation kind it can verify."""
     adapter: object
     measure: object  # (obligation, step_times) -> (passed, observation)
-    compare_contents: object = None  # (obligations) -> separate per-obligation results
+    measure_data_snapshot: object = None  # (data obligations) -> results in obligation order
 
 
 class AdapterCatalog:
@@ -193,11 +193,18 @@ class HandoffWorker:
             plan, obligation, passed, observation, self.signer)
 
     def _step_measurements(self, lifecycle, plan, execution, obligations):
+        def group_kind(obligation):
+            kind = obligation["kind"]
+            if execution.measure_data_snapshot is not None and kind in {"final_content_comparison", "business_invariant"}:
+                return "data_snapshot"
+            return kind
+
         times = None
-        for kind, same_kind in groupby(obligations, key=lambda obligation: obligation["kind"]):
+        for kind, same_kind in groupby(obligations, key=group_kind):
             group = tuple(same_kind)
-            if kind == "final_content_comparison" and len(group) > 1 and execution.compare_contents is not None:
-                yield tuple(zip(group, execution.compare_contents(group), strict=True))
+            if (kind == "data_snapshot" and len(group) > 1
+                    and any(obligation["kind"] == "final_content_comparison" for obligation in group)):
+                yield tuple(zip(group, execution.measure_data_snapshot(group), strict=True))
                 continue
             for obligation in group:
                 if kind == "measured_budget" and times is None:

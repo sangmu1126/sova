@@ -324,14 +324,14 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     h = admitted(postgres_database, now, business, witness_dir=tmp_path)
     timings = []
     compared_tables = []
-    compare_contents = PostgresHandoffProbes.compare_contents
+    compare_contents_and_order_effects = PostgresHandoffProbes.compare_contents_and_order_effects
 
     def compare(probes, tables):
         tables = tuple(tables)
         compared_tables.append(tables)
-        return compare_contents(probes, tables)
+        return compare_contents_and_order_effects(probes, tables)
 
-    monkeypatch.setattr(PostgresHandoffProbes, "compare_contents", compare)
+    monkeypatch.setattr(PostgresHandoffProbes, "compare_contents_and_order_effects", compare)
 
     def observe(action, phase, start, elapsed):
         timings.append((action, phase, start, elapsed))
@@ -351,6 +351,32 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
     ]
     assert all(start > 0 and elapsed > 0 for _, _, start, elapsed in timings)
     assert compared_tables == [("idempotency_results", "orders", "work_items")]
+
+
+def test_failed_order_effects_in_equal_data_block_target_activation(postgres_database, now, business, tmp_path):
+    with business["connect"](business["names"]["src"]) as source:
+        deleted = source.execute(
+            "DELETE FROM public.idempotency_results WHERE (customer, idempotency_key) = "
+            "(SELECT customer, idempotency_key FROM public.orders ORDER BY id LIMIT 1)"
+        )
+        assert deleted.rowcount == 1
+    h = admitted(postgres_database, now, business, witness_dir=tmp_path)
+    record = worker(h, "worker-with-missing-order-receipt").drive(h["tenant"], h["app"], h["unit"])
+    assert record.state == HandoffState.SAFE_HOLD and record.reason == "CONTRACT_BREACH"
+    assert record.owner_environment == record.source_environment and not record.activation_possible
+    assert h["route"].get() == business["names"]["src"]
+    report = h["plane"].plan_worker_evidence(h["people"][Role.AUDITOR], h["app"], h["plan"].plan_id)
+    checks = {item["obligation_id"]: item for item in report["checks"]}
+    orders = checks["business.ORDER-01"]
+    assert orders["state"] == "fail"
+    assert checks["data.orders"]["state"] == "pass"
+    assert checks["data.idempotency_results"]["state"] == "pass"
+    assert orders["artifact_digest"] != checks["data.orders"]["artifact_digest"]
+    lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
+    with lifecycle.transaction() as conn:
+        assert conn.execute("""SELECT count(*) FROM sova_control.effects
+            WHERE application_id=%s AND command_document->>'action' IN ('activate_target','commit_route')""",
+            (h["app"],)).fetchone() == (0,)
 
 
 @pytest.mark.parametrize("scenario", ["approved", "outside", "revoked"])

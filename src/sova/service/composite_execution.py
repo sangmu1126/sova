@@ -35,7 +35,7 @@ def composite_execution(adapter_id, executions, *, data):
         return all(passed for passed, _ in results.values()), {
             "probe": "composite",
             "components": {name: {"passed": p, **o} for name, (p, o) in results.items()}}
-    return Execution(adapter, measure, compare_contents=dict(executions)[data].compare_contents)
+    return Execution(adapter, measure, measure_data_snapshot=dict(executions)[data].measure_data_snapshot)
 
 
 def session_execution(adapter_id, d):

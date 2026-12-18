@@ -167,34 +167,53 @@ class PostgresHandoffProbes:
 
     def compare_contents(self, tables):
         """Measure each registered table in one fresh, read-only snapshot per peer."""
+        observations, _ = self._read_data_snapshot(tables, include_order_effects=False)
+        return observations
+
+    def compare_contents_and_order_effects(self, tables):
+        """Observe order effects in the same target snapshot as its content."""
+        return self._read_data_snapshot(tables, include_order_effects=True)
+
+    def _read_data_snapshot(self, tables, *, include_order_effects):
         tables = tuple(tables)
         if not tables or not set(tables) <= dict(self.tables).keys():
             raise ContractError("Registered tables required")
 
-        def digests(database):
-            with self.admin_connect(database) as conn, read_only_digest_snapshot(conn) as read_digests:
-                return read_digests(tables)
+        def read_peer(database, include_order):
+            with self.admin_connect(database) as conn, read_only_digest_snapshot(conn) as snapshot:
+                if not include_order:
+                    return snapshot(tables), None
+                digests, rows = snapshot.read_with_metadata(tables, self._order_effect_rows)
+                return digests, self._order_effect_observation(*rows.fetchone())
 
         with ThreadPoolExecutor(max_workers=2) as observers:
-            source = observers.submit(digests, self.source_db)
-            target = observers.submit(digests, self.target_db)
-            source_digests, target_digests = source.result(), target.result()
+            source = observers.submit(read_peer, self.source_db, False)
+            target = observers.submit(read_peer, self.target_db, include_order_effects)
+            source_digests, _ = source.result()
+            target_digests, order_effects = target.result()
         return tuple(self._content_observation(table, source_digests[table], target_digests[table])
-                     for table in tables)
+                     for table in tables), order_effects
+
+    @staticmethod
+    def _order_effect_rows(conn):
+        return conn.execute(
+            """SELECT
+                (SELECT count(*) FROM (SELECT customer, idempotency_key FROM public.orders
+                   GROUP BY 1, 2 HAVING count(*) > 1) duplicates),
+                (SELECT count(*) FROM public.orders o LEFT JOIN public.idempotency_results r
+                   USING (customer, idempotency_key) WHERE r.customer IS NULL)"""
+        )
+
+    @staticmethod
+    def _order_effect_observation(duplicates, unrecorded):
+        return duplicates == 0 and unrecorded == 0, {
+            "probe": "order_effects_once", "duplicates": duplicates, "unrecorded": unrecorded}
 
     def order_effects_once(self):
         """ORDER-01: one confirmed order per customer and idempotency key, each
         with its recorded result, on the database that now holds authority."""
         with self.admin_connect(self.target_db) as conn:
-            duplicates, unrecorded = conn.execute(
-                """SELECT
-                    (SELECT count(*) FROM (SELECT customer, idempotency_key FROM orders
-                       GROUP BY 1, 2 HAVING count(*) > 1) duplicates),
-                    (SELECT count(*) FROM orders o LEFT JOIN idempotency_results r
-                       USING (customer, idempotency_key) WHERE r.customer IS NULL)"""
-            ).fetchone()
-        return duplicates == 0 and unrecorded == 0, {
-            "probe": "order_effects_once", "duplicates": duplicates, "unrecorded": unrecorded}
+            return self._order_effect_observation(*self._order_effect_rows(conn).fetchone())
 
     def zone(self, which, allowed):
         with self.admin_connect(self._db(which)) as conn:

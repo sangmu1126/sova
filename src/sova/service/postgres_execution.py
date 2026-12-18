@@ -100,11 +100,18 @@ def postgres_factory(adapter_id, resolve, *, cdc=False):
             target_db=d["target_db"], app_role=d["app_role"], tables=d["tables"],
             probe_insert=d["probe_insert"], writer_roles=d["writer_roles"])
 
-        def compare_contents(obligations):
-            return probes.compare_contents(obligation["id"].split(".", 1)[1] for obligation in obligations)
+        def measure_data_snapshot(obligations):
+            tables = (obligation["id"].split(".", 1)[1] for obligation in obligations
+                      if obligation["kind"] == "final_content_comparison")
+            if not any(obligation["kind"] == "business_invariant" for obligation in obligations):
+                return probes.compare_contents(tables)
+            comparisons, order_effects = probes.compare_contents_and_order_effects(tables)
+            ordered = iter(comparisons)
+            return tuple(order_effects if obligation["kind"] == "business_invariant" else next(ordered)
+                         for obligation in obligations)
 
         return Execution(adapter, data_measure(probes, other_db=d["other_db"],
-                                               scratch_db=d["scratch_db"],
-                                               placement=d.get("placement")), compare_contents=compare_contents)
+                                               scratch_db=d["scratch_db"], placement=d.get("placement")),
+                         measure_data_snapshot=measure_data_snapshot)
 
     return factory
