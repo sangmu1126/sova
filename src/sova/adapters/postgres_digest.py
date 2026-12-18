@@ -92,20 +92,23 @@ def _relations(tables):
     return names
 
 
-def _read_table_digests(conn, names, server_limit_bytes):
+def _read_table_digests(conn, names, server_limit_bytes, queue_metadata=None):
     tables = tuple(names)
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
-    if len(names) <= 1 or not Pipeline.is_supported():
-        return {table: _read_digest(conn, name, server_limit_bytes) for table, name in names.items()}
-    digests = {}
+    if len(names) + (queue_metadata is not None) <= 1 or not names or not Pipeline.is_supported():
+        metadata = queue_metadata(conn) if queue_metadata is not None else None
+        return {table: _read_digest(conn, name, server_limit_bytes) for table, name in names.items()}, metadata
+    digests, metadata = {}, None
     for first in range(0, len(tables), _PIPELINE_BATCH):
         batch = tables[first:first + _PIPELINE_BATCH]
         with conn.pipeline():
+            if first == 0 and queue_metadata is not None:
+                metadata = queue_metadata(conn)
             pending = {table: _server_digest(conn, names[table], server_limit_bytes) for table in batch}
         for table in batch:
             digest, = pending[table].fetchone()
             digests[table] = digest if digest is not None else _stream_digest(conn, names[table])
-    return digests
+    return digests, metadata
 
 
 def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES, within_transaction=False):
@@ -115,7 +118,21 @@ def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES, within
         return {}
     with nullcontext() if within_transaction else conn.transaction():
         set_portable_row_format(conn)
-        return _read_table_digests(conn, names, server_limit_bytes)
+        digests, _ = _read_table_digests(conn, names, server_limit_bytes)
+        return digests
+
+
+class _DigestSnapshot:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __call__(self, tables):
+        digests, _ = _read_table_digests(self.conn, _relations(tables), SERVER_LIMIT_BYTES)
+        return digests
+
+    def read_with_metadata(self, tables, queue_metadata, *, server_limit_bytes=SERVER_LIMIT_BYTES):
+        """Queue one read-only catalog cursor alongside the first digest batch."""
+        return _read_table_digests(self.conn, _relations(tables), server_limit_bytes, queue_metadata)
 
 
 @contextmanager
@@ -126,8 +143,4 @@ def read_only_digest_snapshot(conn):
     with conn.transaction():
         setup = ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", *_SETTINGS)
         conn.execute("; ".join(setup), prepare=False)
-
-        def read(tables):
-            return _read_table_digests(conn, _relations(tables), SERVER_LIMIT_BYTES)
-
-        yield read
+        yield _DigestSnapshot(conn)

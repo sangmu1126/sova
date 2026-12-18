@@ -119,6 +119,32 @@ def test_snapshot_pins_format_and_reads_one_repeatable_read_only_version(databas
             assert read(("orders_snapshot",))["orders_snapshot"]["rows"] == 2
 
 
+@pytest.mark.parametrize("limit", [0, 256 * 1024 * 1024])
+def test_snapshot_batches_one_metadata_query_and_keeps_fallback_in_transaction(database, limit):
+    tables = tuple(f"orders_catalog_{number}" for number in range(17))
+    with database() as conn:
+        for number, table in enumerate(tables):
+            conn.execute(sql.SQL("CREATE TABLE {} (n int)").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("INSERT INTO {} VALUES (%s)").format(sql.Identifier(table)), (number,))
+        conn.execute("CREATE SEQUENCE orders_snapshot_sequence START WITH 23")
+        conn.commit()
+        expected = {table: client_side(conn, table) for table in tables}
+        calls = []
+
+        def sequence_definition(snapshot_conn):
+            calls.append(snapshot_conn)
+            return snapshot_conn.execute(
+                "SELECT seqstart, current_setting('transaction_read_only') "
+                "FROM pg_catalog.pg_sequence WHERE seqrelid='public.orders_snapshot_sequence'::regclass"
+            )
+
+        with read_only_digest_snapshot(conn) as snapshot:
+            actual, metadata = snapshot.read_with_metadata(tables, sequence_definition, server_limit_bytes=limit)
+            assert metadata.fetchone() == (23, "on")
+            assert actual == expected
+        assert calls == [conn]
+
+
 def test_relation_over_disk_budget_skips_the_server_row_scan(database):
     from sova.adapters.postgres_digest import _server_digest
 

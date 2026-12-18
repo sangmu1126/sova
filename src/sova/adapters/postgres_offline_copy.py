@@ -242,8 +242,11 @@ class PostgresOfflineCopyAdapter:
             sequence_definitions = self._sequence_definitions(conn)
         return columns, extensions, unsupported, sequence_definitions
 
+    def _sequence_definitions(self, conn):
+        return self._sequence_definition_rows(conn).fetchall()
+
     @staticmethod
-    def _sequence_definitions(conn):
+    def _sequence_definition_rows(conn):
         return conn.execute(
             """SELECT c.relname::text, pg_catalog.format_type(s.seqtypid, NULL),
                       s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle
@@ -251,15 +254,17 @@ class PostgresOfflineCopyAdapter:
                JOIN pg_catalog.pg_sequence s ON s.seqrelid=c.oid WHERE n.nspname='public'
                ORDER BY c.relname::text COLLATE "C"
             """,
-        ).fetchall()
+        )
 
     @staticmethod
     def _sequence_states(conn, definitions):
         return {name: list(read_sequence_state(conn, "public", name)) for name, *_ in definitions}
 
-    def _read_content_and_sequences(self, conn, read_digests):
-        definitions = self._sequence_definitions(conn)
-        digests = read_digests(table for table, _ in self.tables)
+    def _read_content_and_sequences(self, conn, snapshot):
+        digests, definition_rows = snapshot.read_with_metadata(
+            (table for table, _ in self.tables), self._sequence_definition_rows,
+        )
+        definitions = definition_rows.fetchall()
         return digests, self._sequence_states(conn, definitions), definitions
 
     def _content_and_sequences(self, which):
