@@ -1,0 +1,46 @@
+{
+  "artifact_sha256": {
+    "collector-credential-rotation.json": "bca8131128688f527891f903f62f957b928955a5e2eeab90660c317140a4d9b5",
+    "collector-ingress-credential-rotation.json": "35f4a2ca6de3948d9ac0e65014b5370659c6ff437ce5e92acdb5af1b422d7a04",
+    "collector-ingress-registration-reload.json": "0186ff45a19fac10fa778afa9a1d01dfa12158794af6a7010af07b07160593a7",
+    "collector-persisted-health.json": "25dc023a1ad2ad23b0e40aa9c43ff36213b65229f065b5171da2248546c6a4aa",
+    "run.json": "8d623aa266ceb44774105d434f34837e3d23011702c1c2ee3aeea886cd3e1c58",
+    "sampled-metric-restart.json": "a75a16b96f699dc1dc3743d067c470cc47d7016cd3b931cdf0ac063c57346e29"
+  },
+  "cleanup": {
+    "cloud_resources_created": false,
+    "collector_fixture_cleanup_verified": true,
+    "database_files_removed": true
+  },
+  "credential_http_statuses": {
+    "invalid_file": 503,
+    "missing_file": 503,
+    "old_after_rotation": 403,
+    "original": 200,
+    "restored": 200,
+    "rotated": 200,
+    "rotated_after_restore": 403
+  },
+  "environment": "run-owned local OpenTelemetry Collector, mTLS Sova receiver, TLS PostgreSQL",
+  "health_authorizes_execution": false,
+  "persisted_health_event_count": {
+    "destination": 1,
+    "source": 3
+  },
+  "receiver_restarted": false,
+  "registration_http_statuses": {
+    "foreign_tenant_file": 503,
+    "missing_file": 503,
+    "removed": 400,
+    "restored_source": 200,
+    "restored_target": 200,
+    "retained": 200
+  },
+  "source_commit": "a68774d12a864f5eaaae5bc09ffaf7401238cadf",
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 2
+  }
+}
