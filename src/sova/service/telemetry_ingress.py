@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+from functools import partial
 import hmac
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ from sova.domain.json_documents import json_document
 
 _LIMIT = 1048576
 _MEDIA_TYPE = "application/x-protobuf"
+_COLLECTOR_BEARER = re.compile(r"Bearer [A-Za-z0-9_.~+/-]{32,256}")
 
 
 def database_connection(env, *, name, read_only):
@@ -74,29 +76,40 @@ def _producers(path):
 def _token(path):
     if not Path(path).is_absolute():
         raise ContractError("Absolute Collector credential path required")
-    token = private_text(path, limit=4096).strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.~+/-]{32,256}", token):
+    token = "Bearer " + private_text(path, limit=4096).strip()
+    if not _COLLECTOR_BEARER.fullmatch(token):
         raise ContractError("Bounded Collector bearer token required")
-    return "Bearer " + token
+    return token
 
 
 def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: datetime.now(UTC)):
     """The TLS listener must require a dedicated Collector client CA before serving this app."""
+    reload_credential = callable(credential)
     if (type(producers) is not tuple or not 1 <= len(producers) <= 16
             or any(not isinstance(p, TelemetryProducer) for p in producers)
             or len({p.scope for p in producers}) != len(producers)
             or len({p.scope.tenant_id for p in producers}) != 1
             or not isinstance(writer, PostgresWorkloadTelemetry) or writer.tenant_id != producers[0].scope.tenant_id
-            or type(credential) is not str or not re.fullmatch(r"Bearer [A-Za-z0-9_.~+/-]{32,256}", credential)):
+            or (not reload_credential and (type(credential) is not str or not _COLLECTOR_BEARER.fullmatch(credential)))):
         raise ContractError("Ingress requires a single registered tenant, Collector and dedicated writer")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+
+    async def credential_error(presented):
+        try:
+            current = await run_in_threadpool(credential) if reload_credential else credential
+        except (ContractError, OSError):
+            return 503
+        if type(current) is not str or not _COLLECTOR_BEARER.fullmatch(current):
+            return 503
+        return None if hmac.compare_digest(current, presented) else 403
 
     async def receive(request, project):
         headers = request.headers
         presented = headers.getlist("authorization")
-        if (request.url.scheme != "https" or len(presented) != 1 or not presented[0].isascii()
-                or not hmac.compare_digest(credential, presented[0])):
+        if request.url.scheme != "https" or len(presented) != 1 or not _COLLECTOR_BEARER.fullmatch(presented[0]):
             return Response(status_code=403)
+        if status := await credential_error(presented[0]):
+            return Response(status_code=status)
         if (headers.getlist("content-type") != [_MEDIA_TYPE]
                 or headers.getlist("content-encoding") not in ([], ["identity"])
                 or "transfer-encoding" in headers):
@@ -120,6 +133,8 @@ def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: dat
             return Response(status_code=400)
         if len(raw) != length:
             return Response(status_code=400)
+        if reload_credential and (status := await credential_error(presented[0])):
+            return Response(status_code=status)
         try:
             batch = project(bytes(raw), producers, authenticate_collector=lambda: True, now=clock())
         except ContractError:
@@ -150,7 +165,8 @@ def serve_telemetry(*, host, port, env):
     from sova.service.config import _required
 
     bindings = _producers(_required("SOVA_TELEMETRY_PRODUCERS_FILE", env))
-    credential = _token(_required("SOVA_TELEMETRY_COLLECTOR_TOKEN_FILE", env))
+    credential = partial(_token, _required("SOVA_TELEMETRY_COLLECTOR_TOKEN_FILE", env))
+    credential()
     connect = database_connection(env, name="SOVA_WORKLOAD_TELEMETRY_WRITE_DSN_FILE", read_only=False)
     writer = PostgresWorkloadTelemetry(connect, tenant_id=bindings[0].scope.tenant_id)
     app = create_telemetry_ingress(bindings, credential, writer)
