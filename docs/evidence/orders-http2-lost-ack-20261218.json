@@ -1,0 +1,20 @@
+{
+  "artifact_sha256": {
+    "results.xml": "1d417b5e838f07f43d7222b67684fde4be290c92055d78870bb37a5eb161f55c",
+    "run.json": "6c53f6ca568ffaaa94dcda4db6ebbf03fe961dd1e6f2ed7fdff3a1d9453e5281"
+  },
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "distinct_orders_confirmed_at_target": 2,
+  "orders_committed_before_transport_closed": 2,
+  "orders_without_initial_acknowledgment": 2,
+  "protocol": "HTTP/2",
+  "same_acceptance_ids_after_reconnect": true,
+  "source_commit": "b9f24745b6ca99c97b6ec06a406deea66398cfe9",
+  "test_counts": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 1
+  }
+}
