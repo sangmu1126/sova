@@ -1,0 +1,101 @@
+{
+  "audit_continuity": {
+    "artifact_sha256": "94eaa476e54d01109dab5a12425d6cc16f90cb201dcf273367f14c983e24aedf",
+    "audit_table_access_denied": true,
+    "baseline_sha256": "49d48312d7ed9c23881d7f8a61fad12a38a9431a4a3282948339c8832beedd0a",
+    "changed_records": 0,
+    "foreign_client_certificate_refused": true,
+    "inherited_source_login_refused": true,
+    "matched_records": 2,
+    "missing_audit_preserved_source_writer": true,
+    "missing_records": 0,
+    "new_records": 0,
+    "old_audit_rejected_after_hold_release": true,
+    "outside_scope_and_later_rows_excluded": true,
+    "provider_coverage": "UNKNOWN",
+    "report_sha256": "a8cfa19bde7bb0bd987ec18b3b67f408e7e6d4493a69628e6c628fe40ef75aa3",
+    "sealed_sha256": "d8b92546a1a41a37853c6b72fe30959b3081b8ae1f6f84a5a0f2b34c07ea5147",
+    "selected_at_both_gates": true
+  },
+  "business_slo": {
+    "after": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "before": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "latency_ms": 500
+  },
+  "client_completion": {
+    "client_confirmed": 2,
+    "database_reconciled": 2,
+    "fenced_order_receipts": 1,
+    "maximum_completion_ms": 6561,
+    "write_admission_pause_ms": 7763
+  },
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "metrics": {
+    "activation_telemetry": [
+      {
+        "non_successes": 0,
+        "successes": 19
+      },
+      {
+        "non_successes": 0,
+        "successes": 19
+      }
+    ],
+    "prometheus_image": "sha256:95617ce893768ae5f0b0710b1530361c075d4d35a92376db358d9b28dc1f9b5d",
+    "stabilization_telemetry": [
+      {
+        "non_successes": 0,
+        "successes": 19
+      },
+      {
+        "non_successes": 0,
+        "successes": 19
+      }
+    ]
+  },
+  "owned_archive_container_and_volumes_removed": true,
+  "production_qualification_issued": false,
+  "program": {
+    "gate_receipt_sha256": {
+      "before_activation": "47a11f7d0190aac73574e0439375618883d8b4a5ea27d58bea1e21e11ab25a69",
+      "stabilized": "b7b155228b9c16be66c9e44bee896bf2b1fe0407c4829ced055d57f29ff45b64"
+    },
+    "missing_restore_preserved_source_writer": true,
+    "missing_target_telemetry_blocked_stabilization": true,
+    "phase_receipt_sha256": {
+      "cutover": "c6b36a3f47301cb1584e3be01690b88e72e5d111552d8bd957c81ffe20a184b5",
+      "postcheck": "5c3a380ff2e10da4a7b7e5097229ab84d3c29384d76e89f4e4f76a343d82c854"
+    },
+    "private_proof_sha256": "14238b6c538dfebf30cfb6c8eb8400da28c02b843369fb7b77a33698b3dc39c8",
+    "run_sha256": "c957e22b478f8e6506d56b175b8aea6ef6f10fa748387d2f2769f5490fb0bde6",
+    "status": "verified",
+    "test_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    }
+  },
+  "retained_restore": {
+    "archive_profile_sha256": "25485e763e9cc6c6a3d6ecf37bfd9ee44f55dee0bd88e1d796962c73ce494afc",
+    "artifact_sha256": "af23b997ff1c669668228148202b87066e89eb7bc2e2ebf498d680738f0b8cd6",
+    "excluded_rehearsal_rows": 1,
+    "isolated_rehearsal_data": true,
+    "old_restore_rejected_after_hold_release": true,
+    "rehearsal_database_removed": true,
+    "restored_rehearsal_rows": 2,
+    "retained_restore_report_sha256": "fa19b82410ba3c53b9ccf7b12f8653be31209ef89d847340be803092ce27d829",
+    "selected_at_both_gates": true
+  },
+  "scope": "local synthetic rehearsal in an isolated PostgreSQL backup, restored audit export, and authenticated HTTPS order handoff on independent local TLS databases",
+  "source_commit": "78034dfe91361a8e8b37d60e028379b45c1ab1e2"
+}
