@@ -256,9 +256,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         if not (reader[0] and reader[2]):
             raise ContractError("Replication reader must be read-only on the registered workload")
 
-    def _pause_admission(self):
-        self._verify_source_reader()
-        super()._pause_admission()
+    def _require_admission_scope(self, conn):
+        if self.replication_reader is not None:
+            self._require_registered_reader(self._source_reader_rows(conn).fetchone())
+        super()._require_admission_scope(conn)
 
     def _start_sync(self):
         if self._wal_level() != "logical" or self._without_identity():

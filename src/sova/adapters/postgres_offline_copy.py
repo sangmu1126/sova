@@ -98,11 +98,6 @@ class PostgresOfflineCopyAdapter:
     def _db(self, which):
         return self.source_db if which == "source" else self.target_db
 
-    def _execute(self, which, statements):
-        with self.connect(self._db(which)) as conn:
-            for statement in statements:
-                conn.execute(statement)
-
     def _role(self):
         return sql.Identifier(self.app_role)
 
@@ -174,17 +169,22 @@ class PostgresOfflineCopyAdapter:
         )
 
     def _can_connect(self, which, roles=None):
-        roles = roles or self.writer_roles
-        with self.connect(self._db(which)) as conn:
-            return {role: conn.execute("SELECT has_database_privilege(%s, %s, 'CONNECT')",
-                                       (role, self._db(which))).fetchone()[0]
-                    for role in roles}
+        database = self._db(which)
+        with self.connect(database) as conn:
+            return dict(conn.execute(
+                """SELECT role, pg_catalog.has_database_privilege(role::name, %s, 'CONNECT')
+                   FROM pg_catalog.unnest(%s::text[]) AS writers(role)""",
+                (database, list(roles or self.writer_roles)),
+            ).fetchall())
 
     def _sessions(self, which):
         with self.connect(self._db(which)) as conn:
-            return conn.execute(
-                "SELECT count(*) FROM pg_stat_activity WHERE usename = ANY(%s) "
-                "AND datname=%s", (list(self.writer_roles), self._db(which))).fetchone()[0]
+            return self._read_sessions(conn, which)
+
+    def _read_sessions(self, conn, which):
+        return conn.execute(
+            "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = ANY(%s) "
+            "AND datname=%s", (list(self.writer_roles), self._db(which))).fetchone()[0]
 
     def _digests(self, which):
         with self.connect(self._db(which)) as conn:
@@ -321,27 +321,37 @@ class PostgresOfflineCopyAdapter:
 
     def _pause_admission(self):
         with self.connect(self.source_db) as conn:
-            if self._unsupported_table_topology(conn):
-                raise ContractError("PostgreSQL source table topology differs from the supported ordinary-table profile")
-            if self._unregistered_writer(conn, self.writer_roles):
-                raise ContractError("Unregistered PostgreSQL source writer remains")
+            self._require_admission_scope(conn)
             conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC, {}").format(
                 sql.Identifier(self.source_db), self._writers()))
+
+    def _require_admission_scope(self, conn):
+        with conn.pipeline() if Pipeline.is_supported() else nullcontext():
+            topology = self._unsupported_table_topology_rows(conn)
+            unregistered = self._unregistered_writer_rows(conn, self.writer_roles)
+        if topology.fetchone()[0]:
+            raise ContractError("PostgreSQL source table topology differs from the supported ordinary-table profile")
+        if unregistered.fetchone()[0]:
+            raise ContractError("Unregistered PostgreSQL source writer remains")
 
     def _check_pause_admission(self):
         connect = self._can_connect("source")
         return not any(connect.values()), {"source_connectable": connect}
 
     def _fence_source_writes(self):
-        self._execute("source", self._revoke_access_statements("source"))
         with self.connect(self.source_db) as conn:
+            conn.execute(sql.SQL("; ").join(self._revoke_access_statements("source")), prepare=False)
+        # End active sessions only after revocations commit. Each poll observes
+        # a new transaction on this same connection, never cached session stats.
+        with self.connect(self.source_db) as conn:
+            conn.autocommit = True
             conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE usename = ANY(%s) AND datname=%s AND pid <> pg_backend_pid()",
+                "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity "
+                "WHERE usename = ANY(%s) AND datname=%s AND pid <> pg_catalog.pg_backend_pid()",
                 (list(self.writer_roles), self.source_db))
-        deadline = time.monotonic() + self.session_wait_seconds
-        while self._sessions("source") and time.monotonic() < deadline:
-            time.sleep(0.05)
+            deadline = time.monotonic() + self.session_wait_seconds
+            while self._read_sessions(conn, "source") and time.monotonic() < deadline:
+                time.sleep(0.05)
 
     def _check_fence_source_writes(self):
         with self.connect(self.source_db) as conn:
