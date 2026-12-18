@@ -1,0 +1,123 @@
+{
+  "attempt": {
+    "cloud_resources_created": true,
+    "control_process_stopped": true,
+    "findings": {
+      "source": {
+        "access_role": "temporary_requested",
+        "provider": "aws",
+        "readback_passed": true,
+        "ready_to_attempt": true
+      },
+      "target": {
+        "provider": "gcp",
+        "readback_passed": true,
+        "ready_to_attempt": true
+      }
+    },
+    "local_db_files_removed": true,
+    "provider_direction": {
+      "source": "aws",
+      "target": "gcp"
+    },
+    "qualification_issued": false,
+    "ready_to_attempt": true,
+    "run_sha256": "dfc6092f9680ae09aae28dea6e34c73bb8a09c8f518140d081b890b8eb2320bc",
+    "supervisor_failure_type": null,
+    "tests": {
+      "errors": 0,
+      "failures": 1,
+      "skipped": 0,
+      "tests": 21
+    }
+  },
+  "budget_diagnostics_regression": {
+    "database_files_removed": true,
+    "run_sha256": "4d1673b3c4d41fb2eae776d2bc8e113e0f68d102c76869542efce30c02e192ca",
+    "source_commit": "c0bae35245241a5533d623e91d9d1be80e3ccc26",
+    "test_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 5
+    }
+  },
+  "cleanup": {
+    "aws": {
+      "local_private_key_absent": true,
+      "provisioning_started": true,
+      "ready_receipt": true,
+      "receipt_sha256": "a3748da3af9d8cd27e01575652e9cdc240e9d8a1f3ec3fa62ccc06a5036f1da7",
+      "remaining_owned_resources": {
+        "endpoint": 0,
+        "gateway": 0,
+        "instance": 0,
+        "security_group": 0,
+        "subnet": 0,
+        "volume": 0,
+        "vpc": 0
+      },
+      "runner_reported_cleanup": true,
+      "service_linked_role_absent": true,
+      "temporary_role_created": true,
+      "trial_lifetime_seconds": 798,
+      "trial_receipt_observed": true
+    },
+    "gcp": {
+      "local_private_key_absent": true,
+      "provisioning_started": true,
+      "ready_receipt": true,
+      "receipt_sha256": "c8d279be0f1904bd187615f5195178cdef111f5fd6e2304813f6357cd52dd0d4",
+      "remaining_owned_resources": {
+        "disks": 0,
+        "firewall-rules": 0,
+        "instances": 0,
+        "networks": 0,
+        "networks subnets": 0
+      },
+      "runner_reported_cleanup": true,
+      "trial_lifetime_seconds": 301,
+      "trial_receipt_observed": true
+    }
+  },
+  "observed_guard": {
+    "activation_possible": false,
+    "authority_remained_source": true,
+    "authority_witness_sha256": "ee936bd0cf60f2f4d92151e792d4f96c25a093681b740cc4552d3911ed508aaf",
+    "exact_pause_duration_recorded": false,
+    "fence_verified": true,
+    "final_state": "SAFE_HOLD",
+    "recorded_reason": "cutover_budget_expired_before_activation",
+    "signed_client_completion_collected": false,
+    "state_sequence": [
+      "SOURCE_ACTIVE",
+      "TARGET_PREPARED",
+      "SYNCING",
+      "CUTOVER_READY",
+      "QUIESCING",
+      "SOURCE_FENCED",
+      "SOURCE_FENCED",
+      "FINAL_STATE_VERIFIED",
+      "SAFE_HOLD"
+    ],
+    "witness_chain_verified": true,
+    "write_admission_pause_limit_ms": 5000
+  },
+  "read_only_preflight": {
+    "findings": {
+      "source": {
+        "access_role": "missing",
+        "provider": "aws",
+        "readback_passed": true,
+        "ready_to_attempt": false
+      },
+      "target": {
+        "provider": "gcp",
+        "readback_passed": true,
+        "ready_to_attempt": true
+      }
+    },
+    "run_sha256": "0831b8c300a770f9ac80457b64e5dfc7463c3fb3aabadd6aef40cea0f2d2a899"
+  },
+  "source_commit": "e050d48113f1176a064232eb867dc0569f472df6"
+}
