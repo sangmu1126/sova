@@ -1,0 +1,67 @@
+{
+  "http2_wheel_requirements_sha256": "67f00ed8605eaf552a1e5c4aa5caeb0d4745c93e755a3be45f7eb87e09e1a53c",
+  "independent_clients": {
+    "httpx": {
+      "backend": "controlled application response",
+      "cloud_resources_created": false,
+      "edge_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+      "http1_one_socket_serial": true,
+      "http2_one_connection_overlapped": true,
+      "listener_and_backends_stopped": true,
+      "observed_protocols": {
+        "http1": "HTTP/1.1",
+        "http2": "HTTP/2"
+      },
+      "request_events": {
+        "http1": [
+          "first-start",
+          "first-end",
+          "second-start",
+          "second-end"
+        ],
+        "http2": [
+          "first-start",
+          "second-start",
+          "second-end",
+          "first-end"
+        ]
+      },
+      "result_sha256": "99e132edfd2fd335b2ac4dbfb1fdcebac71678d41c817f4487bafc6d76d0254f",
+      "tls_gateway_ca_and_name_verified": true,
+      "tls_handshakes_after_warm": {
+        "http1": 0,
+        "http2": 0
+      },
+      "wrong_run_rejected_in_both_modes": true
+    },
+    "node": {
+      "backend": "controlled application response",
+      "cloud_resources_created": false,
+      "edge_sha256": "f60f6e1b2b1f0268432cc86c6b9209fff5c51d4c2b6af5bea978039b38cf8ee7",
+      "http1_one_socket_serial": true,
+      "http2_one_connection_overlapped": true,
+      "listener_and_backends_stopped": true,
+      "node_version": "v24.19.0",
+      "request_events": {
+        "http1": [
+          "first-start",
+          "first-end",
+          "second-start",
+          "second-end"
+        ],
+        "http2": [
+          "first-start",
+          "second-start",
+          "second-end",
+          "first-end"
+        ]
+      },
+      "result_sha256": "2fb47107e5bb16baa174410bd047301d0e737cb7d5c4a9fdda2af361fd07cd7f",
+      "tls_gateway_ca_and_name_verified": true,
+      "wrong_run_rejected_in_both_modes": true
+    }
+  },
+  "qualification_issued": false,
+  "source": "ae88d3b4aa64d400938fea86dedeb95315dd76d3",
+  "sustained_order_workload_measured": false
+}
