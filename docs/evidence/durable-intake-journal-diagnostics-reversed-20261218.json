@@ -1,0 +1,260 @@
+{
+  "same_source": "371ca63fc8ff848977c9e41b21d9f95da34caee7",
+  "same_workload_except_optional_journal_diagnostics": true,
+  "sequence": [
+    "initial_enabled",
+    "initial_disabled",
+    "repeat_disabled",
+    "repeat_enabled"
+  ],
+  "trials": {
+    "initial_disabled": {
+      "registered_profile_sha256": "7390d385f52c799251cbb14f847b08e03874ad5b8bcc91fe5f9b45c47182b5f4",
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "30d129071a9541a860c9165971172b1dfa829a32003e11172046f148b3b98a40",
+        "intake-client-evidence.json": "d3a806018a92f58fe4fc60d18d3e0dab14054157cf2ab71bd53660a649b75020",
+        "intake-program-client-report.json": "df2087b6afa5f24243f409640bb525235122880aa85fb66863cc63fe1e71ff23",
+        "intake-program-signed-receipt.json": "e39025276cc1467a3cd812a5946ac980da0b6699ea4a86cfcf8e8a72ab16d423",
+        "result.json": "c36c99178780074cd0be5d25d16400225e1a065d9cb3ef078e3e0a5d145ecabf",
+        "run.json": "8ca5661082239ecc0ad13258ffdcb0373664187707ef038158fce7127329c180"
+      },
+      "all_scheduled_slots_verified": true,
+      "functional_tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      },
+      "first_attempt_accepted": 3600,
+      "orders_confirmed": 3600,
+      "submission_retries": 0,
+      "submission_refusals_by_status": {},
+      "late_requests": 11,
+      "worst_first_send_ms": 153.83058,
+      "pause_upper_bound_ms": 2178,
+      "retained_late_samples": 11,
+      "saved_all_late_samples": true,
+      "signed_result": "fail",
+      "signed_run_state": "incomplete",
+      "qualification_issued": false,
+      "cloud_resources_created": false,
+      "vm_disk_removed": true,
+      "database_files_removed": true,
+      "stage_latency_ms": {
+        "scheduled_to_wake": {
+          "max_ms": 59.34,
+          "p95_ms": 9.8,
+          "samples": 3600
+        },
+        "initial_journal_sqlite_commit": {
+          "max_ms": 24.48,
+          "p95_ms": 0.31,
+          "samples": 3600
+        },
+        "writer_slot_wait": {
+          "max_ms": 2.7,
+          "p95_ms": 0.04,
+          "samples": 3600
+        },
+        "writer_slot_to_transport": {
+          "max_ms": 81.51,
+          "p95_ms": 2.98,
+          "samples": 3600
+        }
+      },
+      "worst_retained_late_request": {
+        "launch_delay_ms": 117.79714299999,
+        "first_journal_commit_ms": 1.870187,
+        "first_journal_sqlite_commit_ms": 0.140502,
+        "first_upload_writer_slot_wait_ms": 0.010666999997965831,
+        "first_upload_writer_slot_to_transport_ms": 32.61227499999109
+      }
+    },
+    "initial_enabled": {
+      "registered_profile_sha256": "44e6f17aae0df2fb81186f32e0a282a37ce1296f89289dd8feb5483360f39255",
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "8c9f4db31ff1984eca9af942775470696516a3b06a6b51947e8bf041534c0455",
+        "intake-client-evidence.json": "8610624a78ebc4a948896c3aa446c2a0a3e2d0b7a8f326265b4624ddfd217da6",
+        "intake-program-client-report.json": "1f0b67b980addb0c54c39de20b016284316a1e58b40e7939496e2d7d97d5bc63",
+        "intake-program-signed-receipt.json": "69810e72609d45ed5f81f3a0499dee361f9b0150c13fae59a4871d5e0a7b061d",
+        "result.json": "4f70529d242c6ad9cbeb399d120dd5b6805428c38586da78a06289551cc4d746",
+        "run.json": "01c1fae7a5eed27ebd9b621e553f8e770b311bb620d3626bbb8e7a56385d85be"
+      },
+      "all_scheduled_slots_verified": true,
+      "functional_tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      },
+      "first_attempt_accepted": 3600,
+      "orders_confirmed": 3600,
+      "submission_retries": 0,
+      "submission_refusals_by_status": {},
+      "late_requests": 38,
+      "worst_first_send_ms": 914.556866,
+      "pause_upper_bound_ms": 1256,
+      "retained_late_samples": 32,
+      "saved_all_late_samples": false,
+      "signed_result": "fail",
+      "signed_run_state": "incomplete",
+      "qualification_issued": false,
+      "cloud_resources_created": false,
+      "vm_disk_removed": true,
+      "database_files_removed": true,
+      "stage_latency_ms": {
+        "scheduled_to_wake": {
+          "max_ms": 323.5,
+          "p95_ms": 10.02,
+          "samples": 3600
+        },
+        "initial_journal_sqlite_commit": {
+          "max_ms": 110.29,
+          "p95_ms": 0.17,
+          "samples": 3600
+        },
+        "writer_slot_wait": {
+          "max_ms": 613.76,
+          "p95_ms": 0.02,
+          "samples": 3600
+        },
+        "writer_slot_to_transport": {
+          "max_ms": 284.91,
+          "p95_ms": 1.51,
+          "samples": 3600
+        }
+      },
+      "worst_retained_late_request": {
+        "launch_delay_ms": 291.8110420000062,
+        "first_journal_commit_ms": 17.61181,
+        "first_journal_sqlite_commit_ms": 0.34141,
+        "first_upload_writer_slot_wait_ms": 565.9810889999903,
+        "first_upload_writer_slot_to_transport_ms": 37.321541000039815
+      }
+    },
+    "repeat_disabled": {
+      "registered_profile_sha256": "7390d385f52c799251cbb14f847b08e03874ad5b8bcc91fe5f9b45c47182b5f4",
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "650119809ad1d2d25f022614fb51f39dd1b26c4d72334a3354fdc6310f07a604",
+        "intake-client-evidence.json": "83cb9f1691b017f4b2ba6bb31de2141c5b39b046737bba4b52779e50841a11a7",
+        "intake-program-client-report.json": "5d7a422d6eaa19786c9ee786a386e55c7f78c9bdbe6b9a29b143b9b5d2ab352e",
+        "intake-program-signed-receipt.json": "346200c45f0bd2141139ea326c97967f95cdab3bc5c5604ca11acaa82644bb1b",
+        "result.json": "04ecbc375bc8e23d4eeb9c2990a6ca20c7a31ecab9ffead4b4d9fce844989ad9",
+        "run.json": "c8242cddfa671f394420dc015487dc3cf9857c4b94242f2180b7be385d3ac91b"
+      },
+      "all_scheduled_slots_verified": true,
+      "functional_tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      },
+      "first_attempt_accepted": 3600,
+      "orders_confirmed": 3600,
+      "submission_retries": 0,
+      "submission_refusals_by_status": {},
+      "late_requests": 49,
+      "worst_first_send_ms": 571.061578,
+      "pause_upper_bound_ms": 1844,
+      "retained_late_samples": 32,
+      "saved_all_late_samples": false,
+      "signed_result": "fail",
+      "signed_run_state": "incomplete",
+      "qualification_issued": false,
+      "cloud_resources_created": false,
+      "vm_disk_removed": true,
+      "database_files_removed": true,
+      "stage_latency_ms": {
+        "scheduled_to_wake": {
+          "max_ms": 121.75,
+          "p95_ms": 10.04,
+          "samples": 3600
+        },
+        "initial_journal_sqlite_commit": {
+          "max_ms": 47.4,
+          "p95_ms": 0.33,
+          "samples": 3600
+        },
+        "writer_slot_wait": {
+          "max_ms": 551.54,
+          "p95_ms": 0.03,
+          "samples": 3600
+        },
+        "writer_slot_to_transport": {
+          "max_ms": 36.87,
+          "p95_ms": 2.58,
+          "samples": 3600
+        }
+      },
+      "worst_retained_late_request": {
+        "launch_delay_ms": 9.073416000006773,
+        "first_journal_commit_ms": 3.327317,
+        "first_journal_sqlite_commit_ms": 0.612077,
+        "first_upload_writer_slot_wait_ms": 551.5408939999986,
+        "first_upload_writer_slot_to_transport_ms": 6.7416379999940546
+      }
+    },
+    "repeat_enabled": {
+      "registered_profile_sha256": "44e6f17aae0df2fb81186f32e0a282a37ce1296f89289dd8feb5483360f39255",
+      "artifacts_sha256": {
+        "durable-order-independent-arrivals.json": "2c7d3205a47b0900799e638132bf6ef6c1fa35e99927cc8daa1874db580bf82e",
+        "intake-client-evidence.json": "060b75fc5666e1fd6264a0125070268cfd7883a919149bce80677b522f64cefa",
+        "intake-program-client-report.json": "7cb7e3ed4b22399d40b348820c56da3343b2badd6f3055681760c806fcb13b87",
+        "intake-program-signed-receipt.json": "38a4857d7004da63165a3898e83ddcc37a9bee5ddcaa2aef5325babeec2dfe62",
+        "result.json": "278644c1af12dd7da273249c7c7bc8c7a5b9f67d01a76a31d2aa2cefcbabe57f",
+        "run.json": "65d8c9645e8aaca9eea4cf8554b0dadf0a343532fa6124887e69cb14fd30260c"
+      },
+      "all_scheduled_slots_verified": true,
+      "functional_tests": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 21
+      },
+      "first_attempt_accepted": 3600,
+      "orders_confirmed": 3600,
+      "submission_retries": 0,
+      "submission_refusals_by_status": {},
+      "late_requests": 24,
+      "worst_first_send_ms": 350.132043,
+      "pause_upper_bound_ms": 3158,
+      "retained_late_samples": 24,
+      "saved_all_late_samples": true,
+      "signed_result": "fail",
+      "signed_run_state": "incomplete",
+      "qualification_issued": false,
+      "cloud_resources_created": false,
+      "vm_disk_removed": true,
+      "database_files_removed": true,
+      "stage_latency_ms": {
+        "scheduled_to_wake": {
+          "max_ms": 167.99,
+          "p95_ms": 9.99,
+          "samples": 3600
+        },
+        "initial_journal_sqlite_commit": {
+          "max_ms": 19.6,
+          "p95_ms": 0.3,
+          "samples": 3600
+        },
+        "writer_slot_wait": {
+          "max_ms": 13.13,
+          "p95_ms": 0.04,
+          "samples": 3600
+        },
+        "writer_slot_to_transport": {
+          "max_ms": 97.41,
+          "p95_ms": 3.04,
+          "samples": 3600
+        }
+      },
+      "worst_retained_late_request": {
+        "launch_delay_ms": 120.90922499999124,
+        "first_journal_commit_ms": 189.737437,
+        "first_journal_sqlite_commit_ms": 0.324212,
+        "first_upload_writer_slot_wait_ms": 1.3802660000123979,
+        "first_upload_writer_slot_to_transport_ms": 26.770064000004368
+      }
+    }
+  }
+}
