@@ -1,0 +1,132 @@
+{
+  "business_slo": {
+    "after": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "artifact_sha256": "17dfd50ddb0704df00c927bbf02fea932195fed3a2cbb6f2c24ef1209879f9b7",
+    "before": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "latency_limit_ms": 500,
+    "result": "pass"
+  },
+  "client_completion": {
+    "artifact_sha256": "b8bae0f33188db725db5705d89a3deff9ae36abd5ed2ede2e242a4237e7db2c8",
+    "client_confirmed": 2,
+    "database_reconciled": 2,
+    "fenced_order_receipts": 1,
+    "first_attempt_accepted": 2,
+    "maximum_completion_ms": 6642,
+    "result": "pass",
+    "write_admission_pause_ms": 6818
+  },
+  "cloud_resources_created": false,
+  "database_files_removed": true,
+  "metrics": {
+    "before_activation": {
+      "artifact_sha256": "c5834a8e644f73e75cc13b3aa461a50b3e402eec69c687fe1dd5fa989560601c",
+      "by_environment": [
+        {
+          "alert_gap_ms": 1002,
+          "counter_gap_ms": 1002,
+          "non_successes": 0,
+          "successes": 19
+        },
+        {
+          "alert_gap_ms": 1002,
+          "counter_gap_ms": 1002,
+          "non_successes": 0,
+          "successes": 19
+        }
+      ],
+      "result": "pass"
+    },
+    "before_stabilization": {
+      "artifact_sha256": "000bdf934ec307834498d0227fa89ae43ede93a32d8accf676834acce07f51c7",
+      "by_environment": [
+        {
+          "alert_gap_ms": 1002,
+          "counter_gap_ms": 1002,
+          "non_successes": 0,
+          "successes": 19
+        },
+        {
+          "alert_gap_ms": 1002,
+          "counter_gap_ms": 1002,
+          "non_successes": 0,
+          "successes": 19
+        }
+      ],
+      "result": "pass"
+    },
+    "missing_target_series": {
+      "artifact_sha256": "b55d0c5d291ea7b6f8efacefbc181682875f66fa93ec3abe989a428fbfc478aa",
+      "result": "unknown"
+    }
+  },
+  "owned_archive_container_and_volumes_removed": true,
+  "postgres_binary_sha256": "65fa85d4339d0117b186988932db445f4b052fd25832f073c452facfdd79fdf7",
+  "prior_unsatisfied_run": {
+    "reason": "opening query did not yet include a scrape that was later visible in the same boundary of the counter history",
+    "run_sha256": "f4d952a8ad019782cef4ca7c2b6d85a6f8cc2771cab4f33bc4e0096a5cd7e6fe",
+    "source_commit": "fb1f4b3228169f207270885c703fce653238b55f",
+    "test_counts": {
+      "errors": 0,
+      "failures": 1,
+      "skipped": 0,
+      "tests": 15
+    }
+  },
+  "production_qualification_issued": false,
+  "program": {
+    "gate_receipt_sha256": {
+      "before_activation": "b20720da63a4a51bad6aeb8feaaafb83b1d3b80b0f4d1afa0475e0992a50dafb",
+      "stabilized": "8bfe6fe73ec044ad3045508ac7dcc66dbbb05260cbf6de12dd4794bee5961596"
+    },
+    "missing_restore_preserved_source_writer": true,
+    "missing_target_telemetry_blocked_stabilization": true,
+    "old_restore_rejected_after_hold_release": true,
+    "phase_receipt_sha256": {
+      "cutover": "6aea96a96baa61bc431c70cc76530bdc91f6c9f41a1cc1db8dbaf0d74cc08fbc",
+      "postcheck": "c0876197f0a5bae62424089bf6acd84cbbeb1fb480daabe48d28f96d0f59b42a"
+    },
+    "private_proof_sha256": "edcc601a8682fe6a84fc6791e9a60a1f5658c36451d74cbe32a9b81f6949a2d8",
+    "run_sha256": "1a39701ad6bad7b3a84f26a22926d227de13be5c40b8c0b4fd82d5742c9d49f7",
+    "run_verification": "verified",
+    "test_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 15
+    }
+  },
+  "prometheus_image": "sha256:95617ce893768ae5f0b0710b1530361c075d4d35a92376db358d9b28dc1f9b5d",
+  "related_unit_tests_passed": 43,
+  "retained_handoff_toolchain_sha256": "59896116894fcc4fbb5396a4e2d0428975f690daa913b76ea9e2bb945976ca79",
+  "retained_restore": {
+    "archive_profile_sha256": "290ff16fbb7f386fdec5a7a6720a92a9ec6d0874fcd640d04f9daaca47191822",
+    "artifact_sha256": "4d3ef2172e913f23a42c597e968aebd8ab5df140486f91e65b59c4a05feb9f65",
+    "excluded_rehearsal_rows": 1,
+    "isolated_rehearsal_data": true,
+    "old_restore_rejected_after_hold_release": true,
+    "rehearsal_database_removed": true,
+    "restored_rehearsal_rows": 2,
+    "retained_restore_report_sha256": "39ce015b0b44bf4e2d682f6975a935d8cebca7a5b669df0faf26fd6888ed527c",
+    "selected_at_both_gates": true
+  },
+  "scope": "local migration with independent TLS PostgreSQL processes, an owned HTTPS S3-compatible archive, authenticated HTTPS order receipts, and controlled mTLS Prometheus probes",
+  "source_commit": "c53c315332b7591a52478a4c83f085de0dced3f6",
+  "telemetry_regression": {
+    "run_sha256": "9ed7ebe6ba0b9db631e08de4709631b76e8c93ee3752e81a558bbb6eb10fa0ba",
+    "test_counts": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 2
+    }
+  }
+}
