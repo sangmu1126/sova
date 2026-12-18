@@ -171,11 +171,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._read_subscription(conn)
 
     def _read_subscription(self, conn):
+        return self._registered_subscription(self._subscription_rows(conn).fetchone())
+
+    def _subscription_rows(self, conn):
         source_matches = sql.SQL("s.subconninfo = %s") if self.verify_subscription_source else sql.SQL("true")
         params = (self.name, self.target_db)
         if self.verify_subscription_source:
             params = (self.source_conninfo, *params)
-        row = conn.execute(
+        return conn.execute(
             sql.SQL("""SELECT s.subenabled, s.subslotname, s.subpublications, {},
                        COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(n.nspname, c.relname, r.srsubstate))
                        FROM pg_catalog.pg_subscription_rel r
@@ -184,7 +187,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                        WHERE r.srsubid = s.oid), '[]'::jsonb)
                 FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_database d ON d.oid = s.subdbid
                 WHERE s.subname = %s AND d.datname = %s""").format(source_matches), params,
-        ).fetchone()
+        )
+
+    def _registered_subscription(self, row):
         if row is None:
             return None
         enabled, slot, publications, matches, relations = row
@@ -435,13 +440,22 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "same_sequence_definitions": same_definitions}
 
     def _read_checkpoint_peer(self, which):
-        with self.connect(self._db(which)) as conn, read_only_digest_snapshot(conn) as read_digests:
-            contents = self._read_content_and_sequences(conn, read_digests)
-            # Collect catalog evidence in the same peer transaction as the parity read.
-            # An unavailable peer or a scope mismatch still prevents confirmation.
+        def queue_catalog(conn):
             if which == "source":
-                return contents, self._read_source_replication_state(conn)
-            return contents, self._read_subscription(conn)
+                return self._publication_rows(conn), self._slot_rows(conn)
+            return self._subscription_rows(conn)
+
+        # Slots and sequence positions are live observations. Read the catalog
+        # after content and sequence state, even when their queries share a Sync.
+        with self.connect(self._db(which)) as conn, read_only_digest_snapshot(conn) as snapshot:
+            contents, catalog = self._read_content_snapshot(conn, snapshot, queue_after=queue_catalog)
+            if which == "source":
+                publication, slot = catalog
+                replication = (self._registered_publication(publication.fetchone()),
+                               self._registered_slot(slot.fetchone()))
+            else:
+                replication = self._registered_subscription(catalog.fetchone())
+            return contents, replication
 
     def _check_apply_final_changes(self):
         with self._measure_final_changes("post_release_checkpoint"):

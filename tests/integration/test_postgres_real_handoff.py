@@ -588,6 +588,32 @@ def test_final_sequence_check_includes_the_first_unissued_value(business):
         assert conn.execute("SELECT nextval('public.order_number_seq')").fetchone() == (51,)
 
 
+def test_fenced_handoff_preserves_sequence_positions_across_batches(business):
+    world = PostgresWorld(business)
+    adapter = world.adapter()
+    sequence_names = [f"trial seq {index:02}" for index in range(17)]
+    for db in (adapter.source_db, adapter.target_db):
+        with business["connect"](db) as conn:
+            for name in sequence_names:
+                conn.execute(sql.SQL("CREATE SEQUENCE {} START WITH 8").format(sql.Identifier("public", name)))
+    expected = {name: [100 + index, bool(index % 2)] for index, name in enumerate(sequence_names)}
+    with business["connect"](adapter.source_db) as conn:
+        for name, (value, called) in expected.items():
+            conn.execute("SELECT setval(%s::regclass, %s, %s)",
+                         (sql.Identifier("public", name).as_string(conn), value, called))
+    for action in ("stage_target", "pause_admission", "fence_source_writes", "copy_content"):
+        apply(adapter, action)
+    command = _command(adapter.adapter_id, "verify_final_state")
+    observation = adapter.readback(command, datetime.now(UTC))
+    assert observation.status == EffectStatus.APPLIED
+    for side in ("source", "target"):
+        assert {name: observation.evidence["sequences"][side][name] for name in sequence_names} == expected
+    with business["connect"](adapter.target_db) as conn:
+        conn.execute("SELECT setval(%s::regclass, 8, false)",
+                     (sql.Identifier("public", sequence_names[-1]).as_string(conn),))
+    assert readback(adapter, "verify_final_state") == EffectStatus.UNKNOWN
+
+
 def _command(adapter_id, action):
     return EffectCommand(
         ResourceScope("tenant-a", "app-a", "env-a", "unit-a"), "op", action, adapter_id,

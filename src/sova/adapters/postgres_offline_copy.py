@@ -43,7 +43,7 @@ from sova.adapters.evidence_bounds import bounded
 from sova.adapters.postgres_digest import read_only_digest_snapshot, set_portable_row_format, table_digests
 from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.adapters.row_digest import client_digest
-from sova.adapters.postgres_sequences import read_sequence_state
+from sova.adapters.postgres_sequences import read_sequence_states
 from sova.domain.contracts import ContractError, EffectObservation, EffectStatus, canonical_json
 
 ACTIONS = frozenset({"stage_target", "verify_return_target", "start_sync", "pause_admission",
@@ -257,15 +257,23 @@ class PostgresOfflineCopyAdapter:
         )
 
     @staticmethod
-    def _sequence_states(conn, definitions):
-        return {name: list(read_sequence_state(conn, "public", name)) for name, *_ in definitions}
+    def _sequence_states(conn, definitions, *, queue_after=None):
+        states, following = read_sequence_states(
+            conn, "public", (name for name, *_ in definitions), queue_after=queue_after,
+        )
+        return {name: list(state) for name, state in states.items()}, following
 
     def _read_content_and_sequences(self, conn, snapshot):
+        contents, _ = self._read_content_snapshot(conn, snapshot)
+        return contents
+
+    def _read_content_snapshot(self, conn, snapshot, *, queue_after=None):
         digests, definition_rows = snapshot.read_with_metadata(
             (table for table, _ in self.tables), self._sequence_definition_rows,
         )
         definitions = definition_rows.fetchall()
-        return digests, self._sequence_states(conn, definitions), definitions
+        states, following = self._sequence_states(conn, definitions, queue_after=queue_after)
+        return (digests, states, definitions), following
 
     def _content_and_sequences(self, which):
         with self.connect(self._db(which)) as conn, read_only_digest_snapshot(conn) as read_digests:
@@ -453,7 +461,8 @@ class PostgresOfflineCopyAdapter:
         with self.connect(self.source_db) as source:
             source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             definitions = self._sequence_definitions(source)
-            return definitions, self._sequence_states(source, definitions)
+            states, _ = self._sequence_states(source, definitions)
+            return definitions, states
 
     def _copy_sequences(self, target):
         """Restore sequence positions inside the transaction that owns the copy."""

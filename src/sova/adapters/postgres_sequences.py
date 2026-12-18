@@ -9,7 +9,7 @@ sequence is supported. Unsupported layouts fail closed.
 from dataclasses import dataclass
 from datetime import datetime
 
-from psycopg import sql
+from psycopg import Pipeline, sql
 
 from sova.adapters.postgres_dataset import PostgresDatasetRegistration, table_definition
 from sova.adapters.postgres_readonly import begin_registered_read, require_select_only
@@ -17,11 +17,36 @@ from sova.domain.contracts import ContractError, ResourceScope, utc
 from sova.domain.evidence import RevisionSet
 
 
-def read_sequence_state(conn, schema, name):
-    """Read even the first, not-yet-issued value that pg_sequences hides."""
+_SEQUENCE_READ_BATCH = 16
+
+
+def _sequence_state_rows(conn, schema, name):
     return conn.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
         sql.Identifier(schema, name),
-    )).fetchone()
+    ))
+
+
+def read_sequence_state(conn, schema, name):
+    """Read even the first, not-yet-issued value that pg_sequences hides."""
+    return _sequence_state_rows(conn, schema, name).fetchone()
+
+
+def read_sequence_states(conn, schema, names, *, queue_after=None):
+    """Read bounded batches and queue dependent caller observations last."""
+    names = tuple(names)
+    if (len(names) <= 1 and queue_after is None) or not Pipeline.is_supported():
+        positions = {name: read_sequence_state(conn, schema, name) for name in names}
+        return positions, queue_after(conn) if queue_after is not None else None
+
+    positions, following = {}, None
+    for start in range(0, max(1, len(names)), _SEQUENCE_READ_BATCH):
+        batch = names[start:start + _SEQUENCE_READ_BATCH]
+        with conn.pipeline():
+            pending = {name: _sequence_state_rows(conn, schema, name) for name in batch}
+            if start + len(batch) == len(names) and queue_after is not None:
+                following = queue_after(conn)
+        positions.update((name, cursor.fetchone()) for name, cursor in pending.items())
+    return positions, following
 
 
 @dataclass(frozen=True, slots=True)

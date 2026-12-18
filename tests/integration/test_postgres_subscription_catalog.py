@@ -167,6 +167,8 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
                 apply(adapter, "start_sync")
             with pytest.raises(ContractError, match="differs from the registered PostgreSQL source"):
                 adapter.release_replication()
+            with pytest.raises(ContractError, match="differs from the registered PostgreSQL source"):
+                readback(adapter, "apply_final_changes")
             with world["connect"](target) as conn:
                 assert conn.execute(
                     "SELECT subenabled FROM pg_subscription WHERE subname=%s", (adapter.name,),
@@ -197,6 +199,8 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
                     adapter.replication_released()
                 with pytest.raises(ContractError, match="tables outside the registered PostgreSQL scope"):
                     adapter.release_replication()
+                with pytest.raises(ContractError, match="tables outside the registered PostgreSQL scope"):
+                    readback(adapter, "apply_final_changes")
             finally:
                 conn.execute(refresh)
         with world["connect_as"](source, app) as conn:
