@@ -248,17 +248,24 @@ class PostgresOfflineCopyAdapter:
     def _sequence_states(conn, definitions):
         return {name: list(read_sequence_state(conn, "public", name)) for name, *_ in definitions}
 
+    def _read_content_and_sequences(self, conn):
+        definitions = self._sequence_definitions(conn)
+        return self._table_digests(conn, within_transaction=True), self._sequence_states(conn, definitions), definitions
+
     def _content_and_sequences(self, which):
         with self.connect(self._db(which)) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            definitions = self._sequence_definitions(conn)
-            return self._table_digests(conn, within_transaction=True), self._sequence_states(conn, definitions), definitions
+            return self._read_content_and_sequences(conn)
 
     def _final_contents(self):
         """Read both fenced peers with independent, read-only connections."""
+        return self._read_fenced_peers(self._content_and_sequences)
+
+    @staticmethod
+    def _read_fenced_peers(read_peer):
         with ThreadPoolExecutor(max_workers=2) as readers:
-            source = readers.submit(self._content_and_sequences, "source")
-            target = readers.submit(self._content_and_sequences, "target")
+            source = readers.submit(read_peer, "source")
+            target = readers.submit(read_peer, "target")
             return source.result(), target.result()
 
     def _revoke_access_statements(self, which):

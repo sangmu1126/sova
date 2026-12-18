@@ -1866,7 +1866,14 @@ def main(argv=None):
                     "reader_reconnected_after_fence", "different_slot_left_untouched",
                     "different_subscription_resources_left_untouched",
                     "unexpected_subscribed_table_rejected",
+                    "unexpected_replication_left_blocks_checkpoint",
+                    "data_drift_after_checkpoint_blocks_independent_final_state",
                 )) and recorded.get("different_publications_left_untouched") == 4
+                report["passed"] = report["passed"] and all(
+                    recorded.get(key) == {"source": 1, "target": 1} for key in (
+                        "post_release_checkpoint_connections", "independent_final_state_connections",
+                    )
+                )
                 report["passed"] = (report["passed"] and recorded.get("subscription_has_inline_password") is False
                                     and recorded.get("operational_qualification") is False)
                 report["subscription_tls_sha256"] = sha256(evidence.read_bytes()).hexdigest()

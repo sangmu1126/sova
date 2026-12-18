@@ -235,15 +235,34 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             apply(adapter, "apply_final_changes")
             elapsed_ms = (perf_counter_ns() - start) / 1_000_000
             apply_connections = dict(opened)
+            opened.clear()
             assert readback(adapter, "apply_final_changes") == EffectStatus.APPLIED
+            checkpoint_connections = dict(opened)
+            opened.clear()
+            assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
+            independent_connections = dict(opened)
         assert apply_connections == {source: 5, target: 4}
+        assert checkpoint_connections == independent_connections == {source: 1, target: 1}
         assert [phase for phase, _ in final_phases] == [
             "source_fence", "replication_registration", "wal_acknowledgement", "sequence_copy",
-            "parity_before_release", "replication_release", "parity_readback", "replication_release_readback",
+            "parity_before_release", "replication_release", "post_release_checkpoint", "independent_final_state",
         ]
         assert all(elapsed > 0 for _, elapsed in final_phases)
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("CREATE PUBLICATION {} FOR TABLE orders, work_items, idempotency_results")
+                         .format(publication))
+        try:
+            assert readback(adapter, "apply_final_changes") == EffectStatus.UNKNOWN
+        finally:
+            with world["connect"](source) as conn:
+                conn.execute(sql.SQL("DROP PUBLICATION {}").format(publication))
         with world["connect"](target) as conn:
+            conn.execute("UPDATE orders SET amount=0 WHERE id=771")
+        assert readback(adapter, "verify_final_state") == EffectStatus.UNKNOWN
+        with world["connect"](target) as conn:
+            conn.execute("UPDATE orders SET amount=19.70 WHERE id=771")
             assert conn.execute("SELECT count(*) FROM orders WHERE id=771").fetchone() == (1,)
+        assert readback(adapter, "verify_final_state") == EffectStatus.APPLIED
         assert adapter.replication_released()[0]
     finally:
         try:
@@ -262,6 +281,14 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "reader_reconnected_after_fence": True,
             "reader_connect_revoked_before_final_checkpoint_denied": True,
             "final_checkpoint_action_connections": {"source": apply_connections[source], "target": apply_connections[target]},
+            "post_release_checkpoint_connections": {
+                "source": checkpoint_connections[source], "target": checkpoint_connections[target],
+            },
+            "independent_final_state_connections": {
+                "source": independent_connections[source], "target": independent_connections[target],
+            },
+            "unexpected_replication_left_blocks_checkpoint": True,
+            "data_drift_after_checkpoint_blocks_independent_final_state": True,
             "final_checkpoint_action_elapsed_ms": round(elapsed_ms, 3),
             "final_checkpoint_phases": [{"phase": phase, "elapsed_ns": elapsed} for phase, elapsed in final_phases],
             "different_slot_left_untouched": True,

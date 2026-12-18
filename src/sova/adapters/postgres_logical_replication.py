@@ -182,9 +182,13 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         """``(released, detail)``: no publication, slot or subscription of this handoff."""
         publication, slot = self._source_replication_state()
         subscription = self._subscription()
-        return publication is None and slot is None and subscription is None, {
-            "publication": publication is not None, "slot": slot is not None,
-            "subscription": subscription is not None}
+        detail = self._replication_presence(publication, slot, subscription)
+        return not any(detail.values()), detail
+
+    @staticmethod
+    def _replication_presence(publication, slot, subscription):
+        return {"publication": publication is not None, "slot": slot is not None,
+                "subscription": subscription is not None}
 
     # -- start_sync --------------------------------------------------------------
     def _verify_source_reader(self, source=None):
@@ -355,7 +359,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         # Slot progress does not establish that the subscriber's business rows match.
         # Keep the registered channel available for reconciliation until they do.
         with self._measure_final_changes("parity_before_release"):
-            equal, _ = self._final_content_equal()
+            equal, _ = self._compare_final_contents(*self._final_contents())
         if equal:
             with self._measure_final_changes("replication_release"):
                 self.release_replication()
@@ -389,8 +393,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             if self._read_publication(source) is not None:
                 source.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(name))
 
-    def _final_content_equal(self):
-        (source, source_sequences, source_definitions), (target, target_sequences, target_definitions) = self._final_contents()
+    @staticmethod
+    def _compare_final_contents(source_state, target_state):
+        source, source_sequences, source_definitions = source_state
+        target, target_sequences, target_definitions = target_state
         rows = {t: [source[t]["rows"], target[t]["rows"]] for t in source}
         same_definitions = source_definitions == target_definitions
         return source == target and source_sequences == target_sequences and same_definitions, {
@@ -398,9 +404,24 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "sequences_equal": source_sequences == target_sequences,
             "same_sequence_definitions": same_definitions}
 
+    def _read_checkpoint_peer(self, which):
+        with self.connect(self._db(which)) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            contents = self._read_content_and_sequences(conn)
+            # Collect catalog evidence in the same peer transaction as the parity read.
+            # An unavailable peer or a scope mismatch still prevents confirmation.
+            if which == "source":
+                return contents, (self._read_publication(conn), self._read_slot(conn))
+            return contents, self._read_subscription(conn)
+
     def _check_apply_final_changes(self):
-        with self._measure_final_changes("parity_readback"):
-            equal, content = self._final_content_equal()
-        with self._measure_final_changes("replication_release_readback"):
-            released, detail = self.replication_released()
-        return equal and released, {**content, "replication_left": detail}
+        with self._measure_final_changes("post_release_checkpoint"):
+            (source, (publication, slot)), (target, subscription) = self._read_fenced_peers(self._read_checkpoint_peer)
+            equal, content = self._compare_final_contents(source, target)
+            replication_left = self._replication_presence(publication, slot, subscription)
+        return equal and not any(replication_left.values()), {**content, "replication_left": replication_left}
+
+    def _check_verify_final_state(self):
+        # The separately admitted step must make a new observation on both peers.
+        with self._measure_final_changes("independent_final_state"):
+            return super()._check_verify_final_state()
