@@ -60,19 +60,22 @@ def pinned_prometheus(parser, runtime):
     return image
 
 
-def same_run_observability(output, image, slo_reports):
+def same_run_observability(output, image, slo_reports, *, require_restore=False):
     from sova.adapters.postgres_evidence_observations import observation_text
-    from sova.domain import post_change_slo, telemetry_window
+    from sova.domain import post_change_slo, retained_restore, telemetry_window
 
     raw = (output / "same-run-observability.json").read_bytes()
     proof = json.loads(raw)
-    for name, obligation, result in (
+    expected = (
         ("activation_telemetry", telemetry_window.OBLIGATION, "pass"),
         ("stabilization_telemetry", telemetry_window.OBLIGATION, "pass"),
         ("missing_telemetry", telemetry_window.OBLIGATION, "unknown"),
         ("stabilization_slo", post_change_slo.OBLIGATION, "pass"),
         ("stabilization_client", "migration:client-receipts", "pass"),
-    ):
+    )
+    if require_restore:
+        expected += (("retained_restore", retained_restore.OBLIGATION, "pass"),)
+    for name, obligation, result in expected:
         candidate = proof[name]
         record = candidate["envelope"]["evidence"]
         artifact = candidate["artifact"]
@@ -89,9 +92,32 @@ def same_run_observability(output, image, slo_reports):
             or client["database_reconciled"] != 2 or client["fenced_intake"]["confirmed"] != 1
             or any(slo[side]["report_sha256"] != fingerprint for side, fingerprint in slo_reports.items())):
         raise ValueError("Same-run local TLS qualification is incomplete")
-    return {"record_sha256": sha256(raw).hexdigest(), "prometheus_image": image,
+    summary = {"record_sha256": sha256(raw).hexdigest(), "prometheus_image": image,
             "gate_receipts": {item["phase"]: item["receipt_sha256"] for item in proof["gate_receipts"]},
             "two_independent_database_receipts": True, "missing_target_telemetry_blocked_stabilization": True}
+    if require_restore:
+        observed = proof["retained_restore"]["artifact"]["observation"]
+        signed = proof["retained_restore"]["envelope"]["evidence"]
+        restore = proof["restore_summary"]
+        for phase in ("before_activation", "stabilized"):
+            selection = proof["gate_selections"][phase][retained_restore.OBLIGATION]
+            if (selection["artifact_sha256"] != signed["artifact_digest"]
+                    or selection["evidence_id"] != signed["evidence_id"]):
+                raise ValueError("A recorded gate did not select the retained restore observation")
+        if (not all(proof[field] is True for field in (
+            "missing_restore_preserved_source_writer", "restore_signature_selected_at_both_gates",
+            "old_restore_rejected_after_hold_release",
+        )) or observed["report_sha256"] != restore["retained_restore_report_sha256"]
+                or observed["archive_profile_sha256"] != restore["archive_profile_sha256"]
+                or observed["recovered_rows"] != restore["restored_rehearsal_rows"] or observed["recovered_rows"] != 2
+                or observed["excluded_later_rows"] != restore["excluded_rehearsal_rows"] or observed["excluded_later_rows"] != 1
+                or restore["rehearsal_database_removed"] is not True or restore["isolated_rehearsal_data"] is not True):
+            raise ValueError("Same-run retained recovery rehearsal evidence is incomplete")
+        summary["retained_restore"] = {
+            **restore, "artifact_sha256": signed["artifact_digest"], "selected_at_both_gates": True,
+            "old_restore_rejected_after_hold_release": True,
+        }
+    return summary
 
 
 def intake_cpu_layout(available, client_count, reserved, *, reserve_journal):
@@ -1587,7 +1613,7 @@ def main(argv=None):
             }
             if program_prometheus:
                 report["program_same_run_observability"] = same_run_observability(
-                    output, program_prometheus, report["program_service_level"])
+                    output, program_prometheus, report["program_service_level"], require_restore=retained_tools is not None)
             if retained_tools:
                 restored = (output / "retained-restore-handoff.json").read_bytes()
                 verified_restore = json.loads(restored)

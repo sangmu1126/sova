@@ -60,23 +60,63 @@ def signed_restore(directory, h, actual, archive_sha256, capsys):
     return json.loads(output.read_text()), sha256(raw.encode()).hexdigest()
 
 
-def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, now, tmp_path, capsys):
-    configured = os.environ.get("SOVA_TEST_RETAINED_HANDOFF_TOOLS")
-    if not configured:
-        pytest.skip("Explicit owned HTTPS store and pinned recovery tools required")
-    tools = json.loads(configured)
-    pg = Path(tools["pg"])
-    archive_tools = tuple(Path(tools[k]) for k in ("age", "age-keygen"))
-    business = independent_business(postgres_database[0])
-    names = business["names"]
+def plan_restore_drill(directory):
     tenant = "restore-" + uuid4().hex
     app = example_service_contract().service_id
     source, _ = profiles()
     archive_scope = {"tenant_id": tenant, "application_id": app, "environment_id": source.profile_id}
     bucket = "sova-pitr-" + uuid4().hex[:20]
-    pinned_archive = archive_profile(archive_scope, bucket, tmp_path)
+    pinned_archive = archive_profile(archive_scope, bucket, directory)
     policy = {"archive_profile_sha256": pinned_archive, "maximum_recovery_ms": 60_000,
               "maximum_recovery_point_gap_ms": 1000, "minimum_retention_seconds": 3600}
+    return archive_scope, bucket, policy
+
+
+def restore_and_publish(directory, h, reader, archive_scope, bucket, policy, capsys):
+    tools = json.loads(os.environ["SOVA_TEST_RETAINED_HANDOFF_TOOLS"])
+    pg = Path(tools["pg"])
+    archive_tools = tuple(Path(tools[key]) for key in ("age", "age-keygen"))
+    outputs = directory / "actual-recovery"
+    outputs.mkdir(mode=0o700)
+    process_env = {name: os.environ[name] for name in ("HOME", "PATH", "PYTHONPATH") if name in os.environ}
+    process_env.update(LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
+    with TemporaryDirectory(prefix="sova-enrolled-rehearsal-") as owned:
+        rehearsal = run_owned(Path(owned), outputs, pg, process_env, archive_tools,
+                              archive_bucket=bucket, archive_scope=archive_scope)
+    assert not Path(owned).exists()
+    pinned_archive = policy["archive_profile_sha256"]
+    assert rehearsal["retained_backup"]["archive_profile_sha256"] == pinned_archive
+    capsys.readouterr()
+    signed, report_hash = signed_restore(directory, h, rehearsal, pinned_archive, capsys)
+
+    tenant, app = h["tenant"], h["app"]
+    issuer = Issuer()
+    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
+    base = f"/v1/tenants/{tenant}/applications/{app}"
+    with TestClient(create_app(h["plane"], auth, operational_reads=reader)) as api:
+        assert api.post(base + "/migration-observations", headers=issuer.token(tenant, "auditor"), json=signed).status_code == 403
+        response = api.post(base + "/migration-observations", headers=issuer.token(tenant, "attestor"), json=signed)
+        assert response.status_code == 201, response.text
+        assert response.json()["authorizes_execution"] is False
+        readiness = api.get(base + "/migration-readiness", headers=issuer.token(tenant, "auditor"))
+        restore, = [row for area in readiness.json()["report"]["areas"] for row in area["requirements"]
+                    if row["id"] == retained_restore.OBLIGATION]
+        assert restore["result"] == "pass" and restore["proof"]["retained_restore"]["recovered_rows"] == 2
+    return signed, {
+        "archive_profile_sha256": pinned_archive, "retained_restore_report_sha256": report_hash,
+        "restored_rehearsal_rows": rehearsal["recovered_rows"],
+        "excluded_rehearsal_rows": rehearsal["source_rows"] - rehearsal["recovered_rows"],
+        "rehearsal_database_removed": not Path(owned).exists(), "isolated_rehearsal_data": True,
+    }
+
+
+def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, now, tmp_path, capsys):
+    if not os.environ.get("SOVA_TEST_RETAINED_HANDOFF_TOOLS"):
+        pytest.skip("Explicit owned HTTPS store and pinned recovery tools required")
+    business = independent_business(postgres_database[0])
+    names = business["names"]
+    archive_scope, bucket, policy = plan_restore_drill(tmp_path)
+    tenant, app = archive_scope["tenant_id"], archive_scope["application_id"]
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, tenant_id=tenant,
                  restore_policy=policy, valid_for=timedelta(minutes=6))
     program, _, reference = h["program_gate"]
@@ -99,30 +139,7 @@ def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, n
     auditor = h["people"][Role.AUDITOR]
     assert h["plane"].plan_detail(auditor, app, h["plan"].plan_id)["recorded_gate_checks"] == []
 
-    outputs = tmp_path / "actual-recovery"
-    outputs.mkdir(mode=0o700)
-    process_env = {name: os.environ[name] for name in ("HOME", "PATH", "PYTHONPATH") if name in os.environ}
-    process_env.update(LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
-    with TemporaryDirectory(prefix="sova-enrolled-rehearsal-") as owned:
-        rehearsal = run_owned(Path(owned), outputs, pg, process_env, archive_tools,
-                              archive_bucket=bucket, archive_scope=archive_scope)
-    assert not Path(owned).exists()
-    assert rehearsal["retained_backup"]["archive_profile_sha256"] == pinned_archive
-    capsys.readouterr()
-    signed, report_hash = signed_restore(tmp_path, h, rehearsal, pinned_archive, capsys)
-
-    issuer = Issuer()
-    auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
-    base = f"/v1/tenants/{tenant}/applications/{app}"
-    with TestClient(create_app(h["plane"], auth, operational_reads=reader)) as api:
-        assert api.post(base + "/migration-observations", headers=issuer.token(tenant, "auditor"), json=signed).status_code == 403
-        response = api.post(base + "/migration-observations", headers=issuer.token(tenant, "attestor"), json=signed)
-        assert response.status_code == 201, response.text
-        assert response.json()["authorizes_execution"] is False
-        readiness = api.get(base + "/migration-readiness", headers=issuer.token(tenant, "auditor"))
-        restore, = [row for area in readiness.json()["report"]["areas"] for row in area["requirements"]
-                    if row["id"] == retained_restore.OBLIGATION]
-        assert restore["result"] == "pass" and restore["proof"]["retained_restore"]["recovered_rows"] == 2
+    signed, restore_proof = restore_and_publish(tmp_path, h, reader, archive_scope, bucket, policy, capsys)
 
     tls = tmp_path / "orders-health"
     tls.mkdir(mode=0o700)
@@ -158,14 +175,10 @@ def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, n
     gate, = h["plane"].plan_detail(auditor, app, h["plan"].plan_id)["recorded_gate_checks"]
     assert gate["phase"] == "before_activation"
     destination = Path(os.environ["SOVA_TEST_QUALIFICATION_ARTIFACTS"])
-    private_file(destination / "retained-restore-handoff.json", json.dumps({
+    private_file(destination / "retained-restore-handoff.json", json.dumps(restore_proof | {
         "same_run": signed["artifact"]["run"] == reference.run,
-        "archive_profile_sha256": pinned_archive, "retained_restore_report_sha256": report_hash,
         "restore_artifact_sha256": provenance["artifact_sha256"],
         "activation_gate_receipt_sha256": gate["receipt_sha256"],
-        "restored_rehearsal_rows": rehearsal["recovered_rows"],
-        "excluded_rehearsal_rows": rehearsal["source_rows"] - rehearsal["recovered_rows"],
-        "rehearsal_database_removed": not Path(owned).exists(), "isolated_rehearsal_data": True,
         "missing_restore_preserved_source_writer": True, "independent_restore_signature_selected": True,
         "same_https_order_receipt_in_destination": True, "stabilization_verified": False,
         "recorded_at": datetime.now(UTC).isoformat(),

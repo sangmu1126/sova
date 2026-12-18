@@ -450,10 +450,18 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     request.addfinalizer(stack.close)
     metrics_image = os.environ.get("SOVA_TEST_PROGRAM_TELEMETRY_IMAGE")
     metrics_policy = None
+    restore_drill = None
+    fixture_exclusions = set()
+    if metrics_image and os.environ.get("SOVA_TEST_RETAINED_HANDOFF_TOOLS"):
+        from test_retained_restore_handoff import plan_restore_drill, restore_and_publish
+
+        restore_drill = plan_restore_drill(tmp_path)
+        fixture_exclusions.add(retained_restore.OBLIGATION)
     if metrics_image:
         from test_telemetry_window_live import scraped_canaries, telemetry_commands
 
         assert independent, "Same-run telemetry requires independent TLS business databases"
+        fixture_exclusions.add(telemetry_window.OBLIGATION)
         metric_scopes = {}
         revisions = {"source": "a" * 64, "target": "b" * 64}
         policy_file, _, _, changes, _, _, gap, _, wait_target_scrapes = stack.enter_context(
@@ -468,14 +476,16 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
             },
         }
     h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
-                 client_workload_profile=workload_profile, telemetry_window_policy=metrics_policy)
+                 client_workload_profile=workload_profile, telemetry_window_policy=metrics_policy,
+                 tenant_id=restore_drill[0]["tenant_id"] if restore_drill else None,
+                 restore_policy=restore_drill[2] if restore_drill else None)
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
 
     def publish_fixtures(*, include, **kwargs):
-        return publish_program_proofs(h, include=lambda item: include(item) and (
-            not metrics_image or item.obligation_id != telemetry_window.OBLIGATION), **kwargs)
+        return publish_program_proofs(
+            h, include=lambda item: include(item) and item.obligation_id not in fixture_exclusions, **kwargs)
 
     if metrics_image:
         with changes:
@@ -574,16 +584,25 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
         drive()
     assert h["route"].get() == business["names"]["src"]
     publish_fixtures(include=lambda ob: ob.due_gate <= Gate.PREFLIGHT)
+    if restore_drill:
+        with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
+            drive()
+        assert h["route"].get() == business["names"]["src"]
+        with business["connect_as"](business["names"]["src"], business["app"]) as source_db:
+            assert source_db.execute(
+                "SELECT has_table_privilege(current_user,'public.orders','INSERT')").fetchone() == (True,)
+        signed_restore, restore_summary = restore_and_publish(tmp_path, h, metrics_model, *restore_drill, capsys)
     if metrics_image:
         publish_live_window("before-fence")
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
         drive()
     assert h["route"].get() == business["names"]["src"]
-    release_hold(open_hold("preflight-review"))
-    denied = ("observations are incomplete" if metrics_image else "collected after the latest security hold release")
-    with pytest.raises(ProtectionBlocked, match=denied):
-        drive()
-    assert h["route"].get() == business["names"]["src"]
+    if not restore_drill:
+        release_hold(open_hold("preflight-review"))
+        denied = ("observations are incomplete" if metrics_image else "collected after the latest security hold release")
+        with pytest.raises(ProtectionBlocked, match=denied):
+            drive()
+        assert h["route"].get() == business["names"]["src"]
     with lifecycle.transaction() as conn:
         with pytest.raises(ContractError, match="timestamps are incomplete"):
             read_handoff_admission_window(conn, h["plan"])
@@ -859,26 +878,30 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                 (h["tenant"], h["app"], h["unit"], h["plan"].fingerprint)).fetchall()
         (activated,), (stabilized,) = selected
         assert activated["gate"] == Gate.PREFLIGHT and stabilized["gate"] == Gate.POSTFLIGHT
-        for recorded, documents in (
-            (activated, (activation_window,)),
-            (stabilized, (stabilization_window, signed_slo, signed_client)),
+        restore_documents = (signed_restore,) if restore_drill else ()
+        gate_selections = {}
+        for phase, recorded, documents in (
+            ("before_activation", activated, (activation_window, *restore_documents)),
+            ("stabilized", stabilized, (stabilization_window, signed_slo, signed_client, *restore_documents)),
         ):
             assert recorded["program_sha256"] == program.fingerprint
             rows = {row["obligation_id"]: row for row in recorded["evidence"]}
+            gate_selections[phase] = {}
             for document in documents:
                 evidence = document["envelope"]["evidence"]
                 assert document["artifact"]["run"] == reference.run
                 assert rows[evidence["obligation_id"]]["evidence_id"] == evidence["evidence_id"]
                 assert rows[evidence["obligation_id"]]["artifact_sha256"] == evidence["artifact_digest"]
-        if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
-            telemetry_proof = {
-                "program_sha256": program.fingerprint, "run": reference.run, "plan_sha256": h["plan"].fingerprint,
-                "prometheus_image": metrics_image, "metrics_input": "controlled_mtls_http_canaries",
-                "activation_telemetry": activation_window, "stabilization_telemetry": stabilization_window,
-                "missing_telemetry": missing_window, "stabilization_slo": signed_slo,
-                "stabilization_client": signed_client, "gate_receipts": gate_history,
-                "run_verification": verified,
-            }
+                gate_selections[phase][evidence["obligation_id"]] = rows[evidence["obligation_id"]]
+        telemetry_proof = {
+            "program_sha256": program.fingerprint, "run": reference.run, "plan_sha256": h["plan"].fingerprint,
+            "prometheus_image": metrics_image, "metrics_input": "controlled_mtls_http_canaries",
+            "activation_telemetry": activation_window, "stabilization_telemetry": stabilization_window,
+            "missing_telemetry": missing_window, "stabilization_slo": signed_slo,
+            "stabilization_client": signed_client, "gate_receipts": gate_history,
+            "run_verification": verified, "gate_selections": gate_selections,
+        }
+        if not restore_drill and (parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS")):
             private_file(Path(parent) / "same-run-observability.json", json.dumps(telemetry_proof, sort_keys=True))
     if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
         directory = Path(parent)
@@ -952,6 +975,19 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                            if row["id"] == telemetry_window.OBLIGATION)
         assert current_window["result"] == "unknown"
         publish_live_window("after-final-hold-release")
+    if restore_drill:
+        current = h["plane"].migration_readiness(auditor, h["app"], profile)["report"]
+        restore, = (row for area in current["areas"] for row in area["requirements"]
+                    if row["id"] == retained_restore.OBLIGATION)
+        assert current["run_verification"]["status"] == "incomplete" and restore["result"] == "unknown"
+        assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
+        if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
+            telemetry_proof.update(retained_restore=signed_restore, restore_summary=restore_summary,
+                                   missing_restore_preserved_source_writer=True,
+                                   restore_signature_selected_at_both_gates=True,
+                                   old_restore_rejected_after_hold_release=True)
+            private_file(Path(parent) / "same-run-observability.json", json.dumps(telemetry_proof, sort_keys=True))
+        return
     assert report()["status"] == "verified"
     publish_fixtures(include=lambda ob: ob.verifier_version == CLIENT_COMPLETION_VERIFIER,
                            client_observation=(missing, VerificationResult.UNKNOWN))
