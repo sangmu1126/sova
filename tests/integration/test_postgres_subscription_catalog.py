@@ -1,8 +1,10 @@
 """Verify the mounted PostgreSQL subscription connection on three owned servers."""
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
+from time import perf_counter_ns
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -22,7 +24,7 @@ from sova.service.catalog import catalog_from
 pytestmark = [pytest.mark.postgres, pytest.mark.postgres_tls]
 
 
-def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_database, tmp_path):
+def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_database, tmp_path, monkeypatch):
     world = independent_business(postgres_database[0])
     names, app, batch = world["names"], world["app"], world["batch"]
     source = names["src"]
@@ -206,7 +208,31 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             apply(adapter, action)
         with psycopg.connect(adapter.source_conninfo) as observer:
             assert observer.execute("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone() == (True,)
-        apply(adapter, "apply_final_changes")
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(database, replication_role))
+        try:
+            with pytest.raises(ContractError, match="Replication reader requires explicit CONNECT"):
+                apply(adapter, "apply_final_changes")
+            assert adapter.replication_released() == (
+                False, {"publication": True, "slot": True, "subscription": True},
+            )
+        finally:
+            with world["connect"](source) as conn:
+                conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, replication_role))
+
+        connect = adapter.connect
+        opened = Counter()
+
+        def count_connections(db):
+            opened[db] += 1
+            return connect(db)
+
+        with monkeypatch.context() as counters:
+            counters.setattr(adapter, "connect", count_connections)
+            start = perf_counter_ns()
+            apply(adapter, "apply_final_changes")
+            elapsed_ms = (perf_counter_ns() - start) / 1_000_000
+        assert opened == {source: 5, target: 4}
         with world["connect"](target) as conn:
             assert conn.execute("SELECT count(*) FROM orders WHERE id=771").fetchone() == (1,)
         assert adapter.replication_released()[0]
@@ -225,6 +251,9 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
             "public_only_reader_connection_denied_before_setup": True,
             "write_capable_replication_reader_denied": True,
             "reader_reconnected_after_fence": True,
+            "reader_connect_revoked_before_final_checkpoint_denied": True,
+            "final_checkpoint_action_connections": {"source": opened[source], "target": opened[target]},
+            "final_checkpoint_action_elapsed_ms": round(elapsed_ms, 3),
             "different_slot_left_untouched": True,
             "different_subscription_resources_left_untouched": True,
             "unexpected_subscribed_table_rejected": True,

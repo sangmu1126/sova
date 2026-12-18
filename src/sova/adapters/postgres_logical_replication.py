@@ -33,7 +33,7 @@ in the target's subscription catalog, so it should carry no password (use a
 password file or certificate). It never appears in evidence.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import time
 
@@ -182,10 +182,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "subscription": subscription is not None}
 
     # -- start_sync --------------------------------------------------------------
-    def _verify_source_reader(self):
+    def _verify_source_reader(self, source=None):
         if self.replication_reader is None:
             return
-        with self.connect(self.source_db) as conn:
+        with (self.connect(self.source_db) if source is None else nullcontext(source)) as conn:
             reader = conn.execute(
                 """SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
                           AND r.oid<>d.datdba,
@@ -306,10 +306,23 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
 
     def _apply_final_changes(self):
         self._require_source_fenced()
-        self._verify_source_reader()
-        publication, slot = self._source_replication_state()
-        subscription = self._subscription()
-        if subscription is None or not subscription["enabled"]:
+        # Retain the authenticated source connection through the final checkpoint.
+        # Autocommit makes each slot poll observe current progress.
+        with self._autocommit("source") as source:
+            self._verify_source_reader(source)
+            publication, slot = self._read_publication(source), self._read_slot(source)
+            subscription = self._subscription()
+            enabled = subscription is not None and subscription["enabled"]
+            if enabled:
+                if publication is None or slot is None or slot["wal_status"] not in _USABLE_WAL_STATES:
+                    return
+                position = source.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
+                deadline = time.monotonic() + self.final_sync_wait_seconds
+                while not self._confirmed_position(source, position):
+                    if time.monotonic() >= deadline:
+                        return  # left running for repair; the readback stays UNKNOWN
+                    time.sleep(0.05)
+        if not enabled:
             # During a retry, cleanup might already have disabled or removed the
             # subscriber. Preserve the remaining WAL unless parity is proven.
             if subscription is not None or publication is not None or slot is not None:
@@ -317,16 +330,6 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 if equal:
                     self.release_replication()
             return
-        if publication is None or slot is None or slot["wal_status"] not in _USABLE_WAL_STATES:
-            return
-        # Each poll sees a current slot position without repeated TLS setup.
-        with self._autocommit("source") as conn:
-            position = conn.execute("SELECT pg_current_wal_lsn()::text").fetchone()[0]
-            deadline = time.monotonic() + self.final_sync_wait_seconds
-            while not self._confirmed_position(conn, position):
-                if time.monotonic() >= deadline:
-                    return  # left running for repair; the readback stays UNKNOWN
-                time.sleep(0.05)
         with self.connect(self.target_db) as target:
             self._copy_sequences(target)
         # Slot progress does not establish that the subscriber's business rows match.
