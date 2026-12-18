@@ -1,0 +1,82 @@
+{
+  "source": "dae551da4a9bd482892b34c2718089b8884f7af1",
+  "artifacts_sha256": {
+    "durable-order-independent-arrivals.json": "e044a89e1201a5b1d242470b838aa88772f7d9c8ee9265c99658e3721e8085ea",
+    "intake-client-evidence.json": "326c21fae290da2a318c6250aedbf13155f5be4d71b48e11f8b67de3f3de5403",
+    "intake-program-client-report.json": "6230b70e79d25a22f97b19213e2d0b30daf54163e7b6cf591fa114509fc45564",
+    "intake-program-signed-receipt.json": "43abd9aa10d220b96a76baadf5d3b64bbe6bd712c3dcc3ce79c0789da3b6e9a4",
+    "result.json": "9c39c0be6535a367c6bc2a1adcb6d31b5a8f51f1915a275b88699813046f376f",
+    "run.json": "98d1e46e7e4567c97d278a8be17aacebd6a9e67dd9a28306ce24d836e440368f"
+  },
+  "functional_tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 21
+  },
+  "late_requests": 20,
+  "worst_first_send_ms": 213.487523,
+  "first_attempt_accepted": 3600,
+  "orders_confirmed": 3600,
+  "signed_result": "fail",
+  "signed_run_state": "incomplete",
+  "qualification_issued": false,
+  "pause_upper_bound_ms": 1274,
+  "writer_slots": 2,
+  "vm_trials_overlapped": false,
+  "vm_disk_removed": true,
+  "database_files_removed": true,
+  "cloud_resources_created": false,
+  "first_upload_transport_counts": {
+    "new_tcp_observed_in_interval": 1,
+    "new_tcp_observed_late": 3,
+    "no_new_tcp_observed_in_interval": 3579,
+    "no_new_tcp_observed_late": 17
+  },
+  "retained_late_samples": 20,
+  "saved_all_late_samples": true,
+  "initial_slot_holders_in_retained_late_samples": 0,
+  "stage_latency_ms": {
+    "writer_slot_wait": {
+      "max_ms": 17.36,
+      "p95_ms": 0.02,
+      "samples": 3600
+    },
+    "writer_initial_holder_overlap": {
+      "max_ms": 17.36,
+      "p95_ms": 0,
+      "samples": 3600
+    },
+    "http_response_headers": {
+      "max_ms": 353.2,
+      "p95_ms": 26.99,
+      "samples": 3600
+    },
+    "scheduled_to_wake": {
+      "max_ms": 93.93,
+      "p95_ms": 10.07,
+      "samples": 3600
+    },
+    "initial_journal_queue": {
+      "max_ms": 127.47,
+      "p95_ms": 1.45,
+      "samples": 3600
+    },
+    "initial_journal_sqlite_commit": {
+      "max_ms": 31.41,
+      "p95_ms": 0.24,
+      "samples": 3600
+    }
+  },
+  "worst_retained_late_request": {
+    "first_upload_delay_ms": 213.487523,
+    "first_upload_tcp_ms": 0.8876859999986664,
+    "first_upload_tls_ms": 196.8217920000086,
+    "first_upload_http_send_ms": 1.9937950000041837,
+    "first_upload_writer_initial_slot_holders": 0,
+    "first_upload_writer_slot_wait_ms": 0.007000000010748408,
+    "first_upload_writer_initial_holder_overlap_ms": 0,
+    "launch_delay_ms": 11.137856000004831,
+    "first_journal_commit_ms": 1.570577
+  }
+}
