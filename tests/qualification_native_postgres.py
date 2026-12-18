@@ -413,6 +413,7 @@ def main(argv=None):
     parser.add_argument("--scanner-order-workload", action="store_true")
     parser.add_argument("--scanner-order-harbor", action="store_true")
     parser.add_argument("--alert-runtime", type=Path)
+    parser.add_argument("--retained-handoff-tools", type=Path, help="Pinned PITR and age tools for the program suite")
     parser.add_argument("--local-model-config", type=Path)
     parser.add_argument("--local-model-quality", choices=tuple(MODEL_QUALITY_PROFILES))
     parser.add_argument("--audit-age", type=Path)
@@ -611,6 +612,31 @@ def main(argv=None):
                 parser.error("HAProxy binary differs from the qualification pin")
     suite_env, identity_owner, suite_timeout = {}, None, 270
     program_prometheus = None
+    retained_tools = None
+    if args.retained_handoff_tools:
+        if args.suite != "program":
+            parser.error("Retained restore handoff qualification requires the program suite")
+        retained_tools = json.loads(args.retained_handoff_tools.read_text())
+        if type(retained_tools) is not dict or set(retained_tools) != {
+            "age", "age_sha256", "age_keygen_sha256", "pg_basebackup_sha256", "pg_verifybackup_sha256",
+            "pg_waldump_sha256",
+        }:
+            parser.error("Use the exact retained backup toolchain binding")
+        age = Path(retained_tools["age"])
+        for binary, expected in (
+            (age, retained_tools["age_sha256"]), (age.with_name("age-keygen"), retained_tools["age_keygen_sha256"]),
+            *((pg / tool, retained_tools[tool.replace("-", "_") + "_sha256"]) for tool in
+              ("pg_basebackup", "pg_verifybackup", "pg_waldump")),
+        ):
+            if not binary.is_absolute() or not binary.is_file() or sha256(binary.read_bytes()).hexdigest() != expected:
+                parser.error("Retained backup tool differs from the pinned digest")
+        keys = ("SOVA_TEST_S3_ENDPOINTS", "SOVA_TEST_S3_CA_FILE", "SOVA_TEST_S3_ROOT", "SOVA_TEST_S3_WRITERS")
+        if not all(os.environ.get(key) for key in keys):
+            parser.error("Retained backup qualification requires the owned TLS store and separate fixture identities")
+        suite_env.update({key: os.environ[key] for key in keys})
+        suite_env["SOVA_TEST_RETAINED_HANDOFF_TOOLS"] = json.dumps({
+            "pg": str(pg), "age": str(age), "age-keygen": str(age.with_name("age-keygen")),
+        })
     linux_intake_owner = None
     if args.intake_linux_client_image:
         if (args.suite != "intake" or not args.independent_intake_gateway
@@ -820,6 +846,9 @@ def main(argv=None):
         if args.alert_runtime:
             program_prometheus = pinned_prometheus(parser, args.alert_runtime)
             suite_env.update(DOCKER_CONTEXT="desktop-linux", SOVA_TEST_PROGRAM_TELEMETRY_IMAGE=program_prometheus)
+        if retained_tools:
+            tests += ("tests/integration/test_retained_restore_handoff.py",)
+            selector += " or test_retained_restore_is_required_by_the_actual_handoff"
     elif args.suite == "cutover-budget":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
         selector = "pause_budget or durable_pause_start or test_real_timing_is_plan_bound"
@@ -1060,6 +1089,13 @@ def main(argv=None):
                 "src/sova/domain/telemetry_window.py", "src/sova/qualification/telemetry_window.py",
                 "src/sova/service/plan_gate_receipts.py", "src/sova/service/prometheus_samples.py",
             ))
+        if retained_tools:
+            sources.extend(repo / path for path in (
+                "tests/qualification_native_pitr.py", "tests/qualification_retained_pitr.py",
+                "src/sova/adapters/s3_recovery_archive.py", "src/sova/interfaces/recovery_archive.py",
+                "src/sova/domain/retained_restore.py", "src/sova/qualification/order_app.py",
+            ))
+            report["retained_handoff_toolchain_sha256"] = sha256(args.retained_handoff_tools.read_bytes()).hexdigest()
     if args.suite == "telemetry-window" and identity_owner:
         sources.extend(repo / "tests" / name for name in ("qualification_gate_receipt_browser.py",
                                                          "qualification_gate_receipt_browser.mjs"))
@@ -1552,6 +1588,15 @@ def main(argv=None):
             if program_prometheus:
                 report["program_same_run_observability"] = same_run_observability(
                     output, program_prometheus, report["program_service_level"])
+            if retained_tools:
+                restored = (output / "retained-restore-handoff.json").read_bytes()
+                verified_restore = json.loads(restored)
+                if (not all(verified_restore[key] is True for key in (
+                    "same_run", "rehearsal_database_removed", "missing_restore_preserved_source_writer",
+                    "independent_restore_signature_selected", "same_https_order_receipt_in_destination",
+                )) or verified_restore["restored_rehearsal_rows"] != 2 or verified_restore["excluded_rehearsal_rows"] != 1):
+                    raise ValueError("The retained restore has not been verified against a live handoff")
+                report["program_retained_restore_handoff_sha256"] = sha256(restored).hexdigest()
             quality_results = {}
             for label, decision, correct, latency in (("pass", "pass", 1, 125), ("wrong-output", "fail", 0, 125),
                                                        ("latency", "fail", 1, 5001)):
@@ -1560,7 +1605,9 @@ def main(argv=None):
                                        "wrong_dispatch_refused": True, "revoked_signer_hidden": True, "authorizes_execution": False}:
                     quality_results[label] = sha256(raw).hexdigest()
             report["program_model_quality_results"] = quality_results
-            report["passed"] = (report["passed"] and counts["tests"] == 14 and counts["skipped"] == 0 and len(quality_results) == 3
+            expected_program_tests = 15 if retained_tools else 14
+            report["passed"] = (report["passed"] and counts["tests"] == expected_program_tests and counts["skipped"] == 0
+                                and len(quality_results) == 3
                                 and json.loads(command_result) == {"registered_database_and_run": True, "http_status": 201,
                                     "receipts": 2, "fenced_receipts": 1, "wrong_database_denied": True,
                                     "wrong_journal_hash_denied": True, "different_fenced_intake_denied": True,

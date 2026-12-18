@@ -201,24 +201,24 @@ def audit_transport(runtime_dir):
     return {"sslcert": str(client / "client.pem"), "sslkey": str(client / "client-key.pem")}
 
 
-def prepare_audit(conn):
+def prepare_audit(conn, *, tenant, application):
     from sova.service.schema import apply, grant_lifecycle_audit_export
 
     apply(conn)
     conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(_AUDIT_ROLE)))
     now, = conn.execute("SELECT clock_timestamp()").fetchone()
-    grant_lifecycle_audit_export(conn, _AUDIT_ROLE, tenant_id="sova-drill", application_id="orders",
+    grant_lifecycle_audit_export(conn, _AUDIT_ROLE, tenant_id=tenant, application_id=application,
                                  expires_at=now + timedelta(minutes=10))
     return now
 
 
-def append_audit(conn, record, *, tenant="sova-drill"):
+def append_audit(conn, record, *, tenant, application):
     conn.execute("""INSERT INTO sova_control.lifecycle_audit
         (tenant_id,application_id,record_id,action,actor_id,revision)
-        VALUES (%s,'orders',%s,'test_order_committed','fixture-witness',1)""", (tenant, record))
+        VALUES (%s,%s,%s,'test_order_committed','fixture-witness',1)""", (tenant, application, record))
 
 
-def seal_audit(root, dsn, tools, out, start, end, env):
+def seal_audit(root, dsn, tools, out, start, end, env, *, tenant, application):
     from sova.interfaces.lifecycle_audit import seal_snapshot
 
     age, keygen = tools
@@ -226,7 +226,7 @@ def seal_audit(root, dsn, tools, out, start, end, env):
     with (out / "audit-age.log").open("x") as log:
         subprocess.run([str(keygen), "-o", str(key)], env=env, stdout=log, stderr=log, timeout=20, check=True)
         subprocess.run([str(keygen), "-y", "-o", str(recipient), str(key)], env=env, stdout=log, stderr=log, timeout=20, check=True)
-    scope = {"tenant_id": "sova-drill", "application_id": "orders", "stream_id": "lifecycle-pitr",
+    scope = {"tenant_id": tenant, "application_id": application, "stream_id": "lifecycle-pitr",
              "window_start": start.isoformat(), "window_end": end.isoformat()}
     registration, login, sealed = (root / name for name in ("audit-registration", "audit-login", "audit.age"))
     registration.write_text(json.dumps(scope | {"max_rows": 32, "recipient_file_sha256": digest(recipient)}))
@@ -299,7 +299,7 @@ def compare_recovered_audit(root, peer, source_tls, archive, tools, env, paired_
 
 
 def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None, archive_bucket=None, paired_program=None,
-              *, orders_per_phase=1):
+              *, orders_per_phase=1, archive_scope=None):
     def run(name, *args, env=env, log_name=None):
         with (out / ((log_name or name) + ".log")).open("x") as log:
             subprocess.run([str(pg / name), *map(str, args)], timeout=40, check=True,
@@ -311,6 +311,8 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         "--username", "postgres", "--auth-local=reject", "--auth-host=reject")
     command = [sys.executable, str(Path(__file__).resolve())]
     fingerprint, password = "sova-" + uuid4().hex, token_urlsafe(36)
+    tenant, application = ((archive_scope["tenant_id"], archive_scope["application_id"])
+                           if archive_scope is not None else ("sova-drill", "orders"))
     with ExitStack() as stack:
         source, dsn, stop_source = runtime(stack, pg=pg, root=root / "source", data=data, name="sova-pitr-source",
             log=out / "source.log", env=env, replication=True, audit_role=_AUDIT_ROLE if archive_tools else None, options={
@@ -321,9 +323,9 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(SCHEMA)
             if archive_tools:
-                audit_start = prepare_audit(conn)
-                append_audit(conn, "base-audit")
-                append_audit(conn, "other-app-data", tenant="other-fixture-tenant")
+                audit_start = prepare_audit(conn, tenant=tenant, application=application)
+                append_audit(conn, "base-audit", tenant=tenant, application=application)
+                append_audit(conn, "other-app-data", tenant="other-fixture-tenant", application=application)
             conn.execute(sql.SQL("CREATE ROLE snapshot_reader REPLICATION LOGIN PASSWORD {}").format(sql.Literal(password)))
             append_orders(conn, "snapshot", "12.34", orders_per_phase)
         replication = make_conninfo(dsn, user="snapshot_reader", dbname="replication")
@@ -336,9 +338,10 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             conn.execute("SELECT pg_switch_wal()")
             append_orders(conn, "after-snapshot", "23.45", orders_per_phase)
             if archive_tools:
-                append_audit(conn, "wal-audit")
+                append_audit(conn, "wal-audit", tenant=tenant, application=application)
                 audit_end, = conn.execute("SELECT clock_timestamp()").fetchone()
-                audit = seal_audit(root, dsn, archive_tools, out, audit_start, audit_end, env)
+                audit = seal_audit(root, dsn, archive_tools, out, audit_start, audit_end, env,
+                                  tenant=tenant, application=application)
                 if paired_program is not None:
                     paired_program.enroll(audit[0], audit[3]["snapshot_sha256"])
             recovered_through, = conn.execute("SELECT clock_timestamp()").fetchone()
@@ -346,7 +349,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             segment, = conn.execute("SELECT pg_walfile_name(%s::pg_lsn)", (location,)).fetchone()
             append_orders(conn, "after-recovery-point", "34.56", orders_per_phase)
             if archive_tools:
-                append_audit(conn, "outside-point-audit")
+                append_audit(conn, "outside-point-audit", tenant=tenant, application=application)
             source_required_through_at, = conn.execute("SELECT clock_timestamp()").fetchone()
             source_rows, = conn.execute("SELECT count(*) FROM orders").fetchone()
             assert source_rows == 3 * orders_per_phase
@@ -380,7 +383,7 @@ def run_owned(root, out, pg, env, archive_tools=None, replay_store_restart=None,
             from qualification_retained_pitr import exchange
 
             retained = exchange(root, *archive_tools, env, out, restart=replay_store_restart, audit=audit[1],
-                                registered_bucket=archive_bucket)
+                                registered_bucket=archive_bucket, scope=archive_scope)
             run("pg_verifybackup", "--exit-on-error", base, log_name="pg_verifybackup-restored")
             retained["retrieved_base_verified"] = True
             if json.loads(catalog_path.read_bytes()) != catalog:

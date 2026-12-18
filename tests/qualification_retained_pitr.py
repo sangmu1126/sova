@@ -22,7 +22,7 @@ from botocore.exceptions import ClientError, ConnectionClosedError
 from sova.adapters.s3_recovery_archive import S3RecoveryArchive
 from sova.domain.contracts import ContractError
 
-_PREFIX = "recovery/sova-drill/orders/source-local"
+DEFAULT_ARCHIVE_SCOPE = {"tenant_id": "sova-drill", "application_id": "orders", "environment_id": "source-local"}
 _MEMBERS = ("base", "wal-archive", "wal-catalog.json")
 _MAX_UNPACKED = 256 * 1024**2
 
@@ -102,20 +102,35 @@ class LostPublicationResponse:
         raise ConnectionClosedError(endpoint_url="owned recovery store")
 
 
-def _operator_archive(root, bucket, writer, reader, *, sealed, pin, until):
-    from sova.interfaces.cli import main as cli
-
-    ca = root / "operator-store-ca.pem"
-    ca.write_bytes(Path(os.environ["SOVA_TEST_S3_CA_FILE"]).read_bytes())
-    ca.chmod(0o600)
-    registration = {"version": 1, "tenant_id": "sova-drill", "application_id": "orders",
-                    "environment_id": "source-local", "object_id": uuid4().hex, "sealed_sha256": pin,
+def _registration(scope, bucket, writer, reader, *, ca, pin, until):
+    return {"version": 1, **scope, "object_id": uuid4().hex, "sealed_sha256": pin,
                     "retain_until": until.isoformat(), "store": {
                         "kind": "s3-compatible", "bucket": bucket, "region": "us-east-1", "ca_sha256": _pin(ca),
                         "origin": os.environ["SOVA_TEST_S3_ENDPOINTS"].replace("https://localhost:", "https://127.0.0.1:"),
                         "reader_key_id_sha256": sha256(reader.encode()).hexdigest(),
                         "writer_key_id_sha256": sha256(writer.encode()).hexdigest(),
                     }}
+
+
+def archive_profile(scope, bucket, directory):
+    from sova.interfaces.recovery_archive import describe_archive
+    from qualification_private_files import private_file
+
+    _, writer, reader = (raw.split(":", 1)[0] for raw in (
+        os.environ["SOVA_TEST_S3_ROOT"], *os.environ["SOVA_TEST_S3_WRITERS"].split(",")))
+    registration = _registration(scope, bucket, writer, reader, ca=Path(os.environ["SOVA_TEST_S3_CA_FILE"]),
+                                 pin="0" * 64, until=datetime.now(UTC).replace(microsecond=0) + timedelta(hours=2))
+    path = private_file(directory / "planned-archive.json", json.dumps(registration))
+    return describe_archive(path, _pin(path))["archive_profile_sha256"]
+
+
+def _operator_archive(root, scope, bucket, writer, reader, *, sealed, pin, until):
+    from sova.interfaces.cli import main as cli
+
+    ca = root / "operator-store-ca.pem"
+    ca.write_bytes(Path(os.environ["SOVA_TEST_S3_CA_FILE"]).read_bytes())
+    ca.chmod(0o600)
+    registration = _registration(scope, bucket, writer, reader, ca=ca, pin=pin, until=until)
     registration_file = root / "operator-store-registration.json"
     registration_file.write_text(json.dumps(registration))
     registration_file.chmod(0o600)
@@ -153,10 +168,14 @@ def _operator_archive(root, bucket, writer, reader, *, sealed, pin, until):
     return recover
 
 
-def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_bucket=None):
+def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_bucket=None, scope=None):
     """Remove every local backup input, then recover only the locked S3 version."""
     (owner, admin), (publisher, writer), (recovery, reader) = _clients()
     bucket = registered_bucket or "sova-pitr-" + uuid4().hex[:20]
+    scope = DEFAULT_ARCHIVE_SCOPE if scope is None else scope
+    selection = {"tenant": scope["tenant_id"], "application": scope["application_id"],
+                 "environment": scope["environment_id"]}
+    readback = S3RecoveryArchive(reader, bucket, **selection)
     try:
         admin.head_bucket(Bucket=bucket)
     except ClientError as error:
@@ -165,7 +184,7 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_b
     else:
         raise RuntimeError("A recovery drill requires a fresh bucket on the owned fixture store")
     admin.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
-    resource = f"arn:aws:s3:::{bucket}/{_PREFIX}/*"
+    resource = f"arn:aws:s3:::{bucket}/{readback.prefix}*"
     permission = ((publisher, ["s3:PutObject", "s3:PutObjectRetention"]),
                   (recovery, ["s3:GetObjectVersion", "s3:GetObjectRetention"]))
     admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps({
@@ -173,11 +192,10 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_b
             {"Effect": "Allow", "Principal": {"AWS": access}, "Action": actions, "Resource": resource}
             for access, actions in permission] + [{
                 "Effect": "Allow", "Principal": {"AWS": recovery}, "Action": ["s3:ListBucketVersions"],
-                "Resource": f"arn:aws:s3:::{bucket}", "Condition": {"StringLike": {"s3:prefix": f"{_PREFIX}/*"}},
+                "Resource": f"arn:aws:s3:::{bucket}", "Condition": {"StringLike": {"s3:prefix": f"{readback.prefix}*"}},
             }]}))
     detach = LostPublicationResponse(writer)
-    archive = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
-                                environment="source-local", writer=detach)
+    archive = S3RecoveryArchive(reader, bucket, **selection, writer=detach)
     identifier = uuid4().hex
     bundle, sealed, recovered_sealed = (root / name for name in ("base.tar.gz", "base.age", "restore.age"))
     recipient, identity, wrong = (root / name for name in ("recipient", "offline-identity", "wrong-identity"))
@@ -210,11 +228,12 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_b
         _denied(lambda: admin.delete_object(**version))
         _denied(lambda: admin.put_object_retention(**version, Retention={"Mode": "COMPLIANCE",
                 "RetainUntilDate": datetime.now(UTC) + timedelta(minutes=45)}))
-        recover_via_command = _operator_archive(root, bucket, publisher, recovery, sealed=sealed, pin=expected_sealed, until=until)
+        recover_via_command = _operator_archive(root, scope, bucket, publisher, recovery,
+                                                sealed=sealed, pin=expected_sealed, until=until)
         if audit is not None:
             audit_store = root / "audit-store"
             audit_store.mkdir(mode=0o700)
-            recover_audit = _operator_archive(audit_store, bucket, publisher, recovery, sealed=audit,
+            recover_audit = _operator_archive(audit_store, scope, bucket, publisher, recovery, sealed=audit,
                                               pin=_pin(audit), until=until)
             audit.unlink()
         restore_started = datetime.now(UTC)
@@ -236,8 +255,6 @@ def exchange(root, age, keygen, env, out, restart=None, audit=None, registered_b
                 raise RuntimeError("Audit and database backup recoveries used different archive profiles")
             audit_file.rename(audit)
 
-        readback = S3RecoveryArchive(reader, bucket, tenant="sova-drill", application="orders",
-                                     environment="source-local")
         for backup_id, invalid in ((uuid4().hex, receipt), (identifier, replace(receipt, sealed_sha256="0" * 64)),
                                    (identifier, replace(receipt, retained_until=datetime.now(UTC) - timedelta(seconds=1)))):
             try:
