@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Callable
 
+from sova.application.operation_timing import observe_duration
 from sova.domain.contracts import (
     ContractError,
     EffectCommand,
@@ -34,11 +35,15 @@ class EffectExecutor:
         authorize: Callable[[EffectCommand, ExecutionPermit, datetime, bool], None],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         before_dispatch: Callable[[EffectCommand], None] | None = None,
+        operation_timing: Callable[[str, str, int, int], None] | None = None,
     ):
         if before_dispatch is not None and not callable(before_dispatch):
             raise ContractError("Dispatch guard must be callable")
+        if operation_timing is not None and not callable(operation_timing):
+            raise ContractError("Operation timing observer must be callable")
         self.journal, self.authorize, self.clock = journal, authorize, clock
         self.before_dispatch = before_dispatch
+        self.operation_timing = operation_timing
 
     def check(
         self,
@@ -82,23 +87,27 @@ class EffectExecutor:
     def execute(
         self, command: EffectCommand, permit: ExecutionPermit, adapter: EffectAdapter
     ) -> EffectRecord:
-        self.check(command, permit, adapter)
-        record = self.journal.reserve(command)
+        with observe_duration(self.operation_timing, command.action, "authorize_reservation"):
+            self.check(command, permit, adapter)
+        with observe_duration(self.operation_timing, command.action, "reserve_effect"):
+            record = self.journal.reserve(command)
         if record.status == EffectStatus.APPLIED:
             return record  # Historical receipt, not a fresh health claim.
         if record.status != EffectStatus.PREPARED:
             raise UncertainEffect(
                 "Existing effect cannot be replayed; inspect its record"
             )
-        record = self.journal.transition(
-            command,
-            record.revision,
-            EffectStatus.PREPARED,
-            EffectStatus.IN_FLIGHT,
-        )
+        with observe_duration(self.operation_timing, command.action, "claim_effect"):
+            record = self.journal.transition(
+                command,
+                record.revision,
+                EffectStatus.PREPARED,
+                EffectStatus.IN_FLIGHT,
+            )
         # Recheck expiry/holds after durable claim and immediately before apply.
         try:
-            self.check(command, permit, adapter, dispatching=True)
+            with observe_duration(self.operation_timing, command.action, "authorize_dispatch"):
+                self.check(command, permit, adapter, dispatching=True)
         except Exception:
             self.journal.transition(
                 command,
@@ -108,8 +117,10 @@ class EffectExecutor:
             )
             raise
         try:
-            adapter.apply(command)
-            observation = self._observe(command, adapter)
+            with observe_duration(self.operation_timing, command.action, "apply_adapter"):
+                adapter.apply(command)
+            with observe_duration(self.operation_timing, command.action, "read_adapter"):
+                observation = self._observe(command, adapter)
         except Exception as error:
             self.journal.transition(
                 command,
@@ -120,13 +131,14 @@ class EffectExecutor:
             raise UncertainEffect(
                 "External effect requires read-only reconciliation"
             ) from error
-        record = self.journal.transition(
-            command,
-            record.revision,
-            EffectStatus.IN_FLIGHT,
-            observation.status,
-            observation,
-        )
+        with observe_duration(self.operation_timing, command.action, "settle_effect"):
+            record = self.journal.transition(
+                command,
+                record.revision,
+                EffectStatus.IN_FLIGHT,
+                observation.status,
+                observation,
+            )
         if record.status != EffectStatus.APPLIED:
             raise UncertainEffect("Readback did not confirm the requested state")
         return record

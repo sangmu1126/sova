@@ -898,7 +898,8 @@ def main(argv=None):
             selector += " or test_retained_restore_is_required_by_the_actual_handoff"
     elif args.suite == "cutover-budget":
         tests = ("tests/integration/test_service_worker.py", "tests/integration/test_cutover_timing_postgres.py")
-        selector = "pause_budget or durable_pause_start or test_real_timing_is_plan_bound"
+        selector = ("pause_budget or durable_pause_start or test_real_timing_is_plan_bound "
+                    "or test_a_worker_takes_an_admitted_handoff_to_completion")
     elif args.suite == "subscription":
         tests, selector = ("tests/integration/test_postgres_subscription_catalog.py",), None
     elif args.suite == "scanned-runtime":
@@ -2082,6 +2083,7 @@ def main(argv=None):
                 from sova.qualification.client_completion import matches_offer_schedule
 
                 report["postgres_final_changes_phases"] = proof["postgres_final_changes_phases"]
+                report["control_operation_timings"] = proof["control_operation_timings"]
                 receipt = (output / "intake-program-signed-receipt.json").read_bytes()
                 private_report = (output / "intake-program-client-report.json").read_bytes()
                 signed = json.loads(receipt)

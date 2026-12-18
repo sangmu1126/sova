@@ -321,12 +321,25 @@ def worker(h, owner, **extra):
 def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now, business,
                                                           tmp_path):
     h = admitted(postgres_database, now, business, witness_dir=tmp_path)
-    w = worker(h, "worker-a")
+    timings = []
+
+    def observe(action, phase, start, elapsed):
+        timings.append((action, phase, start, elapsed))
+        if phase == "settle_effect":
+            raise RuntimeError("The diagnostic receiver is unavailable")
+
+    w = worker(h, "worker-a", operation_timing=observe)
     assert (h["app"], h["unit"]) in w.open_units(h["tenant"])
     record = w.drive(h["tenant"], h["app"], h["unit"])
     assert record.state == HandoffState.HANDOFF_COMPLETE, (record.reason, record.held_from)
     assert h["route"].get() == business["names"]["tgt"]
     assert (h["app"], h["unit"]) not in w.open_units(h["tenant"])  # done: nothing to take
+    assert [phase for action, phase, _, _ in timings
+            if action == "verify_final_state" and phase != "measure_and_publish_step_evidence"] == [
+        "renew_lease", "issue_command", "authorize_reservation", "reserve_effect", "claim_effect",
+        "authorize_dispatch", "apply_adapter", "read_adapter", "settle_effect", "advance_authority",
+    ]
+    assert all(start > 0 and elapsed > 0 for _, _, start, elapsed in timings)
 
 
 @pytest.mark.parametrize("scenario", ["approved", "outside", "revoked"])

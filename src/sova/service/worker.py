@@ -41,6 +41,7 @@ from sova.application.execution_recovery import ExecutionRecovery
 from sova.application.handoff_coordinator import (
     _BLOCKED, CUTOVER_PROTECTION_STEPS, PlacementEvidencePending, ProtectionBlocked, activation_budget_failure,
 )
+from sova.application.operation_timing import observe_duration
 from sova.domain.contracts import ContractError, EffectStatus, ExecutionPermit, digest, identifier
 from sova.domain.placement import PLACEMENT_VERIFIER
 from sova.domain.handoff_authority import HandoffState
@@ -112,9 +113,11 @@ def permit_for(command):
 
 class HandoffWorker:
     def __init__(self, connect, *, settings, catalog, signer, clock, owner_id=None,
-                 quiescence=None, lease_seconds=120, max_step_seconds=600):
+                 quiescence=None, lease_seconds=120, max_step_seconds=600, operation_timing=None):
         if not isinstance(catalog, AdapterCatalog):
             raise ContractError("An adapter catalog is required")
+        if operation_timing is not None and not callable(operation_timing):
+            raise ContractError("Operation timing observer must be callable")
         self.connect, self.settings, self.catalog = connect, settings, catalog
         self.signer, self.clock = signer, clock
         self.owner_id = identifier(owner_id or "worker-" + uuid4().hex[:12], "owner_id")
@@ -122,6 +125,7 @@ class HandoffWorker:
         if not lease_seconds < max_step_seconds:
             raise ContractError("A step may run longer than one lease, not shorter")
         self.max_step_seconds = max_step_seconds
+        self.operation_timing = operation_timing
         self.plane = ControlPlane(connect, settings=settings, clock=clock)
         self.stopping = threading.Event()
         self.progressed = time.monotonic()  # last poll or step boundary (liveness)
@@ -232,7 +236,7 @@ class HandoffWorker:
         journal = PostgresEffectJournal(ownership, lease)
         return journal, EffectExecutor(
             journal, authorize=journal.authorize, clock=self.clock,
-            before_dispatch=dispatch_guard,
+            before_dispatch=dispatch_guard, operation_timing=self.operation_timing,
         )
 
     def _lease(self, ownership, lifecycle, tenant, application_id, operation, coordinator,
@@ -288,7 +292,8 @@ class HandoffWorker:
             if record.state in _BLOCKED or record.next_operation >= len(doc["operations"]):
                 return record
             op = doc["operations"][record.next_operation]
-            lease = ownership.renew(lease, lease_seconds=self.lease_seconds)
+            with observe_duration(self.operation_timing, op["kind"], "renew_lease"):
+                lease = ownership.renew(lease, lease_seconds=self.lease_seconds)
             with LeaseKeeper(heartbeat, lease, lease_seconds=self.lease_seconds,
                              max_seconds=self.max_step_seconds):
                 record, recovered, execution, done = self._step(
@@ -330,13 +335,15 @@ class HandoffWorker:
             if execution is None:
                 execution = self.catalog.build(tenant, application_id,
                                                op["adapter"]["adapter_id"], revision)
-            command = coordinator.next_command(revision, plan, operation_id=operation,
-                                               epoch=lease.epoch)
+            with observe_duration(self.operation_timing, op["kind"], "issue_command"):
+                command = coordinator.next_command(revision, plan, operation_id=operation,
+                                                   epoch=lease.epoch)
             if op["kind"] in CUTOVER_PROTECTION_STEPS:
                 # Before reserving the step, absent evidence may still be supplied.
                 # The dispatch guard checks it again after the durable claim.
-                coordinator.require_protection(doc)
-                coordinator.require_program_evidence(doc, op["kind"])
+                with observe_duration(self.operation_timing, op["kind"], "reservation_protection"):
+                    coordinator.require_protection(doc)
+                    coordinator.require_program_evidence(doc, op["kind"])
             try:
                 effect = engine.execute(command, permit_for(command), execution.adapter)
             except ProtectionBlocked:
@@ -354,20 +361,24 @@ class HandoffWorker:
             adapter_op = next(o for o in doc["operations"] if o["adapter"])
             execution = self.catalog.build(tenant, application_id,
                                            adapter_op["adapter"]["adapter_id"], revision)
-        times = None
-        for obligation in measure_at_step:
-            if obligation["kind"] == "measured_budget" and times is None:
-                times = self._confirmed_budget_times(lifecycle, plan)
-            passed, observation = execution.measure(obligation, times if times is not None else {})
-            self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
+        if measure_at_step:
+            with observe_duration(self.operation_timing, op["kind"], "measure_and_publish_step_evidence"):
+                times = None
+                for obligation in measure_at_step:
+                    if obligation["kind"] == "measured_budget" and times is None:
+                        times = self._confirmed_budget_times(lifecycle, plan)
+                    passed, observation = execution.measure(obligation, times if times is not None else {})
+                    self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
         if op["kind"] == "record_activation_intent":
-            held = coordinator.hold_if_activation_budget_expired(
-                revision, plan, actor_id=self.owner_id, **self._current_write_window(lifecycle, plan),
-            )
+            with observe_duration(self.operation_timing, op["kind"], "evaluate_activation_budget"):
+                held = coordinator.hold_if_activation_budget_expired(
+                    revision, plan, actor_id=self.owner_id, **self._current_write_window(lifecycle, plan),
+                )
             if held is not None:
                 return held, recovered, execution, True
         try:
-            record = coordinator.advance_from_ledger(revision, plan, effect=effect, actor_id=self.owner_id)
+            with observe_duration(self.operation_timing, op["kind"], "advance_authority"):
+                record = coordinator.advance_from_ledger(revision, plan, effect=effect, actor_id=self.owner_id)
         except PlacementEvidencePending:
             # The prior effect stays in the journal. The next pass reuses readback.
             return record, recovered, execution, True

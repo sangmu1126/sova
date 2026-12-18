@@ -10,6 +10,7 @@ import re
 import ssl
 import subprocess
 import sys
+from time import monotonic_ns
 from uuid import uuid4
 
 import httpx
@@ -26,6 +27,7 @@ from sova.adapters.postgres_evidence_observations import observation_text
 from sova.adapters.postgres_effects import read_confirmed_handoff_steps, read_handoff_pause_start
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.application.handoff_coordinator import ProtectionBlocked
+from sova.application.operation_timing import observe_duration
 from sova.domain.evidence import EvidenceRecord, Gate, VerificationResult
 from sova.domain.handoff_authority import HandoffState
 from sova.domain.migration_program import CLIENT_COMPLETION_VERIFIER
@@ -37,9 +39,15 @@ from sova.service.control_plane import Role
 
 def prepare_intake_program(postgres_database, business, witness_dir, profile, budgets):
     final_changes_timings = []
+    control_operation_timings = []
+    timeline_start = monotonic_ns()
 
     def record_phase(phase, elapsed_ns):
         final_changes_timings.append({"phase": phase, "elapsed_ns": elapsed_ns})
+
+    def record_control(action, phase, start_ns, elapsed_ns):
+        control_operation_timings.append({"action": action, "phase": phase,
+                                          "start_offset_ns": start_ns - timeline_start, "elapsed_ns": elapsed_ns})
 
     handoff = admitted(
         postgres_database, datetime.now(UTC) - timedelta(seconds=1), business, witness_dir=witness_dir,
@@ -48,7 +56,8 @@ def prepare_intake_program(postgres_database, business, witness_dir, profile, bu
         client_completion_budget_ms=budgets["max_client_completion_wait_ms"],
         final_changes_timing=record_phase,
     )
-    return handoff | {"final_changes_timings": final_changes_timings}
+    return handoff | {"final_changes_timings": final_changes_timings,
+                      "control_operation_timings": control_operation_timings, "record_control_timing": record_control}
 
 
 def allow_intake_witness(admin_dsn, role):
@@ -108,17 +117,22 @@ def capture_held_intake(handoff, record):
 
 
 def route_intake_program(handoff, registration, *, wait_for_fenced_order):
-    runner = worker(handoff, "sustained-intake-worker")
+    timing_observer = handoff["record_control_timing"]
+    runner = worker(handoff, "sustained-intake-worker", operation_timing=timing_observer)
 
     def advance_until_evidence_needed(stage):
         try:
-            record = runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
+            with observe_duration(timing_observer, stage, "drive_worker"):
+                record = runner.drive(handoff["tenant"], handoff["app"], handoff["unit"])
         except ProtectionBlocked as error:
             assert "observations are incomplete" in str(error)
             return
         state = str(record.state) if record is not None else "no_execution_lease"
         if record is not None and record.state == HandoffState.SAFE_HOLD:
-            timing = capture_held_intake(handoff, record) | {"postgres_final_changes_phases": handoff["final_changes_timings"]}
+            timing = capture_held_intake(handoff, record) | {
+                "postgres_final_changes_phases": handoff["final_changes_timings"],
+                "control_operation_timings": handoff["control_operation_timings"],
+            }
             if (pool := handoff.get("business_admin_pool")) is not None:
                 timing["handoff_admin_connections_opened"] = pool.opened
             if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
@@ -127,15 +141,19 @@ def route_intake_program(handoff, registration, *, wait_for_fenced_order):
             pytest.fail(f"Intake cutover held at {stage}: {timing['action']}")
         pytest.fail(f"Expected the independently signed evidence gate at {stage}. Worker returned {state}")
 
-    publish_program_proofs(handoff, include=lambda ob: ob.due_gate <= Gate.PROTECTION)
+    with observe_duration(timing_observer, "before_pause", "publish_protection_evidence"):
+        publish_program_proofs(handoff, include=lambda ob: ob.due_gate <= Gate.PROTECTION)
     advance_until_evidence_needed("before_activation")
 
-    wait_for_fenced_order()
+    with observe_duration(timing_observer, "before_activation", "wait_for_fenced_order"):
+        wait_for_fenced_order()
     folder, arguments, _, _ = registration
     witness = folder / "fenced.json"
-    captured = _receipt_command("capture-fenced-intake", *arguments, "--output", witness)
+    with observe_duration(timing_observer, "before_activation", "capture_fenced_witness"):
+        captured = _receipt_command("capture-fenced-intake", *arguments, "--output", witness)
     assert json.loads(witness.read_bytes())["admissions"], "The independent reader must see an intake receipt before activation"
-    publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.PREFLIGHT)
+    with observe_duration(timing_observer, "before_activation", "publish_preflight_evidence"):
+        publish_program_proofs(handoff, include=lambda ob: ob.due_gate == Gate.PREFLIGHT)
     advance_until_evidence_needed("before_stabilization")
     return runner, witness, captured["fenced_witness_sha256"]
 

@@ -1685,6 +1685,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             from qualification_intake_program import sign_intake_program
 
             summary["postgres_final_changes_phases"] = handoff["final_changes_timings"]
+            summary["control_operation_timings"] = handoff["control_operation_timings"]
             journals = tuple(events_dir / f"client-{shard}.sqlite" for shard in range(client_count))
             try:
                 signed = sign_intake_program(handoff, cutover_result, registration=registration, journals=journals,
