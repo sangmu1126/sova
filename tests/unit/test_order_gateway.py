@@ -294,3 +294,50 @@ def test_intake_only_waits_within_the_queue_budget_and_never_writes_after_timeou
             assert written == ["active", "next"]
 
     asyncio.run(exercise())
+
+
+def test_expired_intake_is_refused_when_its_slot_wakes_before_the_timeout_callback(monkeypatch):
+    monkeypatch.setattr(gateway, "INTAKE_ACTIVE_ADMISSIONS", 1)
+    written = []
+    intake = PostgresOrderIntake(lambda: None, tenant="tenant", run="trial")
+
+    def persist(intent):
+        written.append(intent.idempotency_key)
+        return {"acceptance_id": "a" * 32, "state": "accepted"}
+
+    monkeypatch.setattr(intake, "accept", persist)
+    app = gateway.order_gateway(intake=intake, client_token=TOKEN, client_customer="customer",
+                                tenant="tenant", run="trial")
+
+    async def exercise():
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://test",
+        ) as client:
+            loop = asyncio.get_running_loop()
+            read_time = loop.time
+            elapsed = 0.0
+            monkeypatch.setattr(loop, "time", lambda: read_time() + elapsed)
+            admissions = app.state.intake_admissions
+            acquire = admissions.acquire
+            await acquire()
+
+            def release_after_deadline():
+                nonlocal elapsed
+                elapsed += gateway.INTAKE_QUEUE_WAIT_SECONDS + 0.1
+                admissions.release()
+
+            async def acquire_after_deadline():
+                loop.call_soon(release_after_deadline)
+                return await acquire()
+
+            with monkeypatch.context() as delayed:
+                delayed.setattr(admissions, "acquire", acquire_after_deadline)
+                expired = await client.post("/order-intake", json=ORDER, headers=HEADERS)
+            assert expired.status_code == 503 and expired.headers["retry-after"] == "1"
+            assert expired.json()["error"] == "order intake wait exceeded"
+            assert written == []
+            next_headers = HEADERS | {"idempotency-key": "next"}
+            response = await client.post("/order-intake", json=ORDER, headers=next_headers)
+            assert response.status_code == 202 and written == ["next"]
+
+    asyncio.run(exercise())

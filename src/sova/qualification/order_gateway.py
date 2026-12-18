@@ -203,12 +203,17 @@ def order_gateway(origin=None, *, ca_file=None, bearer_token=None, tenant, run, 
                 return result(503, body={"error": "order intake capacity reached"})
             try:
                 async with app.state.intake_queue:
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + INTAKE_QUEUE_WAIT_SECONDS
                     try:
-                        async with asyncio.timeout(INTAKE_QUEUE_WAIT_SECONDS):
+                        async with asyncio.timeout_at(deadline):
                             await app.state.intake_admissions.acquire()
                     except TimeoutError:
                         return result(503, body={"error": "order intake wait exceeded"})
                     try:
+                        # A slot can wake this task before an overdue timer callback runs.
+                        if loop.time() >= deadline:
+                            return result(503, body={"error": "order intake wait exceeded"})
                         row = await run_in_threadpool(intake.accept, intent)
                     finally:
                         app.state.intake_admissions.release()
