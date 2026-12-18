@@ -1,0 +1,35 @@
+{
+  "artifact_sha256": {
+    "durable-order-independent-arrivals.json": "b60b0b453cb4f059a3188dcc1567811b52833a6bbb3d82bf22eb8183c59f12a5",
+    "intake-client-evidence.json": "a74fbecae9631f4fadb74ff98e5580116331dcf672a7857eb078dcaaa0661c5f",
+    "intake-program-client-report.json": "8d44e292eb20d9e9aedf165e4e52d51ebcaba24be838238e67b71c2ae71e2ae3",
+    "intake-program-signed-receipt.json": "da6a1724d391ca683de7414e62491600568d733afb2447cef8e748f33025db81",
+    "results.xml": "47d948d24ba1bd121613233df01dd616fc5189dcd4fdb2c91c77bf7e078ac863",
+    "run.json": "c23fc03105b1f6040c8ae454e33626bd25f49a6915f8b2914dfd805690cd119f"
+  },
+  "cleanup": {
+    "cloud_resources_created": false,
+    "database_files_removed": true,
+    "dispatcher_processes_removed": true,
+    "intake_gateway_removed": true
+  },
+  "data_integrity": "SATISFIED",
+  "late_first_uploads": 1,
+  "max_first_upload_ms": 70.033334,
+  "native_runtime": "owned local TLS PostgreSQL and HTTPS services",
+  "orders_confirmed": 1440,
+  "orders_initially_accepted": 1440,
+  "qualification_issued": false,
+  "signed_result": "fail",
+  "signed_run_state": "incomplete",
+  "source_commit": "4782fec8a0c16af455a52418269781a0f9189d5b",
+  "status_query_failures": 0,
+  "submission_retries": 0,
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 21
+  },
+  "write_admission_pause_upper_bound_ms": 1297
+}
