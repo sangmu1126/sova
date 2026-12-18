@@ -20,7 +20,10 @@ reported as observed (``ssl`` on the server), not assumed.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from functools import partial
 import hashlib
+from threading import Lock
 
 import psycopg
 from psycopg import sql
@@ -56,13 +59,13 @@ class PostgresHandoffProbes:
         except psycopg.OperationalError:
             return False
 
-    def _attempt_write(self, which, role):
+    def _attempt_write(self, which, role, *, write_lock=None):
         database = self._db(which)
         connected = False
         try:
             with self.connect_as(database, role) as conn:
                 connected = True
-                with conn.transaction(force_rollback=True):
+                with write_lock if write_lock is not None else nullcontext(), conn.transaction(force_rollback=True):
                     conn.execute(self.probe_insert)
             return True, "write_accepted"
         except psycopg.errors.InsufficientPrivilege:
@@ -100,8 +103,19 @@ class PostgresHandoffProbes:
                            "can_log_in": can_login, "can_connect": can_connect, "open_sessions": sessions}
         return views
 
+    def _writer_attempts(self, which):
+        if len(self.writer_roles) == 1:
+            role, = self.writer_roles
+            return {role: self._attempt_write(which, role)}
+
+        # Establish independent authenticated sessions concurrently. If a fence
+        # is ineffective, keep probe SQL and its rollback serialized.
+        attempt = partial(self._attempt_write, which, write_lock=Lock())
+        with ThreadPoolExecutor(max_workers=min(4, len(self.writer_roles))) as observers:
+            return dict(zip(self.writer_roles, observers.map(attempt, self.writer_roles), strict=True))
+
     def write_denied(self, which):
-        attempts = {role: self._attempt_write(which, role) for role in self.writer_roles}
+        attempts = self._writer_attempts(which)
         decidable = tuple(role for role, (_, attempt) in attempts.items() if not attempt.startswith("undecided"))
         try:
             # A catalog read establishes reachability and the role's grants
