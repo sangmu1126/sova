@@ -25,6 +25,7 @@ from sova.qualification.requests import MAX_STATUS_IDS, OrderIntent, RequestJour
 
 
 FIRST_ATTEMPT_EVENTS = {
+    "sova.writer_transport.entered": "writer_transport_entered",
     "connection.connect_tcp.started": "tcp_started",
     "connection.connect_tcp.complete": "tcp_complete",
     "connection.start_tls.started": "tls_started",
@@ -62,6 +63,13 @@ def retain_missed_uploads(timings, interval_ms):
 
 def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
+
+
+class MeasuredWriterTransport(httpx.AsyncHTTPTransport):
+    async def handle_async_request(self, request):
+        if trace := request.extensions.get("trace"):
+            await trace("sova.writer_transport.entered", {})
+        return await super().handle_async_request(request)
 
 
 @dataclass(slots=True)
@@ -311,9 +319,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         raise ValueError("Extended writer keep-alive requires a prewarmed writer pool and a 5 to 60 second bound")
     writer_limits = httpx.Limits(max_connections=writer_connection_limit,
                                  max_keepalive_connections=writer_connection_limit, keepalive_expiry=writer_keepalive_seconds)
+    writer_transport = {}
+    if edge_protocol is not None:
+        writer_transport["transport"] = MeasuredWriterTransport(
+            verify=tls, trust_env=False, limits=writer_limits, http2=edge_protocol == "http2",
+        )
     async with (
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3, limits=writer_limits,
-                          http2=edge_protocol == "http2") as writer,
+                          http2=edge_protocol == "http2", **writer_transport) as writer,
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=8 // client_count)) as reader,
     ):
@@ -530,6 +543,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             body_started = first_attempt_events.get("body_started")
             tcp_at = first_attempt_events.get("tcp_started")
             transport_start = tcp_at if tcp_at is not None else headers_at
+            writer_transport_entered = first_attempt_events.get("writer_transport_entered")
             timing = {
                 **dispatch_observation,
                 "offered_slot": number,
@@ -563,6 +577,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_upload_client_call_to_transport_ms": elapsed_ms(writer_called_at, transport_start),
                 "first_upload_writer_slot_wait_ms": elapsed_ms(writer_called_at, writer_slot_acquired_at),
                 "first_upload_writer_slot_to_transport_ms": elapsed_ms(writer_slot_acquired_at, transport_start),
+                "first_upload_writer_slot_to_transport_entry_ms": elapsed_ms(writer_slot_acquired_at, writer_transport_entered),
+                "first_upload_transport_entry_to_wire_start_ms": elapsed_ms(writer_transport_entered, transport_start),
                 "first_upload_writer_initial_slot_holders": len(initial_slot_holders) if writer_slots is not None else None,
                 "first_upload_writer_initial_holder_overlap_ms": initial_holder_overlap_ms,
                 "first_upload_tcp_ms": elapsed_ms(tcp_at, first_attempt_events.get("tcp_complete")),

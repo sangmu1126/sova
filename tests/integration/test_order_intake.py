@@ -1501,6 +1501,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("http_client_to_transport", "first_upload_client_call_to_transport_ms", timings),
         ("writer_slot_wait", "first_upload_writer_slot_wait_ms", timings),
         ("writer_slot_to_transport", "first_upload_writer_slot_to_transport_ms", timings),
+        ("writer_slot_to_transport_entry", "first_upload_writer_slot_to_transport_entry_ms", timings),
+        ("transport_entry_to_wire_start", "first_upload_transport_entry_to_wire_start_ms", timings),
         ("writer_initial_holder_overlap", "first_upload_writer_initial_holder_overlap_ms", timings),
         ("tcp_connect", "first_upload_tcp_ms", timings),
         ("tls_handshake", "first_upload_tls_ms", timings),
@@ -1543,6 +1545,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
             "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
             "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
+            "first_upload_writer_slot_to_transport_entry_ms", "first_upload_transport_entry_to_wire_start_ms",
             "first_upload_writer_initial_slot_holders", "first_upload_writer_initial_holder_overlap_ms",
             "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
             "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
@@ -1715,6 +1718,11 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             segments = ("first_upload_http_headers_ms", "first_upload_http_body_gap_ms", "first_upload_http_body_ms")
             assert all(timing[segment] is not None for segment in segments)
             assert abs(sum(timing[segment] for segment in segments) - timing["first_upload_http_send_ms"]) <= .001
+            if edge_protocol is not None:
+                before = timing["first_upload_writer_slot_to_transport_entry_ms"]
+                inside = timing["first_upload_transport_entry_to_wire_start_ms"]
+                assert before is not None and inside is not None
+                assert abs(before + inside - timing["first_upload_writer_slot_to_transport_ms"]) <= .001
     tls_handshakes = stages["tls_handshake"]["samples"]
     assert tls_handshakes <= stages["tcp_connect"]["samples"]
     assert tls_handshakes or prewarm_writers

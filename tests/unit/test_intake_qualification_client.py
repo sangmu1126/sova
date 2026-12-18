@@ -202,6 +202,33 @@ def test_offered_slots_use_absolute_shard_times_while_first_request_is_pending(d
     asyncio.run(exercise())
 
 
+def test_writer_transport_times_the_first_request_without_changing_its_exchange(monkeypatch):
+    async def exercise():
+        boundaries = []
+        request = httpx.Request("POST", "https://test.invalid/order-intake")
+        response = httpx.Response(202)
+
+        async def trace(event, _details):
+            boundaries.append(event)
+
+        async def send(_transport, incoming):
+            assert incoming is request
+            boundaries.append("wire")
+            return response
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+        async with intake_client.MeasuredWriterTransport(trust_env=False) as transport:
+            request.extensions["trace"] = trace
+            assert await transport.handle_async_request(request) is response
+            assert boundaries == ["sova.writer_transport.entered", "wire"]
+
+            request.extensions.clear()
+            assert await transport.handle_async_request(request) is response
+            assert boundaries == ["sova.writer_transport.entered", "wire", "wire"]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("fresh_connections", [True, False])
 def test_writer_pool_keeps_each_probe_open_and_requires_distinct_tls_before_offering(monkeypatch, fresh_connections):
     active = 0
