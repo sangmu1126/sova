@@ -38,7 +38,7 @@ import hashlib
 import logging
 import time
 
-from psycopg import sql
+from psycopg import Pipeline, sql
 from psycopg.conninfo import conninfo_to_dict
 
 from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
@@ -102,7 +102,10 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         return sorted(n for n in names if not found.get(n, False))
 
     def _read_publication(self, conn):
-        row = conn.execute(
+        return self._registered_publication(self._publication_rows(conn).fetchone())
+
+    def _publication_rows(self, conn):
+        return conn.execute(
             """SELECT NOT p.puballtables AND NOT p.pubviaroot
                       AND p.pubinsert AND p.pubupdate AND p.pubdelete AND p.pubtruncate
                       AND NOT EXISTS (SELECT FROM pg_catalog.pg_publication_namespace n WHERE n.pnpubid=p.oid)
@@ -114,7 +117,9 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                             FROM pg_catalog.pg_publication_tables t WHERE t.pubname=p.pubname)
                FROM pg_catalog.pg_publication p WHERE p.pubname=%s""",
             (self.name,),
-        ).fetchone()
+        )
+
+    def _registered_publication(self, row):
         if row is None:
             return None
         tables = sorted(table for table, _ in self.tables)
@@ -131,10 +136,15 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             return self._read_slot(conn)
 
     def _read_slot(self, conn):
-        row = conn.execute(
+        return self._registered_slot(self._slot_rows(conn).fetchone())
+
+    def _slot_rows(self, conn):
+        return conn.execute(
             "SELECT active, slot_type, plugin, database, temporary, wal_status, safe_wal_size "
             "FROM pg_catalog.pg_replication_slots "
-            "WHERE slot_name=%s", (self.name,)).fetchone()
+            "WHERE slot_name=%s", (self.name,))
+
+    def _registered_slot(self, row):
         if row is None:
             return None
         if row[1:5] != ("logical", "pgoutput", self.source_db, False):
@@ -143,7 +153,16 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
 
     def _source_replication_state(self):
         with self.connect(self.source_db) as conn:
-            return self._read_publication(conn), self._read_slot(conn)
+            return self._read_source_replication_state(conn)
+
+    def _read_source_replication_state(self, conn, *, verify_reader=False):
+        with conn.pipeline() if Pipeline.is_supported() else nullcontext():
+            reader = self._source_reader_rows(conn) if verify_reader and self.replication_reader is not None else None
+            publication = self._publication_rows(conn)
+            slot = self._slot_rows(conn)
+        if reader is not None:
+            self._require_registered_reader(reader.fetchone())
+        return self._registered_publication(publication.fetchone()), self._registered_slot(slot.fetchone())
 
     def _subscription(self):
         with self.connect(self.target_db) as conn:
@@ -191,11 +210,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                 "subscription": subscription is not None}
 
     # -- start_sync --------------------------------------------------------------
-    def _verify_source_reader(self, source=None):
+    def _verify_source_reader(self):
         if self.replication_reader is None:
             return
-        with (self.connect(self.source_db) if source is None else nullcontext(source)) as conn:
-            reader = conn.execute(
+        with self.connect(self.source_db) as conn:
+            self._require_registered_reader(self._source_reader_rows(conn).fetchone())
+
+    def _source_reader_rows(self, conn):
+        return conn.execute(
                 """SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
                           AND r.oid<>d.datdba,
                           EXISTS (SELECT FROM pg_catalog.aclexplode(d.datacl) acl
@@ -225,11 +247,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
                    WHERE r.rolname=%(reader)s AND d.datname=pg_catalog.current_database()""",
                 {"reader": self.replication_reader, "writers": list(self.writer_roles),
                  "tables": [table for table, _ in self.tables]},
-            ).fetchone()
-            if reader is None or reader[1] is not True:
-                raise ContractError("Replication reader requires explicit CONNECT on the source database")
-            if not (reader[0] and reader[2]):
-                raise ContractError("Replication reader must be read-only on the registered workload")
+        )
+
+    @staticmethod
+    def _require_registered_reader(reader):
+        if reader is None or reader[1] is not True:
+            raise ContractError("Replication reader requires explicit CONNECT on the source database")
+        if not (reader[0] and reader[2]):
+            raise ContractError("Replication reader must be read-only on the registered workload")
 
     def _pause_admission(self):
         self._verify_source_reader()
@@ -334,8 +359,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         # Autocommit makes each slot poll observe current progress.
         with self._autocommit("source") as source:
             with self._measure_final_changes("replication_registration"):
-                self._verify_source_reader(source)
-                publication, slot = self._read_publication(source), self._read_slot(source)
+                publication, slot = self._read_source_replication_state(source, verify_reader=True)
                 subscription = self._subscription()
             enabled = subscription is not None and subscription["enabled"]
             if enabled:
@@ -368,14 +392,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
         name = sql.Identifier(self.name)
         with self._autocommit("source") as source:
-            self._read_publication(source)
-            self._read_slot(source)
+            self._read_source_replication_state(source)
             with self._autocommit("target") as target:
                 if self._read_subscription(target) is not None:
-                    target.execute(sql.SQL("ALTER SUBSCRIPTION {} DISABLE").format(name))
-                    # Detach the slot before dropping the subscription so this
-                    # session does not open an unregistered publisher connection.
-                    target.execute(sql.SQL("ALTER SUBSCRIPTION {} SET (slot_name = NONE)").format(name))
+                    # Commit disable and detach together, before the separate DROP.
+                    # The target must never drop the publisher's slot implicitly.
+                    target.execute(sql.SQL(
+                        "ALTER SUBSCRIPTION {name} DISABLE; ALTER SUBSCRIPTION {name} SET (slot_name = NONE)"
+                    ).format(name=name), prepare=False)
                     target.execute(sql.SQL("DROP SUBSCRIPTION {}").format(name))
             deadline = time.monotonic() + self.session_wait_seconds
             # Autocommit gives each poll a fresh observation on the held
@@ -411,7 +435,7 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             # Collect catalog evidence in the same peer transaction as the parity read.
             # An unavailable peer or a scope mismatch still prevents confirmation.
             if which == "source":
-                return contents, (self._read_publication(conn), self._read_slot(conn))
+                return contents, self._read_source_replication_state(conn)
             return contents, self._read_subscription(conn)
 
     def _check_apply_final_changes(self):
