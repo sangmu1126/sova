@@ -18,7 +18,7 @@ import socket
 import ssl
 import subprocess
 import sys
-from threading import Event
+from threading import Event, Lock
 import time
 from uuid import UUID, uuid4
 
@@ -1022,6 +1022,22 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     b = (independent_business(postgres_database[0], cloud_source=cloud_source, cloud_target=cloud_target)
          if independent else request.getfixturevalue("http_business"))
     strategy = "snapshot-cdc" if independent else "offline-copy"
+    use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
+    admin_pool = ReusedConnections(b["connect"]) if use_admin_pool else None
+    admin_lock = Lock()
+    admin_leases = 0
+
+    def lease_admin(database):
+        nonlocal admin_leases
+        with admin_lock:
+            admin_leases += 1
+        return admin_pool(database)
+
+    if admin_pool is not None:
+        request.addfinalizer(admin_pool.close)
+    # Match the deployed administrative factory. Writer, verifier and publisher
+    # connections continue to use their original separate identities.
+    worker_business = b | {"connect": lease_admin} if admin_pool is not None else b
     use_control_pool = independent and not program_gate and os.environ.get("SOVA_TEST_INTAKE_CONTROL_POOL") == "1"
     connect = None
     if use_control_pool:
@@ -1155,7 +1171,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         contract_profile = {"sha256": workload_digest, "scheduled_requests": count,
                             "max_first_upload_delay_us": interval_us,
                             "offer_schedule": {"interval_us": interval_us, "client_processes": client_count}}
-        handoff = prepare_intake_program(postgres_database, b, tmp_path, contract_profile, budgets)
+        handoff = prepare_intake_program(postgres_database, worker_business, tmp_path, contract_profile, budgets)
+        handoff["business_admin_pool"] = admin_pool
         operation, route = handoff["plan"].plan_id, handoff["route"]
         reference = handoff["program_gate"][2]
         run = reference.run_id
@@ -1181,7 +1198,6 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         _, role = intake_roles(tenant, run, observe_only=True, capacity=capacity, window=completion_window)
         allow_intake_witness(postgres_database[0], role)
         registration = prepare_receipt_registration(tmp_path, request, postgres_database, b, handoff, role)
-    use_admin_pool = independent and os.environ.get("SOVA_TEST_INTAKE_ADMIN_POOL") == "1"
     ca, cert, key = tls_material(tmp_path, peer_hostname="host.docker.internal" if linux_image else None)
     browser_token, service_token = uuid4().hex, uuid4().hex
     headers = {"authorization": "Bearer " + browser_token, "x-qualification-tenant": tenant,
@@ -1217,14 +1233,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             from qualification_intake_program import route_intake_program
 
             return route_intake_program(handoff, registration, wait_for_fenced_order=wait_for_fenced_order)
-        if not use_admin_pool:
-            return migrate(postgres_database, handoff, b, route, before=while_fenced, cdc=independent,
-                           operation=operation)
-        with closing(ReusedConnections(b["connect"])) as pool:
-            # Only the catalog's administrative factory pools. Application, writer
-            # denial and inter-server replication all keep their original connections.
-            return migrate(postgres_database, handoff, b | {"connect": pool}, route,
-                           before=while_fenced, cdc=True, operation=operation)
+        return migrate(postgres_database, handoff, worker_business, route, before=while_fenced,
+                       cdc=independent, operation=operation)
 
     async def observe_users(entry, origin):
         async with httpx.AsyncClient(verify=tls, trust_env=False, timeout=2) as upstream:
@@ -1622,6 +1632,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "matching_committed_amounts": all(amount == Decimal("12.34") for _, amount in rows.values()),
                "independent_business_servers": independent, "strategy": strategy,
                "handoff_admin_pool": use_admin_pool, "handoff_control_pool": use_control_pool,
+               "handoff_admin_connections_opened": admin_pool.opened if admin_pool is not None else None,
+               "handoff_admin_connection_leases": admin_leases if admin_pool is not None else None,
                "independent_dispatch_processes": len(processes), "dispatcher_processes_cleaned_up": bool(processes),
                "both_sides": sorted({item.get("served_by", "unverified") for item in final.values()}),
                "accepted_while_old_writer_fenced": accepted_under_fence.is_set(),

@@ -112,6 +112,8 @@ def route_intake_program(handoff, registration, *, wait_for_fenced_order):
         state = str(record.state) if record is not None else "no_execution_lease"
         if record is not None and record.state == HandoffState.SAFE_HOLD:
             timing = capture_held_intake(handoff, record)
+            if (pool := handoff.get("business_admin_pool")) is not None:
+                timing["handoff_admin_connections_opened"] = pool.opened
             if directory := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
                 private_file(Path(directory) / "intake-cutover-held.json",
                              json.dumps(timing | {"stage": stage}, sort_keys=True))

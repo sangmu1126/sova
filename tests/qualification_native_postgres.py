@@ -1931,6 +1931,15 @@ def main(argv=None):
             report["writer_keepalive_seconds"] = proof["writer_keepalive_seconds"]
             report["gateway_keepalive_seconds"] = proof["gateway_keepalive_seconds"]
             report["write_admission_pause_upper_bound_ms"] = pause_upper_bound_ms
+            opened, leases = (proof.get(name) for name in (
+                "handoff_admin_connections_opened", "handoff_admin_connection_leases",
+            ))
+            report["handoff_admin_connections"] = {"opened": opened, "leased": leases}
+            report["handoff_admin_pool_reuse_observed"] = (
+                proof.get("handoff_admin_pool") is True
+                and type(opened) is int and type(leases) is int and 2 <= opened < leases
+            )
+            report["passed"] = report["passed"] and report["handoff_admin_pool_reuse_observed"]
             requests = proof["status_http_requests"]
             requested_ids = proof["status_http_requested_ids"]
             multi_order_requests = proof["status_http_multi_order_requests"]
