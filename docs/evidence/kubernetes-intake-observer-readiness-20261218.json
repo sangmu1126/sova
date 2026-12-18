@@ -1,0 +1,30 @@
+{
+  "cleanup": {
+    "cloud_resources_created": false,
+    "namespace_removed": true,
+    "node_removed": true,
+    "temporary_image_tags_removed": true
+  },
+  "evidence_sha256": {
+    "cleanup": "e5369e5fbec3b82dff99f8bd70164f638bd7bd9e9b3a9799260936a0c34997e0",
+    "image": "b621593825ed3adbc4d0b745d28fd5cf2dbdd535afb0b1af54ec2429425eb9d5",
+    "report": "7ebf21e75521f8d2b8a21a8dda8e573f91a6e380ea517f1dbe749bd9d51c4213"
+  },
+  "excluded_first_attempt": {
+    "cleanup_confirmed": true,
+    "cleanup_sha256": "7cd2f80499bb5665df0d99983bed3ae2ba590f0b14b44d660971576c856cf4e4",
+    "image_source_commit": "2e303f86b9c401466352ad3f41534e5372b1a902",
+    "manifest_source_commit": "d35a5d62fd372588bc8d6514756c21549b367102",
+    "report_sha256": "2b6142ddbdac5d4053926fd60f2c64c0b63d32ec54fc5d005edd17d61827c799",
+    "stopped_at": "audit API timeout before role withdrawal"
+  },
+  "manifest_sha256": "a9c5f8c7b9d979d0c8a440bd10ed35686de46ea0d570271e9484cb39cec0f4a8",
+  "metric_collection_recovered": true,
+  "mtls_collector_only": true,
+  "restoration_to_service_readiness_ms": 15289,
+  "revocation_to_service_removal_ms": 6032,
+  "same_pod_without_restart": true,
+  "scope": "isolated local ARM64 kind, PostgreSQL and Prometheus with synthetic data",
+  "security_commit": "27e6e85514a7cbb3e43d216464b72d9bd78f3fcf",
+  "source_commit": "2e303f86b9c401466352ad3f41534e5372b1a902"
+}
