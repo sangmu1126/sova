@@ -1,0 +1,34 @@
+{
+  "artifact_sha256": {
+    "queue-prometheus.json": "7eb1a7a220328ba79bb197fb55f8317f1b5f9f1ed1540eae4f3064f6c189572a",
+    "results.xml": "52f2e24c464f5d28b4f2615028b7effd9dea57874ee65b2a3531d51e42530366",
+    "run.json": "38db34b8902ce14b315673a096007e1f88632db9852fb8fa70a38a0e75b04d45"
+  },
+  "cleanup": {
+    "cloud_resources_created": false,
+    "database_files_removed": true
+  },
+  "environment": "owned native TLS order endpoint and TLS PostgreSQL with mTLS queue exporter and Prometheus",
+  "queue_checks": {
+    "container_removed": true,
+    "fallback_did_not_mask_queue_authority_revocation": true,
+    "observer_stopped": true,
+    "rebound_role_scraped": true,
+    "registered_queue_scraped": true,
+    "registered_secondary_served_fresh_metrics_after_primary_stop": true,
+    "revocation_marked_unavailable_and_old_samples_hidden": true,
+    "scoped_queue_readback": true
+  },
+  "retry_near_intake_deadline": {
+    "retry_window_committed_state": "accepted",
+    "retry_window_observed": "deferred",
+    "short_window_observed": "review"
+  },
+  "source_commit": "610924fe157e8749a60ee3d8f3f298b3f4237254",
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 16
+  }
+}
