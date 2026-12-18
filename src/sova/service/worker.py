@@ -25,6 +25,7 @@ for people.
 
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import groupby
 import json
 import logging
 import threading
@@ -59,6 +60,7 @@ class Execution:
     the measurement of each obligation kind it can verify."""
     adapter: object
     measure: object  # (obligation, step_times) -> (passed, observation)
+    compare_contents: object = None  # (obligations) -> separate per-obligation results
 
 
 class AdapterCatalog:
@@ -189,6 +191,18 @@ class HandoffWorker:
         PlanWorkerEvidence(lifecycle, application_id, issuer=self.settings.evidence_issuer,
                            verifier=self.settings.evidence_verifier, clock=self.clock).record(
             plan, obligation, passed, observation, self.signer)
+
+    def _step_measurements(self, lifecycle, plan, execution, obligations):
+        times = None
+        for kind, same_kind in groupby(obligations, key=lambda obligation: obligation["kind"]):
+            group = tuple(same_kind)
+            if kind == "final_content_comparison" and len(group) > 1 and execution.compare_contents is not None:
+                yield from zip(group, execution.compare_contents(group), strict=True)
+                continue
+            for obligation in group:
+                if kind == "measured_budget" and times is None:
+                    times = self._confirmed_budget_times(lifecycle, plan)
+                yield obligation, execution.measure(obligation, times if times is not None else {})
 
     # -- one handoff ---------------------------------------------------------------------
     def drive(self, tenant, application_id, unit_digest):
@@ -363,11 +377,8 @@ class HandoffWorker:
                                            adapter_op["adapter"]["adapter_id"], revision)
         if measure_at_step:
             with observe_duration(self.operation_timing, op["kind"], "measure_and_publish_step_evidence"):
-                times = None
-                for obligation in measure_at_step:
-                    if obligation["kind"] == "measured_budget" and times is None:
-                        times = self._confirmed_budget_times(lifecycle, plan)
-                    passed, observation = execution.measure(obligation, times if times is not None else {})
+                for obligation, (passed, observation) in self._step_measurements(
+                        lifecycle, plan, execution, measure_at_step):
                     self._prove(lifecycle, application_id, plan, obligation["id"], passed, observation)
         if op["kind"] == "record_activation_intent":
             with observe_duration(self.operation_timing, op["kind"], "evaluate_activation_budget"):

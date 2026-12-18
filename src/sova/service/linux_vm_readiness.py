@@ -6,6 +6,7 @@ replace registry qualification, independent controls, or change approval.
 """
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
@@ -21,7 +22,6 @@ from sova.adapters.private_https import address_origin, checked_private_address
 from sova.adapters.registration.graph_codec import json_document
 from sova.domain.contracts import ContractError, utc
 from sova.domain.environments import LINUX_VM_OCI, VM_READINESS
-from sova.service.worker import Execution
 
 _FIELDS = {"observation_file", "url", "ca_file", "client_cert_file", "client_key_file"}
 _SCOPE = ("tenant_id", "application_id", "environment_id")
@@ -77,7 +77,7 @@ class LinuxVmReadiness:
                     return execution.measure(obligation, times)
                 return self.measure(tenant, application, obligation)
 
-            return Execution(execution.adapter, measure)
+            return replace(execution, measure=measure)
         return build
 
     def measure(self, tenant, application, obligation):

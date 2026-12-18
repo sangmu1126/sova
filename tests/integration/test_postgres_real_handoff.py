@@ -508,12 +508,18 @@ def test_equal_content_in_a_different_row_order_is_equal(business):
         target.execute("SELECT setval('order_number_seq', %s, %s)", last)
     adapter, probes = pieces(business, "postgres-offline-copy", source="src", target="tgt",
                              route=Route(names["src"]))
-    for table, _ in TABLES:
-        assert probes.content_equal(table)[0], table
+    tables = tuple(table for table, _ in TABLES)
+    comparisons = probes.compare_contents(tables)
+    assert comparisons == tuple(probes.content_equal(table) for table in tables)
+    assert all(passed for passed, _ in comparisons)
     assert probes.restore_drill(names["scratch"])[0]
     observation = adapter.readback(_command(adapter.adapter_id, "verify_final_state"),
                                    datetime.now(UTC))
     assert observation.status == EffectStatus.APPLIED, observation.evidence
+    with business["connect"](names["tgt"]) as target:
+        target.execute("UPDATE orders SET amount=0 WHERE id=1")
+    changed = probes.compare_contents(tables)
+    assert {fact["table"] for passed, fact in changed if not passed} == {"orders"}
 
 
 def test_offline_copy_readback_rejects_changed_content_with_the_same_row_counts(business):

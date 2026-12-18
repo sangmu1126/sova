@@ -39,6 +39,7 @@ from sova.adapters.postgres_evidence_observations import observation_text
 from sova.adapters.postgres_effects import PostgresEffectJournal
 from sova.adapters.postgres_execution import PostgresExecutionOwnership
 from sova.adapters.postgres_governance import PostgresSecurityHolds
+from sova.adapters.postgres_handoff_probes import PostgresHandoffProbes
 from sova.adapters.postgres_migration_programs import PostgresMigrationProgramRepository
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.adapters.postgres_registrations import PostgresRegistrations
@@ -319,9 +320,18 @@ def worker(h, owner, **extra):
 
 
 def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now, business,
-                                                          tmp_path):
+                                                          tmp_path, monkeypatch):
     h = admitted(postgres_database, now, business, witness_dir=tmp_path)
     timings = []
+    compared_tables = []
+    compare_contents = PostgresHandoffProbes.compare_contents
+
+    def compare(probes, tables):
+        tables = tuple(tables)
+        compared_tables.append(tables)
+        return compare_contents(probes, tables)
+
+    monkeypatch.setattr(PostgresHandoffProbes, "compare_contents", compare)
 
     def observe(action, phase, start, elapsed):
         timings.append((action, phase, start, elapsed))
@@ -340,6 +350,7 @@ def test_a_worker_takes_an_admitted_handoff_to_completion(postgres_database, now
         "authorize_dispatch", "apply_adapter", "read_adapter", "settle_effect", "advance_authority",
     ]
     assert all(start > 0 and elapsed > 0 for _, _, start, elapsed in timings)
+    assert compared_tables == [("idempotency_results", "orders", "work_items")]
 
 
 @pytest.mark.parametrize("scenario", ["approved", "outside", "revoked"])

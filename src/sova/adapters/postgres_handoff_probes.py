@@ -18,12 +18,13 @@ These probes measure a local reference profile. Transport encryption is
 reported as observed (``ssl`` on the server), not assumed.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 
 import psycopg
 from psycopg import sql
 
-from sova.adapters.postgres_digest import set_portable_row_format, table_digest
+from sova.adapters.postgres_digest import set_portable_row_format, table_digest, table_digests
 from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.domain.contracts import ContractError, canonical_json
 
@@ -139,19 +140,42 @@ class PostgresHandoffProbes:
         if table not in dict(self.tables):
             raise ContractError("Unregistered table")
         source, target = self._rows("source", table), self._rows("target", table)
+        return self._content_observation(table, source, target)
+
+    @staticmethod
+    def _content_observation(table, source, target):
         return source == target, {"probe": "content_equal", "table": table,
                                   "source": source, "target": target}
+
+    def compare_contents(self, tables):
+        """Measure each registered table in one fresh, read-only snapshot per peer."""
+        tables = tuple(tables)
+        if not tables or not set(tables) <= dict(self.tables).keys():
+            raise ContractError("Registered tables required")
+
+        def digests(database):
+            with self.admin_connect(database) as conn:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                return table_digests(conn, tables, within_transaction=True)
+
+        with ThreadPoolExecutor(max_workers=2) as observers:
+            source = observers.submit(digests, self.source_db)
+            target = observers.submit(digests, self.target_db)
+            source_digests, target_digests = source.result(), target.result()
+        return tuple(self._content_observation(table, source_digests[table], target_digests[table])
+                     for table in tables)
 
     def order_effects_once(self):
         """ORDER-01: one confirmed order per customer and idempotency key, each
         with its recorded result, on the database that now holds authority."""
         with self.admin_connect(self.target_db) as conn:
-            duplicates = conn.execute(
-                "SELECT count(*) FROM (SELECT customer, idempotency_key FROM orders "
-                "GROUP BY 1, 2 HAVING count(*) > 1) d").fetchone()[0]
-            unrecorded = conn.execute(
-                "SELECT count(*) FROM orders o LEFT JOIN idempotency_results r "
-                "USING (customer, idempotency_key) WHERE r.customer IS NULL").fetchone()[0]
+            duplicates, unrecorded = conn.execute(
+                """SELECT
+                    (SELECT count(*) FROM (SELECT customer, idempotency_key FROM orders
+                       GROUP BY 1, 2 HAVING count(*) > 1) duplicates),
+                    (SELECT count(*) FROM orders o LEFT JOIN idempotency_results r
+                       USING (customer, idempotency_key) WHERE r.customer IS NULL)"""
+            ).fetchone()
         return duplicates == 0 and unrecorded == 0, {
             "probe": "order_effects_once", "duplicates": duplicates, "unrecorded": unrecorded}
 

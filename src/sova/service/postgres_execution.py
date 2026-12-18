@@ -99,8 +99,12 @@ def postgres_factory(adapter_id, resolve, *, cdc=False):
             connect_as=d["connect_as"], admin_connect=d["connect"], source_db=d["source_db"],
             target_db=d["target_db"], app_role=d["app_role"], tables=d["tables"],
             probe_insert=d["probe_insert"], writer_roles=d["writer_roles"])
+
+        def compare_contents(obligations):
+            return probes.compare_contents(obligation["id"].split(".", 1)[1] for obligation in obligations)
+
         return Execution(adapter, data_measure(probes, other_db=d["other_db"],
                                                scratch_db=d["scratch_db"],
-                                               placement=d.get("placement")))
+                                               placement=d.get("placement")), compare_contents=compare_contents)
 
     return factory
