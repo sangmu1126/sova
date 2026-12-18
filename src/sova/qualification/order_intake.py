@@ -56,7 +56,7 @@ _QUEUE_OBSERVATION = f"""WITH caller AS (
 )"""
 
 
-def open_intake(config, *, tenant, run):
+def open_intake(config, *, tenant, run, use_pool=True):
     if (type(config) is not dict or set(config) - {"pool_connections", "status_pool_connections"}
             != {"dsn_file", "capacity", "window_seconds"}):
         raise ContractError("Private intake database configuration required")
@@ -87,7 +87,7 @@ def open_intake(config, *, tenant, run):
 
     store = PostgresOrderIntake(connect, tenant=tenant, run=run, capacity=config["capacity"],
                                 window_seconds=config["window_seconds"])
-    if pool_size or status_size:
+    if use_pool and (pool_size or status_size):
         try:
             from psycopg_pool import ConnectionPool
         except ImportError as error:

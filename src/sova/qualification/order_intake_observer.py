@@ -25,7 +25,8 @@ _METRICS = (
 def open_observation(config):
     if type(config) is not dict or set(config) - {"require_metrics_projection"} != {"tenant", "run", "intake"}:
         raise ValueError("Exact queue observer configuration required")
-    return closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"]))
+    # Each scrape and readiness check performs one short read on a single connection.
+    return closing(open_intake(config["intake"], tenant=config["tenant"], run=config["run"], use_pool=False))
 
 
 def collect(config):

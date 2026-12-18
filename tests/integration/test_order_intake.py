@@ -56,6 +56,7 @@ from sova.qualification.order_gateway import order_gateway
 from sova.qualification.order_intake import (
     IntakeLeaseLost, bind_order_intake_role, install_order_intake, open_intake,
 )
+from sova.qualification.order_intake_observer import open_observation
 from sova.qualification.order_intake_worker import OrderIntakeDispatcher
 from sova.qualification.postgres_orders import observe_order_snapshot
 from sova.qualification.requests import OrderIntent, RequestJournal, reconcile
@@ -297,9 +298,14 @@ def test_queue_observer_https_scrapes_require_identity_and_current_database_acce
     foreign.accept(OrderIntent("test", "another-customer", "separate-order", "20.00"))
     config = tmp_path / "scrape.json"
     config.touch(mode=0o600)
-    config.write_text(json.dumps({"tenant": tenant, "run": run, "require_metrics_projection": True, "intake": {
+    observer_config = {"tenant": tenant, "run": run, "require_metrics_projection": True, "intake": {
         "dsn_file": str(tmp_path / observer), "capacity": 50, "window_seconds": 120,
-    }}))
+        "pool_connections": 8, "status_pool_connections": 8,
+    }}
+    config.write_text(json.dumps(observer_config))
+    with open_observation(observer_config) as store:
+        assert store.pool is store.status_pool is None
+        assert store.queue_observation_ready()
     certificate, unrelated = tmp_path / "scrape-tls", tmp_path / "unrelated-tls"
     for directory in (certificate, unrelated):
         directory.mkdir(mode=0o700)
