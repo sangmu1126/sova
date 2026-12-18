@@ -307,7 +307,7 @@ def main(argv=None):
     parser.add_argument("--offload-intake-journal", action="store_true",
                         help="Keep each captured client journal on a dedicated worker thread")
     parser.add_argument("--measure-intake-journal-worker", action="store_true",
-                        help="Sample Linux run-queue wait and Python GC around each first journal transaction")
+                        help="Sample Linux run-queue wait, Python GC, and worker result delivery for first journal writes")
     parser.add_argument("--intake-program-gate", action="store_true",
                         help="Register the intake load before execution and submit signed client evidence to the service")
     parser.add_argument("--intake-cloud-pair", action="store_true",
@@ -1775,9 +1775,10 @@ def main(argv=None):
                         proof["client_stage_latency"]["writer_slot_wait"]["samples"] == count
                         and proof["client_stage_latency"]["writer_slot_to_transport"]["samples"] == count
                     ))
-                    and (not args.measure_intake_journal_worker or (
-                        proof["client_stage_latency"]["initial_journal_runnable_wait"]["samples"] == count
-                        and proof["client_stage_latency"]["initial_journal_worker_gc"]["samples"] == count
+                    and (not args.measure_intake_journal_worker or all(
+                        proof["client_stage_latency"][stage]["samples"] == count
+                        for stage in ("initial_journal_runnable_wait", "initial_journal_worker_gc",
+                                      "journal_worker_after_commit", "journal_worker_to_loop", "journal_loop_to_task")
                     ))
                     and proof["batch_status"] is args.batch_intake_status
                     and proof["status_batch_wait_ms"] == report["intake_status_batch_wait_ms"]

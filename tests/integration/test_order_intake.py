@@ -1465,6 +1465,9 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         ("initial_journal_runnable_wait", "first_journal_runnable_wait_ms", timings),
         ("initial_journal_worker_gc", "first_journal_worker_gc_ms", timings),
         ("initial_journal_resume", "first_journal_resume_ms", timings),
+        ("journal_worker_after_commit", "journal_worker_after_commit_ms", timings),
+        ("journal_worker_to_loop", "journal_worker_to_loop_ms", timings),
+        ("journal_loop_to_task", "journal_loop_to_task_ms", timings),
         ("launch_to_transport", "first_upload_launch_to_transport_ms", timings),
         ("launch_to_http_client", "first_upload_launch_to_client_call_ms", timings),
         ("http_client_to_transport", "first_upload_client_call_to_transport_ms", timings),
@@ -1509,7 +1512,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                 "first_journal_transaction_wall_ms",
                 "first_journal_before_commit_ms", "first_journal_sqlite_commit_ms", "first_journal_commit_thread_cpu_ms",
                 "first_journal_runnable_wait_ms", "first_journal_worker_gc_ms",
-                "first_journal_resume_ms",
+                "first_journal_resume_ms", "journal_worker_after_commit_ms", "journal_worker_to_loop_ms",
+                "journal_loop_to_task_ms",
                 "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
                 "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
                 "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
@@ -1522,6 +1526,12 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                   "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}
     assert {timing["writer_keepalive_seconds"] for timing in timings.values()} == {writer_keepalive}
+    if measure_journal_worker:
+        for timing in timings.values():
+            stages_after_commit = (timing["journal_worker_after_commit_ms"], timing["journal_worker_to_loop_ms"],
+                                   timing["journal_loop_to_task_ms"])
+            assert all(stage is not None and stage >= 0 for stage in stages_after_commit)
+            assert abs(timing["first_journal_resume_ms"] - sum(stages_after_commit)) < 0.001
     if writer_slots is not None:
         for timing in timings.values():
             wait = timing["first_upload_writer_slot_wait_ms"]

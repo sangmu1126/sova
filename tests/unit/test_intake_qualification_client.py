@@ -238,6 +238,8 @@ def test_first_upload_breakdown_uses_the_same_timestamp_as_the_journal(monkeypat
         assert len(clock_reads) == 1 and recorded == clock_reads
         assert 0 <= timing["first_journal_transaction_wall_ms"] <= timing["first_journal_commit_ms"]
         assert timing["first_journal_queue_ms"] is timing["first_journal_resume_ms"] is None
+        assert timing["journal_worker_after_commit_ms"] is timing["journal_worker_to_loop_ms"] is None
+        assert timing["journal_loop_to_task_ms"] is None
         assert timing["other_writer_calls_at_first_post"] == 0
         assert timing["first_response_headers_ms"] >= 0
         assert timing["first_upload_delay_ms"] == pytest.approx(
@@ -382,6 +384,10 @@ def test_journal_worker_keeps_the_loop_responsive_and_commits_before_sending(mon
         assert 0 <= before_commit and 0 <= commit
         assert timing["first_journal_transaction_wall_ms"] == pytest.approx(before_commit + commit, abs=.000001, rel=0)
         assert 0 <= timing["first_journal_commit_thread_cpu_ms"] <= timing["first_journal_thread_cpu_ms"]
+        delivery = (timing["journal_worker_after_commit_ms"], timing["journal_worker_to_loop_ms"],
+                    timing["journal_loop_to_task_ms"])
+        assert all(stage >= 0 for stage in delivery)
+        assert timing["first_journal_resume_ms"] == pytest.approx(sum(delivery), abs=.000001, rel=0)
         assert timing["first_journal_worker_gc_ms"] == 0
         assert timing["first_journal_runnable_wait_ms"] == (0.08 if scheduler_available else None)
 

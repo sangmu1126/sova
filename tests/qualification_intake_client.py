@@ -288,10 +288,14 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         writer_admission = asyncio.BoundedSemaphore(writer_slots) if writer_slots is not None else nullcontext()
         queue = asyncio.Queue() if batch_status else None
 
-        async def journal_call(method, *args, **kwargs):
+        async def journal_call(method, *args, observe_delivery=None, **kwargs):
             if journal_worker is None:
                 return method(*args, **kwargs)
-            return await loop.run_in_executor(journal_worker, partial(method, *args, **kwargs))
+            result = loop.run_in_executor(journal_worker, partial(method, *args, **kwargs))
+            if observe_delivery is not None:
+                # Register before awaiting so the event loop timestamps the result before waking this task.
+                result.add_done_callback(observe_delivery)
+            return await result
 
         def count_status_request(order, ids=1):
             timings[order]["status_http_requests"] += 1
@@ -333,6 +337,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
             first_journal_sqlite_commit_ms = None
             first_journal_commit_thread_cpu_ms = None
             first_journal_resume_ms = None
+            journal_worker_after_commit_ms = None
+            journal_worker_to_loop_ms = None
+            journal_loop_to_task_ms = None
             first_journal_runnable_wait_ms = None
             first_journal_worker_gc_ms = None
             intent = OrderIntent(key, "load-test", key, "12.34") if journal is not None else None
@@ -375,9 +382,17 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                     if waited_ns is not None:
                         runnable_wait_ms = waited_ns / 1_000_000
                     worker_gc_ms = journal_collection_overlap(started_ns, committed_ns)
+                worker_return_ns = time.monotonic_ns() if journal_collection_overlap is not None else None
                 return (attempt_id, started_ns, boundary_ns, committed_ns,
                         (committed_cpu_ns - started_cpu_ns) / 1_000_000,
-                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000, runnable_wait_ms, worker_gc_ms)
+                        (committed_cpu_ns - boundary_cpu_ns) / 1_000_000, runnable_wait_ms, worker_gc_ms,
+                        worker_return_ns)
+
+            delivered_ns = None
+
+            def observe_journal_delivery(_result):
+                nonlocal delivered_ns
+                delivered_ns = time.monotonic_ns()
 
             for attempt in range(3):
                 attempt_id = None
@@ -386,9 +401,12 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         queued_ns = time.monotonic_ns()
                         if journal_worker is not None:
                             first_journal_wake_to_enqueue_ms = (queued_ns - round(awake * 1_000_000_000)) / 1_000_000
+                        on_delivery = observe_journal_delivery if journal_collection_overlap is not None else None
                         (attempt_id, began_ns, boundary_ns, committed_ns, first_journal_thread_cpu_ms,
                          first_journal_commit_thread_cpu_ms, first_journal_runnable_wait_ms,
-                         first_journal_worker_gc_ms) = await journal_call(begin_first_attempt)
+                         first_journal_worker_gc_ms, worker_return_ns) = await journal_call(
+                            begin_first_attempt, observe_delivery=on_delivery,
+                        )
                         resumed_ns = time.monotonic_ns()
                         first_journal_commit_ms = (resumed_ns - queued_ns) / 1_000_000
                         first_journal_transaction_wall_ms = (committed_ns - began_ns) / 1_000_000
@@ -397,6 +415,12 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                         if journal_worker is not None:
                             first_journal_queue_ms = (began_ns - queued_ns) / 1_000_000
                             first_journal_resume_ms = (resumed_ns - committed_ns) / 1_000_000
+                        if worker_return_ns is not None:
+                            if delivered_ns is None or not committed_ns <= worker_return_ns <= delivered_ns <= resumed_ns:
+                                raise RuntimeError("Native journal delivery must be observed before intake can resume")
+                            journal_worker_after_commit_ms = (worker_return_ns - committed_ns) / 1_000_000
+                            journal_worker_to_loop_ms = (delivered_ns - worker_return_ns) / 1_000_000
+                            journal_loop_to_task_ms = (resumed_ns - delivered_ns) / 1_000_000
                     else:
                         attempt_id = await journal_call(journal.begin, key)
                 try:
@@ -472,6 +496,9 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                 "first_journal_sqlite_commit_ms": first_journal_sqlite_commit_ms,
                 "first_journal_commit_thread_cpu_ms": first_journal_commit_thread_cpu_ms,
                 "first_journal_resume_ms": first_journal_resume_ms,
+                "journal_worker_after_commit_ms": journal_worker_after_commit_ms,
+                "journal_worker_to_loop_ms": journal_worker_to_loop_ms,
+                "journal_loop_to_task_ms": journal_loop_to_task_ms,
                 "first_journal_runnable_wait_ms": first_journal_runnable_wait_ms,
                 "first_journal_worker_gc_ms": first_journal_worker_gc_ms,
                 "first_upload_launch_to_transport_ms": elapsed_ms(started, transport_start),
