@@ -109,6 +109,10 @@ CREATE TABLE uploads (
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), sent_ns INTEGER NOT NULL);
 """
 
+_ATTEMPT_INSERT = "INSERT INTO attempts VALUES (?,?,?,?,?)"
+_OUTCOME_ATTEMPTS = """SELECT a.attempt_id,a.clock_id,a.started_ns,a.kind,r.customer,r.idempotency_key,r.amount
+    FROM attempts a JOIN requests r USING (request_id)"""
+
 DEFERRED_WAL_BYTES = 128 * 1024**2
 WAL_PAGE_SIZES = tuple(2**bits for bits in range(9, 17))
 
@@ -326,8 +330,24 @@ class RequestJournal:
         return self._now()
 
     def begin(self, request_id, *, kind="submit"):
+        if kind == "lookup":
+            return self.begin_lookups((request_id,))[0]
+        if kind != "submit":
+            raise ValueError("Unknown attempt kind")
         with self.db:
-            return self._begin_attempt(request_id, kind)
+            start = self._now()
+            request_id = identifier(request_id)
+            request = self.db.execute("SELECT clock_id,created_ns FROM requests WHERE request_id=?",
+                                      (request_id,)).fetchone()
+            if request is None:
+                raise ValueError("Intent must be persisted before transmission")
+            if self.captures_uploads:
+                offer = self.db.execute("SELECT clock_id,offered_ns FROM offers WHERE request_id=?", (request_id,)).fetchone()
+                if offer is None or offer["clock_id"] != self.clock_id or offer["offered_ns"] > start:
+                    raise ValueError("A submission must follow its registered offer in the original clock domain")
+            if request["clock_id"] == self.clock_id and start < request["created_ns"]:
+                raise ValueError("Monotonic clock regressed")
+            return self._append_attempt(request_id, kind, start)
 
     @staticmethod
     def _lookup_batch(ids):
@@ -337,53 +357,49 @@ class RequestJournal:
     def begin_lookups(self, request_ids):
         """Persist every lookup in a single HTTP request before it is sent."""
         self._lookup_batch(request_ids)
+        bind_slots = ",".join("?" for _ in request_ids)
         with self.db:
-            return tuple(self._begin_attempt(request_id, "lookup") for request_id in request_ids)
-
-    def _begin_attempt(self, request_id, kind):
-        if kind not in ("submit", "lookup"):
-            raise ValueError("Unknown attempt kind")
-        start = self._now()
-        request_id = identifier(request_id)
-        if kind == "lookup":
-            request = self.db.execute("""SELECT r.clock_id,r.created_ns,
+            rows = self.db.execute(f"""SELECT r.request_id,r.clock_id,r.created_ns,
                 EXISTS (SELECT 1 FROM attempts a WHERE a.request_id=r.request_id AND a.kind='submit') AS has_submission
-                FROM requests r WHERE r.request_id=?""", (request_id,)).fetchone()
-        else:
-            request = self.db.execute("SELECT clock_id,created_ns FROM requests WHERE request_id=?",
-                                      (request_id,)).fetchone()
-        if request is None:
-            raise ValueError("Intent must be persisted before transmission")
-        if kind == "lookup":
-            if not request["has_submission"]:
-                raise ValueError("Lookup requires a previously recorded submission attempt")
-        elif self.captures_uploads:
-            offer = self.db.execute("SELECT clock_id,offered_ns FROM offers WHERE request_id=?", (request_id,)).fetchone()
-            if offer is None or offer["clock_id"] != self.clock_id or offer["offered_ns"] > start:
-                raise ValueError("A submission must follow its registered offer in the original clock domain")
-        if request["clock_id"] == self.clock_id and start < request["created_ns"]:
-            raise ValueError("Monotonic clock regressed")
-        return self._append_attempt(request_id, kind, start)
+                FROM requests r WHERE r.request_id IN ({bind_slots})""", tuple(request_ids))
+            requests = {row["request_id"]: row for row in rows}
+            attempts = []
+            for request_id in request_ids:
+                start = self._now()
+                request = requests.get(request_id)
+                if request is None:
+                    raise ValueError("Intent must be persisted before transmission")
+                if not request["has_submission"]:
+                    raise ValueError("Lookup requires a previously recorded submission attempt")
+                if request["clock_id"] == self.clock_id and start < request["created_ns"]:
+                    raise ValueError("Monotonic clock regressed")
+                attempts.append((uuid4().hex, request_id, "lookup", self.clock_id, start))
+            self.db.executemany(_ATTEMPT_INSERT, attempts)
+        return tuple(attempt[0] for attempt in attempts)
 
     def _append_attempt(self, request_id, kind, start):
         attempt_id = uuid4().hex
-        self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
-                        (attempt_id, request_id, kind, self.clock_id, start))
+        self.db.execute(_ATTEMPT_INSERT, (attempt_id, request_id, kind, self.clock_id, start))
         return attempt_id
 
     def finish(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None):
         with self.db:
-            self._finish_attempt(attempt_id, status=status, error=error, receipt=receipt,
+            row = self.db.execute(_OUTCOME_ATTEMPTS + " WHERE a.attempt_id=?", (attempt_id,)).fetchone()
+            self._finish_attempt(attempt_id, row, status=status, error=error, receipt=receipt,
                                  upload_sent_ns=upload_sent_ns)
 
     def finish_lookups(self, outcomes):
         """Persist the outcomes of one status request without partial commits."""
-        self._lookup_batch(tuple(attempt for attempt, _ in outcomes))
+        attempt_ids = tuple(attempt for attempt, _ in outcomes)
+        self._lookup_batch(attempt_ids)
+        bind_slots = ",".join("?" for _ in attempt_ids)
         with self.db:
+            rows = self.db.execute(f"{_OUTCOME_ATTEMPTS} WHERE a.attempt_id IN ({bind_slots})", attempt_ids)
+            attempts = {row["attempt_id"]: row for row in rows}
             for attempt, fields in outcomes:
-                self._finish_attempt(attempt, **fields, required_kind="lookup")
+                self._finish_attempt(attempt, attempts.get(attempt), **fields, required_kind="lookup")
 
-    def _finish_attempt(self, attempt_id, *, status=None, error=None, receipt=None, upload_sent_ns=None,
+    def _finish_attempt(self, attempt_id, row, *, status=None, error=None, receipt=None, upload_sent_ns=None,
                         required_kind=None):
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
             raise ValueError("Invalid HTTP status")
@@ -395,8 +411,6 @@ class RequestJournal:
             raise ValueError("A transport error cannot assert an HTTP response")
         if error == "invalid_receipt" and (status is None or not 200 <= status < 300):
             raise ValueError("An invalid receipt must describe a successful response")
-        row = self.db.execute("""SELECT a.clock_id,a.started_ns,a.kind,r.customer,r.idempotency_key,r.amount
-            FROM attempts a JOIN requests r USING (request_id) WHERE a.attempt_id=?""", (attempt_id,)).fetchone()
         if row is None or row["clock_id"] != self.clock_id:
             raise ValueError("Attempt must finish in its original clock domain")
         if required_kind is not None and row["kind"] != required_kind:

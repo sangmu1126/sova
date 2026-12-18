@@ -14,7 +14,7 @@ from sova.qualification.http_orders import OrderHttpClient
 from sova.qualification.__main__ import main
 from sova.qualification.client_completion import _first_upload_timing, matches_offer_schedule
 from sova.domain.migration_program import CLIENT_COMPLETION_METHOD, _within_client_completion_budget, public_first_upload_overage
-from sova.qualification.requests import OrderIntent, RequestJournal, reconcile
+from sova.qualification.requests import MAX_STATUS_IDS, OrderIntent, RequestJournal, reconcile
 
 
 @pytest.mark.parametrize("elapsed_ns,maximum_us,misses", [(62_500_000, 62_500, 0), (62_500_001, 62_501, 1)])
@@ -133,6 +133,42 @@ def test_lookup_batch_rolls_back_on_missing_intent_or_wrong_attempt_kind(journal
     assert journal.snapshot()["outcomes"] == []
     journal.finish_lookups([(lookup, {"status": 200})])
     assert [row["attempt_id"] for row in journal.snapshot()["outcomes"]] == [lookup]
+
+
+def test_full_lookup_batch_uses_one_read_per_transaction_and_preserves_receipt_binding(journal):
+    intents = [OrderIntent(f"order-{index:02d}", "customer", f"key-{index:02d}", "12.50")
+               for index in reversed(range(MAX_STATUS_IDS))]
+    for intent in intents:
+        journal.request(intent)
+        journal.begin(intent.request_id)
+
+    reads = []
+    journal.db.set_trace_callback(lambda statement: reads.append(statement) if statement.startswith("SELECT") else None)
+    try:
+        lookups = journal.begin_lookups(tuple(intent.request_id for intent in intents))
+        assert len(reads) == 1
+        reads.clear()
+        receipts = [dict(RECEIPT, order_id=index, customer=intent.customer, idempotency_key=intent.idempotency_key)
+                    for index, intent in enumerate(intents, start=1)]
+        misbound = receipts.copy()
+        misbound[-1] = receipts[0]
+        with pytest.raises(ValueError, match="Receipt does not match"):
+            journal.finish_lookups([(attempt, {"status": 200, "receipt": receipt})
+                                    for attempt, receipt in zip(lookups, misbound, strict=True)])
+        assert len(reads) == 1
+        assert journal.db.execute("SELECT count(*) FROM outcomes").fetchone()[0] == 0
+        reads.clear()
+
+        journal.finish_lookups([(attempt, {"status": 200, "receipt": receipt})
+                                for attempt, receipt in zip(lookups, receipts, strict=True)])
+        assert len(reads) == 1
+    finally:
+        journal.db.set_trace_callback(None)
+    report = journal.snapshot()
+    assert [row["request_id"] for row in report["attempts"] if row["kind"] == "lookup"] == [
+        intent.request_id for intent in intents
+    ]
+    assert [row["receipt"] for row in report["outcomes"]] == receipts
 
 
 @pytest.mark.parametrize("value", [True, 12.5, "NaN", "Infinity", "-1", "0", "1.001", "1e2", "01", "9" * 20])
