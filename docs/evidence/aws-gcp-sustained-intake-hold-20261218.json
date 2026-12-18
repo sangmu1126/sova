@@ -146,6 +146,109 @@
     "witness_chain_verified": true,
     "write_admission_pause_limit_ms": 5000
   },
+  "pooled_cloud_repeat": {
+    "attempt": {
+      "cloud_resources_created": true,
+      "control_process_stopped": true,
+      "findings": {
+        "source": {
+          "access_role": "temporary_requested",
+          "provider": "aws",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        },
+        "target": {
+          "provider": "gcp",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        }
+      },
+      "local_db_files_removed": true,
+      "provider_direction": {
+        "source": "aws",
+        "target": "gcp"
+      },
+      "qualification_issued": false,
+      "ready_to_attempt": true,
+      "run_sha256": "af3c45f969c5ffb6a9c3473e6c426589a6eae68f5c786a53599843c009a7e36e",
+      "supervisor_failure_type": null,
+      "tests": {
+        "errors": 0,
+        "failures": 1,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "cleanup": {
+      "aws": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "7c7cff78276fe6c09bf59b4178af461a36805e21e410bf5955b5dbc7637b4d23",
+        "remaining_owned_resources": {
+          "endpoint": 0,
+          "gateway": 0,
+          "instance": 0,
+          "security_group": 0,
+          "subnet": 0,
+          "volume": 0,
+          "vpc": 0
+        },
+        "runner_reported_cleanup": true,
+        "service_linked_role_absent": true,
+        "temporary_role_created": true,
+        "trial_lifetime_seconds": 748,
+        "trial_receipt_observed": true
+      },
+      "gcp": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "32df3d3cdc4b56e0f69fa40ecc8f8fc1a50680fc146ff524832d8de071a6c7e6",
+        "remaining_owned_resources": {
+          "disks": 0,
+          "firewall-rules": 0,
+          "instances": 0,
+          "networks": 0,
+          "networks subnets": 0
+        },
+        "runner_reported_cleanup": true,
+        "trial_lifetime_seconds": 290,
+        "trial_receipt_observed": true
+      }
+    },
+    "held": {
+      "action": "cutover_budget_expired_before_activation",
+      "activation_possible": false,
+      "authority_remained_source": true,
+      "authority_witness_sha256": "b072278984971b60466742820df496ae6fa6c0ec6546252f4557fd73b67ce99e",
+      "authorizes_execution": false,
+      "clock": "control_database",
+      "confirmed_write_steps": [
+        "pause_admission",
+        "fence_source_writes",
+        "apply_final_changes",
+        "verify_final_state"
+      ],
+      "diagnostic_sha256": "ae64f316f124c55517b44c96dfb10d765225bff2fd046e7fbb5a23a4a1bef28f",
+      "handoff_admin_connections_opened": 4,
+      "pause_to_confirmation_ms": {
+        "apply_final_changes": 7471,
+        "fence_source_writes": 1569,
+        "pause_admission": 665,
+        "verify_final_state": 8331
+      },
+      "pause_to_hold_ms": 10764,
+      "reason": "CONTRACT_BREACH",
+      "signed_client_completion_collected": false,
+      "source_fence_verified": true,
+      "stage": "before_activation",
+      "state": "SAFE_HOLD",
+      "witness_chain_verified": true,
+      "write_admission_pause_limit_ms": 5000
+    },
+    "source_commit": "788ec6dc9e8ab8d8e8b0be25d6997d12f33970b3"
+  },
   "read_only_preflight": {
     "findings": {
       "source": {
