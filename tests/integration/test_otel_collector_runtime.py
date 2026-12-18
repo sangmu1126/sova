@@ -309,17 +309,20 @@ def live_ingress(tmp_path, producers, token, dsn, session):
             assert session.post(url, data=b"gzip", headers=headers | {"Content-Encoding": "gzip"}, **client).status_code == 415
             assert session.post(url, data=b"0" * 1048577, headers=headers, **client).status_code == 413
 
-            envelope = ExportTraceServiceRequest()
-            resource = envelope.resource_spans.add().resource
-            for name, value in producers[0].labels.items():
-                resource.attributes.add(key=name).value.string_value = value
-            payload = envelope.SerializeToString()
+            def payload_for(producer):
+                envelope = ExportTraceServiceRequest()
+                resource = envelope.resource_spans.add().resource
+                for name, value in producer.labels.items():
+                    resource.attributes.add(key=name).value.string_value = value
+                return envelope.SerializeToString()
+
+            payload = payload_for(producers[0])
             current_file = Path(config["SOVA_TELEMETRY_COLLECTOR_TOKEN_FILE"])
             replacement = secrets.token_urlsafe(48)
 
-            def post(credential):
+            def post(credential, body=payload):
                 current_headers = headers | {"Authorization": "Bearer " + credential}
-                return session.post(url, data=payload, headers=current_headers, **client).status_code
+                return session.post(url, data=body, headers=current_headers, **client).status_code
 
             def replace_token(value):
                 Path(private("receiver.next", value)).replace(current_file)
@@ -336,10 +339,32 @@ def live_ingress(tmp_path, producers, token, dsn, session):
             assert statuses == {"original": 200, "old_after_rotation": 403, "rotated": 200,
                                 "missing_file": 503, "invalid_file": 503, "restored": 200,
                                 "rotated_after_restore": 403}
+
+            producer_file = Path(config["SOVA_TELEMETRY_PRODUCERS_FILE"])
+            target_payload = payload_for(producers[1])
+
+            def replace_registration(records):
+                contents = json.dumps({"version": 1, "producers": records})
+                Path(private("registrations.next", contents)).replace(producer_file)
+
+            replace_registration(serialized[1:])
+            registration = {"removed": post(token), "retained": post(token, target_payload)}
+            other_scope = serialized[1]["scope"] | {"tenant_id": "tenant-foreign"}
+            replace_registration([serialized[1] | {"scope": other_scope}])
+            registration["foreign_tenant_file"] = post(token, target_payload)
+            producer_file.unlink()
+            registration["missing_file"] = post(token, target_payload)
+            replace_registration(serialized)
+            registration.update(restored_source=post(token), restored_target=post(token, target_payload))
+            assert registration == {"removed": 400, "retained": 200, "foreign_tenant_file": 503,
+                                   "missing_file": 503, "restored_source": 200, "restored_target": 200}
             assert process.poll() is None
             if artifacts := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
                 (Path(artifacts) / "collector-ingress-credential-rotation.json").write_text(json.dumps({
                     "scope": "run-owned mTLS Sova receiver", "statuses": statuses, "receiver_restarted": False,
+                }, sort_keys=True) + "\n")
+                (Path(artifacts) / "collector-ingress-registration-reload.json").write_text(json.dumps({
+                    "scope": "run-owned mTLS Sova receiver", "statuses": registration, "receiver_restarted": False,
                 }, sort_keys=True) + "\n")
             yield f"https://host.docker.internal:{port}"
         finally:

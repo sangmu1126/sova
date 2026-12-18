@@ -82,14 +82,17 @@ def _token(path):
     return token
 
 
-def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: datetime.now(UTC)):
+def _bound_to_tenant(producers, tenant_id):
+    return (type(producers) is tuple and 1 <= len(producers) <= 16
+            and all(isinstance(p, TelemetryProducer) and p.scope.tenant_id == tenant_id for p in producers)
+            and len({p.scope for p in producers}) == len(producers))
+
+
+def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: datetime.now(UTC), load_producers=None):
     """The TLS listener must require a dedicated Collector client CA before serving this app."""
     reload_credential = callable(credential)
-    if (type(producers) is not tuple or not 1 <= len(producers) <= 16
-            or any(not isinstance(p, TelemetryProducer) for p in producers)
-            or len({p.scope for p in producers}) != len(producers)
-            or len({p.scope.tenant_id for p in producers}) != 1
-            or not isinstance(writer, PostgresWorkloadTelemetry) or writer.tenant_id != producers[0].scope.tenant_id
+    if (not isinstance(writer, PostgresWorkloadTelemetry) or not _bound_to_tenant(producers, writer.tenant_id)
+            or (load_producers is not None and not callable(load_producers))
             or (not reload_credential and (type(credential) is not str or not _COLLECTOR_BEARER.fullmatch(credential)))):
         raise ContractError("Ingress requires a single registered tenant, Collector and dedicated writer")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -133,10 +136,18 @@ def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: dat
             return Response(status_code=400)
         if len(raw) != length:
             return Response(status_code=400)
+        current_producers = producers
+        if load_producers is not None:
+            try:
+                current_producers = await run_in_threadpool(load_producers)
+            except (ContractError, ValueError, OSError):
+                return Response(status_code=503)
+            if not _bound_to_tenant(current_producers, writer.tenant_id):
+                return Response(status_code=503)
         if reload_credential and (status := await credential_error(presented[0])):
             return Response(status_code=status)
         try:
-            batch = project(bytes(raw), producers, authenticate_collector=lambda: True, now=clock())
+            batch = project(bytes(raw), current_producers, authenticate_collector=lambda: True, now=clock())
         except ContractError:
             return Response(status_code=400)
         if batch:
@@ -164,12 +175,13 @@ def serve_telemetry(*, host, port, env):
 
     from sova.service.config import _required
 
-    bindings = _producers(_required("SOVA_TELEMETRY_PRODUCERS_FILE", env))
+    load_producers = partial(_producers, _required("SOVA_TELEMETRY_PRODUCERS_FILE", env))
+    bindings = load_producers()
     credential = partial(_token, _required("SOVA_TELEMETRY_COLLECTOR_TOKEN_FILE", env))
     credential()
     connect = database_connection(env, name="SOVA_WORKLOAD_TELEMETRY_WRITE_DSN_FILE", read_only=False)
     writer = PostgresWorkloadTelemetry(connect, tenant_id=bindings[0].scope.tenant_id)
-    app = create_telemetry_ingress(bindings, credential, writer)
+    app = create_telemetry_ingress(bindings, credential, writer, load_producers=load_producers)
     uvicorn.run(app, host=host, port=port, proxy_headers=False, server_header=False, access_log=False, log_config=None,
                 ssl_certfile=_required("SOVA_TELEMETRY_CERT_FILE", env),
                 ssl_keyfile=_required("SOVA_TELEMETRY_KEY_FILE", env),
