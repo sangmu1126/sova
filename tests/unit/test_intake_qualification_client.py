@@ -24,8 +24,23 @@ from qualification_intake_client import (
     observe_intake,
     poll_status_batches,
     readback_first_uploads,
+    retain_missed_uploads,
 )
 from qualification_native_postgres import intake_cpu_layout
+
+
+def test_missed_upload_retention_keeps_missing_and_longest_samples_at_capacity():
+    measurements = [{"offered_slot": slot, "first_upload_delay_ms": 100 + slot} for slot in range(48)]
+    # Exact deadline is successful. Equal delays keep the earlier slot first.
+    measurements.extend((
+        {"offered_slot": 48, "first_upload_delay_ms": 62.5},
+        {"offered_slot": 49, "first_upload_delay_ms": None},
+        {"offered_slot": 50, "first_upload_delay_ms": 147},
+        {"offered_slot": 51, "first_upload_delay_ms": None},
+    ))
+    selected = retain_missed_uploads(reversed(measurements), 62.5)
+    assert [row["offered_slot"] for row in selected] == [49, 51, 47, 50, *range(46, 18, -1)]
+    assert retain_missed_uploads([measurements[48]], 62.5) == []
 
 
 def test_intake_cpu_layout_separates_journal_workers_from_services_and_publishers():

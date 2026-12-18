@@ -34,7 +34,7 @@ from handoff_support import admitted_handoff
 from oidc_fixture import AUDIENCE, ISSUER, Issuer
 from order_prometheus_scrape import queue_prometheus, record_queue_prometheus
 from postgres_business import Route, prepare as prepare_business
-from qualification_intake_client import observe_intake
+from qualification_intake_client import MISSED_UPLOAD_SAMPLE_LIMIT, observe_intake, retain_missed_uploads
 from qualification_linux_intake import (
     client_clock_offsets, client_command, clock_domains, linux_client_input, measured_clock_bounds, remove_owned_intake_load,
 )
@@ -1493,42 +1493,39 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
         }
     transport = Counter()
     overlapping_writer_calls = Counter()
-    missed_uploads = []
-    timing_samples = sorted(timings.values(), key=lambda sample: sample["offered_slot"])
-    # Retain missing send observations first, then the longest delays.
-    # The report uses the same order with or without scheduler diagnostics.
-    timing_samples.sort(key=lambda sample: (sample["first_upload_delay_ms"] is None,
-                                           sample["first_upload_delay_ms"] or 0), reverse=True)
-    for timing in timing_samples:
+    for timing in timings.values():
         delay = timing["first_upload_delay_ms"]
         connection = "new_tcp_observed" if timing["first_upload_tcp_started"] else "no_new_tcp_observed"
         outcome = "unobserved" if delay is None else "late" if delay > interval_ms else "in_interval"
         transport[f"{connection}_{outcome}"] += 1
         if timing["other_writer_calls_at_first_post"] > 0:
             overlapping_writer_calls[outcome] += 1
-        if outcome != "in_interval" and len(missed_uploads) < 32:
-            missed_uploads.append({field: timing[field] for field in (
-                "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
-                "scheduler_wake_delay_ms", "wake_to_launch_ms",
-                "first_journal_commit_ms", "first_journal_wake_to_enqueue_ms", "first_journal_queue_ms",
-                "first_journal_transaction_wall_ms",
-                "first_journal_before_commit_ms", "first_journal_sqlite_commit_ms", "first_journal_commit_thread_cpu_ms",
-                "first_journal_runnable_wait_ms", "first_journal_worker_gc_ms",
-                "first_journal_resume_ms", "journal_worker_after_commit_ms", "journal_worker_to_loop_ms",
-                "journal_loop_to_task_ms",
-                "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
-                "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
-                "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
-                "first_upload_writer_initial_slot_holders", "first_upload_writer_initial_holder_overlap_ms",
-                "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
-                "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
-                "other_writer_calls_at_first_post", "first_response_headers_ms",
-            )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
-                  "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
-                  "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
-                  "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
-    assert len(missed_uploads) == min(32, len(timings) - on_time_uploads)
-    if max_upload_delay is not None and max_upload_delay > interval_ms and len(timings) - len(uploads) < 32:
+    missed_uploads = []
+    for timing in retain_missed_uploads(timings.values(), interval_ms):
+        outcome = "unobserved" if timing["first_upload_delay_ms"] is None else "late"
+        missed_uploads.append({field: timing[field] for field in (
+            "offered_slot", "launch_delay_ms", "first_upload_delay_ms", "first_upload_from_launch_ms",
+            "scheduler_wake_delay_ms", "wake_to_launch_ms",
+            "first_journal_commit_ms", "first_journal_wake_to_enqueue_ms", "first_journal_queue_ms",
+            "first_journal_transaction_wall_ms",
+            "first_journal_before_commit_ms", "first_journal_sqlite_commit_ms", "first_journal_commit_thread_cpu_ms",
+            "first_journal_runnable_wait_ms", "first_journal_worker_gc_ms",
+            "first_journal_resume_ms", "journal_worker_after_commit_ms", "journal_worker_to_loop_ms",
+            "journal_loop_to_task_ms",
+            "first_upload_tcp_started", "first_upload_launch_to_transport_ms", "first_upload_tcp_ms",
+            "first_upload_launch_to_client_call_ms", "first_upload_client_call_to_transport_ms",
+            "first_upload_writer_slot_wait_ms", "first_upload_writer_slot_to_transport_ms",
+            "first_upload_writer_initial_slot_holders", "first_upload_writer_initial_holder_overlap_ms",
+            "first_upload_tls_ms", "first_upload_http_send_ms", "first_upload_http_headers_ms",
+            "first_upload_http_body_gap_ms", "first_upload_http_body_ms",
+            "other_writer_calls_at_first_post", "first_response_headers_ms",
+        )} | {"first_status": timing["attempt_statuses"][0], "outcome": outcome,
+              "first_journal_thread_cpu_ms": timing.get("first_journal_thread_cpu_ms"),
+              "event_loop_gc_before_launch_ms": timing.get("event_loop_gc_before_launch_ms"),
+              "event_loop_gc_after_launch_ms": timing.get("event_loop_gc_after_launch_ms")})
+    assert len(missed_uploads) == min(MISSED_UPLOAD_SAMPLE_LIMIT, len(timings) - on_time_uploads)
+    if (max_upload_delay is not None and max_upload_delay > interval_ms
+            and len(timings) - len(uploads) < MISSED_UPLOAD_SAMPLE_LIMIT):
         longest = next(sample for sample in missed_uploads if sample["outcome"] == "late")
         assert longest["first_upload_delay_ms"] == max_upload_delay
     assert {timing["writer_connection_limit"] for timing in timings.values()} == {writer_connection_limit}

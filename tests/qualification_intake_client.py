@@ -42,6 +42,22 @@ FIRST_ATTEMPT_EVENTS = {
     "http2.receive_response_headers.complete": "response_headers_complete",
 }
 
+MISSED_UPLOAD_SAMPLE_LIMIT = 32
+
+
+def retain_missed_uploads(timings, interval_ms):
+    """Keep unobserved sends first, then the longest observed delays."""
+    missed = [
+        row for row in timings
+        if row["first_upload_delay_ms"] is None or row["first_upload_delay_ms"] > interval_ms
+    ]
+    missed.sort(key=lambda row: (
+        row["first_upload_delay_ms"] is not None,
+        -(row["first_upload_delay_ms"] or 0),
+        row["offered_slot"],
+    ))
+    return missed[:MISSED_UPLOAD_SAMPLE_LIMIT]
+
 
 def elapsed_ms(start, end):
     return max(0, (end - start) * 1000) if start is not None and end is not None else None
