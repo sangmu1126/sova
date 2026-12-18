@@ -1065,6 +1065,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
     assert writer_slots is None or (separate_client and capture_client and not single_writer_connection
                                     and 1 <= writer_slots <= 16 // client_count)
     writer_connection_limit = writer_slots or (1 if single_writer_connection else 16 // client_count)
+    edge_protocol = os.environ.get("SOVA_TEST_INTAKE_EDGE_PROTOCOL") or None
+    if edge_protocol is not None:
+        assert separate_gateway and capture_client and prewarm_writers and not prewarm_writer_pool and writer_slots
+        writer_connection_limit = 1
     assert not prewarm_writer_pool or (capture_client and prewarm_writers and writer_connection_limit > 1)
     linux_image = os.environ.get("SOVA_TEST_INTAKE_LINUX_IMAGE") if independent else None
     reserved_cpus = os.environ.get("SOVA_TEST_INTAKE_RESERVED_CLIENT_CPUS")
@@ -1109,6 +1113,10 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             workload["execution"]["writer_connection_limit"] = writer_connection_limit
         if writer_slots is not None:
             workload["execution"]["writer_slots"] = writer_slots
+        if edge_protocol is not None:
+            workload["execution"]["writer_edge_protocol"] = edge_protocol
+            workload["execution"]["edge_sha256"] = os.environ["SOVA_TEST_INTAKE_EDGE_SHA256"]
+            workload["execution"]["edge_http2_requirements_sha256"] = os.environ["SOVA_TEST_INTAKE_EDGE_HTTP2_REQUIREMENTS_SHA256"]
         if prewarm_writer_pool:
             workload["execution"]["prewarm_writer_pool"] = True
         if writer_keepalive != 5:
@@ -1253,6 +1261,8 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             body["status_batch_wait_ms"] = status_batch_wait_ms
         if writer_slots is not None:
             body["writer_slots"] = writer_slots
+        if edge_protocol is not None:
+            body["edge_protocol"] = edge_protocol
         if prewarm_writer_pool:
             body["prewarm_writer_pool"] = True
         if writer_keepalive != 5:
@@ -1382,6 +1392,14 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
             gateway = order_gateway(origin, ca_file=ca, bearer_token=service_token, tenant=tenant, run=run,
                                     client_token=browser_token, intake=intake, client_customer="load-test")
             entry = stack.enter_context(serve(gateway, certificate=cert, key=key, lifespan=True))
+        if edge_protocol is not None:
+            from qualification_intake_edge import serve_intake_edge
+
+            entry = stack.enter_context(serve_intake_edge(
+                tmp_path / "edge", entry, ca=ca, certificate=cert, key=key,
+                protocol=edge_protocol, binary=Path(os.environ["SOVA_TEST_INTAKE_EDGE_BINARY"]),
+                binary_sha256=os.environ["SOVA_TEST_INTAKE_EDGE_SHA256"],
+            ))
         if separate_dispatchers:
             token_path = tmp_path / "dispatch.token"
             token_path.touch(mode=0o600)
@@ -1562,6 +1580,7 @@ def test_fixed_rate_admission_and_completion_across_one_planned_cutover(
                "writer_health_reads_before_offers": (writer_connection_limit if prewarm_writer_pool else 1) * client_count
                if prewarm_writers else 0,
                "writer_connection_limit": writer_connection_limit,
+               "writer_edge_protocol": edge_protocol,
                "writer_keepalive_seconds": writer_keepalive,
                "gateway_keepalive_seconds": gateway_keepalive if separate_gateway else None,
                "maximum_schedule_delay_ms": max_launch_delay,

@@ -278,7 +278,7 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                          shard=0, client_count=1, synchronize_start=None, batch_status=False, prewarm_writer=False,
                          single_writer_connection=False, prewarm_writer_pool=False, status_start_delay_ms=0,
                          status_batch_wait_ms=None, journal=None, journal_worker=None, collection_overlap=None,
-                         writer_keepalive_seconds=5, writer_slots=None, journal_collection_overlap=None):
+                         writer_keepalive_seconds=5, writer_slots=None, journal_collection_overlap=None, edge_protocol=None):
     if type(status_start_delay_ms) is not int or not 0 <= status_start_delay_ms <= 500:
         raise ValueError("Bounded initial status polling delay required")
     if status_batch_wait_ms is not None and (not batch_status or type(status_batch_wait_ms) is not int
@@ -290,6 +290,11 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
     if journal_collection_overlap is not None and (journal is None or journal_worker is None):
         raise ValueError("Journal scheduler sampling requires the dedicated journal worker")
     writer_connection_limit = writer_slots or (1 if single_writer_connection else 16 // client_count)
+    if edge_protocol is not None:
+        if edge_protocol not in ("http1", "http2") or writer_slots is None or not prewarm_writer or prewarm_writer_pool:
+            raise ValueError("The protocol trial requires an explicitly bounded warmed writer")
+        writer_connection_limit = 1
+    wire = {"http1": "HTTP/1.1", "http2": "HTTP/2"}.get(edge_protocol)
     if prewarm_writer_pool and (not prewarm_writer or writer_connection_limit < 2):
         raise ValueError("Whole-pool prewarming requires multiple HTTPS writer connections")
     if type(writer_keepalive_seconds) is not int or not 5 <= writer_keepalive_seconds <= 60 or (
@@ -298,7 +303,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
     writer_limits = httpx.Limits(max_connections=writer_connection_limit,
                                  max_keepalive_connections=writer_connection_limit, keepalive_expiry=writer_keepalive_seconds)
     async with (
-        httpx.AsyncClient(verify=tls, trust_env=False, timeout=3, limits=writer_limits) as writer,
+        httpx.AsyncClient(verify=tls, trust_env=False, timeout=3, limits=writer_limits,
+                          http2=edge_protocol == "http2") as writer,
         httpx.AsyncClient(verify=tls, trust_env=False, timeout=3,
                           limits=httpx.Limits(max_connections=8 // client_count)) as reader,
     ):
@@ -478,6 +484,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
                             slot_use.released_at = loop.time()
                             del holding_slots[number]
                         writer_calls_in_progress -= 1
+                    if wire is not None and response.http_version != wire:
+                        raise RuntimeError("Writer protocol differs from the enrolled TLS edge")
                     statuses.append(response.status_code)
                     if journal is not None:
                         body = None
@@ -641,6 +649,8 @@ async def observe_intake(entry, *, tls, headers, count, interval, accepted, conf
         elif prewarm_writer:
             # This read uses the writer's existing connection limit and no order data.
             readiness = await writer.get(entry + "/healthz")
+            if wire is not None and readiness.http_version != wire:
+                raise RuntimeError("The prewarmed writer did not negotiate the registered protocol")
             if readiness.status_code != 200 or readiness.json() != {"status": "ok"}:
                 raise RuntimeError("The intake writer's HTTPS connection could not be readied")
         start = await synchronize_start() if synchronize_start is not None else loop.time()

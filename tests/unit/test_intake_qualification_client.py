@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
+from hashlib import sha256
 import json
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import qualification_intake_client as intake_client
+import qualification_intake_edge as intake_edge
 import qualification_linux_intake as linux_intake
 from sova.qualification.requests import OrderIntent, RequestJournal
 
@@ -27,6 +29,45 @@ from qualification_intake_client import (
     retain_missed_uploads,
 )
 from qualification_native_postgres import intake_cpu_layout
+
+
+def test_http2_wheel_input_is_pinned_before_clients_start(monkeypatch, tmp_path):
+    payload = b"wheel fixture"
+    lock = tmp_path / "requirements.txt"
+    lock.write_text(f"h2==4.4.1 --hash=sha256:{sha256(payload).hexdigest()}\n")
+    wheel = tmp_path / "h2-4.4.1-py3-none-any.whl"
+    wheel.write_bytes(payload)
+    monkeypatch.setattr(intake_edge, "HTTP2_REQUIREMENTS", lock)
+    assert intake_edge.pinned_http2_wheels(tmp_path) == (
+        {wheel.name: payload}, sha256(lock.read_bytes()).hexdigest(),
+    )
+    wheel.write_bytes(b"changed wheel")
+    with pytest.raises(ValueError, match="differs from the qualification pin"):
+        intake_edge.pinned_http2_wheels(tmp_path)
+
+
+def test_required_http2_refuses_http1_before_offering_orders(monkeypatch):
+    class WrongProtocol:
+        def __init__(self, *, http2=False, **kwargs):
+            self.http2 = http2
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get(self, *args, **kwargs):
+            assert self.http2
+            return httpx.Response(200, json={"status": "ok"}, extensions={"http_version": b"HTTP/1.1"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", WrongProtocol)
+    with pytest.raises(RuntimeError, match="prewarmed writer"):
+        asyncio.run(observe_intake(
+            "https://localhost", tls=True, headers={}, count=1, interval=.0625,
+            accepted=lambda: None, confirmed=lambda _: None, writer_slots=2,
+            prewarm_writer=True, edge_protocol="http2",
+        ))
 
 
 def test_missed_upload_retention_keeps_missing_and_longest_samples_at_capacity():

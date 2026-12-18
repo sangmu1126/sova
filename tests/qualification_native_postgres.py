@@ -294,6 +294,11 @@ def main(argv=None):
                              help="Measure one HTTPS writer connection per client without changing scheduled arrivals")
     writer_mode.add_argument("--intake-writer-slots", type=int,
                              help="Bound active writer requests per client and measure wait for a slot separately")
+    parser.add_argument("--intake-edge-protocol", choices=("http1", "http2"))
+    parser.add_argument("--intake-edge-haproxy", type=Path)
+    parser.add_argument("--intake-edge-haproxy-sha256")
+    parser.add_argument("--intake-http2-wheels", type=Path,
+                        help="Directory containing the pinned wheels for the intake edge comparison")
     parser.add_argument("--independent-intake-gateway", action="store_true",
                         help="Run the deployed intake CLI in its own local HTTPS process")
     parser.add_argument("--capture-intake-client-evidence", action="store_true",
@@ -434,6 +439,32 @@ def main(argv=None):
     writer_connection_limit = args.intake_writer_slots or (
         1 if args.single_intake_writer_connection else 16 // intake_clients
     )
+    intake_edge = {}
+    http2_wheels = {}
+    edge_protocol_inputs = (args.intake_edge_haproxy, args.intake_edge_haproxy_sha256, args.intake_http2_wheels)
+    if args.intake_edge_protocol:
+        if (args.suite != "intake" or not args.independent_intake_gateway or not args.intake_program_gate
+                or args.intake_cloud_pair or args.intake_linux_client_image or args.prewarm_intake_writer_pool
+                or not args.prewarm_intake_writers or args.intake_writer_slots != 2):
+            parser.error("Protocol comparison requires local native intake and two request slots on one TLS socket")
+        if (not all(edge_protocol_inputs) or not args.intake_edge_haproxy.is_absolute()
+                or not args.intake_edge_haproxy.is_file()
+                or not re.fullmatch(r"[a-f0-9]{64}", args.intake_edge_haproxy_sha256)):
+            parser.error("Protocol comparison requires an absolute HAProxy binary, its SHA-256, and the pinned wheels")
+        from qualification_intake_edge import pinned_http2_wheels
+
+        try:
+            with args.intake_edge_haproxy.open("rb") as executable:
+                if file_digest(executable, "sha256").hexdigest() != args.intake_edge_haproxy_sha256:
+                    raise ValueError("HAProxy binary differs from the intake qualification pin")
+            http2_wheels, wheels_sha256 = pinned_http2_wheels(args.intake_http2_wheels)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        intake_edge = {"writer_edge_protocol": args.intake_edge_protocol,
+                       "edge_sha256": args.intake_edge_haproxy_sha256, "edge_http2_requirements_sha256": wheels_sha256}
+        writer_connection_limit = 1
+    elif any(edge_protocol_inputs):
+        parser.error("The intake edge inputs require a selected writer protocol")
     if args.prewarm_intake_writer_pool and writer_connection_limit < 2:
         parser.error("Whole-pool prewarming requires multiple writer connections")
     writer_keepalive = args.intake_writer_keepalive_seconds or 5
@@ -852,6 +883,9 @@ def main(argv=None):
         "qualification_intake_client.py", "handoff_drive.py",
     )]
     sources.extend(repo / test for test in tests)
+    if intake_edge:
+        sources.extend((repo / "tests/qualification_intake_edge.py",
+                        repo / "examples/qualification/intake-http2-requirements.txt"))
     if args.suite in ("intake", "intake-status"):
         sources.extend(sorted((repo / "src/sova/adapters/sql").glob("postgres_order_intake_v*.sql")))
     if args.suite == "intake":
@@ -1093,6 +1127,16 @@ def main(argv=None):
             ExitStack() as stack,
         ):
             root = Path(temp)
+            subprocess_sources = source_paths
+            if http2_wheels:
+                wheel_directory = root / "http2-wheels"
+                wheel_directory.mkdir(mode=0o700)
+                staged_wheels = []
+                for name, payload in http2_wheels.items():
+                    wheel = wheel_directory / name
+                    wheel.write_bytes(payload)
+                    staged_wheels.append(wheel)
+                subprocess_sources = (*source_paths, *staged_wheels)
             if client_cpus:
                 os.sched_setaffinity(0, server_cpus)
                 stack.callback(os.sched_setaffinity, 0, available_cpus)
@@ -1145,7 +1189,7 @@ def main(argv=None):
                     )
             local = env | {
                 "AWS_EC2_METADATA_DISABLED": "true",
-                "PYTHONPATH": os.pathsep.join(map(str, source_paths)),
+                "PYTHONPATH": os.pathsep.join(map(str, subprocess_sources)),
                 "SOVA_TEST_POSTGRES_DSN": servers["control"],
                 "SOVA_TEST_QUALIFICATION_ARTIFACTS": str(output),
             } | suite_env
@@ -1187,6 +1231,11 @@ def main(argv=None):
                              SOVA_TEST_INTAKE_PROGRAM_GATE="1" if args.intake_program_gate else "0",
                              SOVA_TEST_INTAKE_CLIENT_PROCESSES=str(intake_clients),
                              SOVA_TEST_INTAKE_LOAD_PROFILE=args.profile)
+                if intake_edge:
+                    local.update(SOVA_TEST_INTAKE_EDGE_PROTOCOL=args.intake_edge_protocol,
+                                 SOVA_TEST_INTAKE_EDGE_BINARY=str(args.intake_edge_haproxy),
+                                 SOVA_TEST_INTAKE_EDGE_SHA256=intake_edge["edge_sha256"],
+                                 SOVA_TEST_INTAKE_EDGE_HTTP2_REQUIREMENTS_SHA256=intake_edge["edge_http2_requirements_sha256"])
                 if args.intake_cloud_pair:
                     local["SOVA_TEST_INTAKE_CLOUD_PAIR"] = "1"
                 if client_cpus:
@@ -1751,6 +1800,7 @@ def main(argv=None):
                     expected_execution["writer_connection_limit"] = writer_connection_limit
                 if args.intake_writer_slots is not None:
                     expected_execution["writer_slots"] = args.intake_writer_slots
+                expected_execution.update(intake_edge)
                 if args.prewarm_intake_writer_pool:
                     expected_execution["prewarm_writer_pool"] = True
                 if args.intake_writer_keepalive_seconds is not None:
@@ -1769,6 +1819,7 @@ def main(argv=None):
                     and proof["client_processes"] == intake_clients
                     and proof["writer_connection_limit"] == writer_connection_limit
                     and proof["writer_keepalive_seconds"] == writer_keepalive
+                    and proof["writer_edge_protocol"] == args.intake_edge_protocol
                     and proof["gateway_keepalive_seconds"] == (gateway_keepalive if args.independent_intake_gateway else None)
                     and proof["writer_health_reads_before_offers"] == writer_probes
                     and (args.intake_writer_slots is None or (
