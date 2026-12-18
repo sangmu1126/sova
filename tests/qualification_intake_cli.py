@@ -137,6 +137,24 @@ def sign_and_publish_receipt_program(prepared, capsys, business, handoff, journa
             with business["connect"](destination) as admin:
                 admin.execute(sql.SQL("REVOKE UPDATE(amount) ON orders FROM {}").format(login))
 
+        writer_role = "receipt_writer_" + uuid4().hex
+        writer = sql.Identifier(writer_role)
+        with business["connect"](destination) as admin:
+            admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(writer))
+            admin.execute(sql.SQL("GRANT UPDATE(amount) ON orders TO {}").format(writer))
+            admin.execute(sql.SQL("GRANT {} TO {}").format(writer, login))
+        try:
+            with psycopg.connect(Path(target_dsn).read_text()) as receipt_reader:
+                assert receipt_reader.execute(
+                    "SELECT pg_has_role(current_user,%s,'MEMBER'),"
+                    "has_column_privilege('orders','amount','UPDATE')", (writer_role,)
+                ).fetchone() == (True, False)
+            refused()
+        finally:
+            with business["connect"](destination) as admin:
+                admin.execute(sql.SQL("DROP OWNED BY {}").format(writer))
+                admin.execute(sql.SQL("DROP ROLE {}").format(writer))
+
         fenced_order = json.loads(witness.read_text())["admissions"][0]
         identity = fenced_order["customer"], fenced_order["idempotency_key"]
         mismatch_report, mismatch_output = folder / "mismatch-report.json", folder / "signed-mismatch.json"

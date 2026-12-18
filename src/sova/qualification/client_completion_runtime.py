@@ -18,7 +18,7 @@ from sova.adapters.postgres_effects import (
     read_confirmed_handoff_effects, read_handoff_activation_start, read_handoff_admission_window, read_handoff_source_fence,
     read_handoff_write_timeline,
 )
-from sova.adapters.postgres_readonly import begin_registered_read, require_select_only
+from sova.adapters.postgres_readonly import begin_registered_read, require_select_only_relations
 from sova.domain.contracts import ContractError, digest, identifier, utc
 from sova.domain.handoff_authority import HandoffState, record_from_document
 from sova.domain.json_documents import json_document
@@ -105,8 +105,7 @@ def _require_tables(conn, schema, tables, *, visible_complete=False):
     if ({row[0] for row in rows} != set(tables)
             or any(kind != "r" or can_create or (visible_complete and rls) for _, _, kind, rls, can_create in rows)):
         raise ContractError("Registered relations must be ordinary tables with complete, read-only observation")
-    for _, oid, _, _, _ in rows:
-        require_select_only(conn, oid)
+    require_select_only_relations(conn, [oid for _, oid, _, _, _ in rows])
 
 
 def _bound_plan(conn, program):

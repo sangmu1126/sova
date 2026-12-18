@@ -18,14 +18,21 @@ def begin_registered_read(connection, registration):
         or connection.info.get_parameters().get("sslmode") != "verify-full"
     ):
         raise ContractError("Certificate/hostname-verified PostgreSQL TLS required")
-    connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-    connection.execute("SET LOCAL statement_timeout='3s'")
-    connection.execute("SET LOCAL lock_timeout='1s'")
-    connection.execute("SET LOCAL TIME ZONE 'UTC'")
+    connection.execute("""SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SET LOCAL statement_timeout='3s';
+        SET LOCAL lock_timeout='1s';
+        SET LOCAL TIME ZONE 'UTC'""", prepare=False)
     identity = connection.execute(
-        "SELECT current_database(),d.oid,c.system_identifier::text,current_user,session_user FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_control_system() c WHERE d.datname=current_database()"
+        """SELECT current_database(),d.oid,c.system_identifier::text,current_user,session_user,
+            EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles
+                WHERE (rolname=current_user OR pg_catalog.pg_has_role(current_user,oid,'MEMBER'))
+                  AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
+            )
+        FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_control_system() c
+        WHERE d.datname=current_database()"""
     ).fetchone()
-    if identity != (
+    if identity is None or identity[:-1] != (
         registration.database_name,
         registration.database_oid,
         registration.system_identifier,
@@ -33,13 +40,15 @@ def begin_registered_read(connection, registration):
         registration.reader_role,
     ):
         raise ContractError("Database/cluster/reader identity drift")
-    if connection.execute(
-        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE (rolname=current_user OR pg_catalog.pg_has_role(current_user,oid,'MEMBER')) AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication))"
-    ).fetchone()[0]:
+    if identity[-1]:
         raise ContractError("Privileged database reader rejected")
 
 
 def require_select_only(connection, oid, *, sequence=False):
+    require_select_only_relations(connection, (oid,), sequence=sequence)
+
+
+def require_select_only_relations(connection, oids, *, sequence=False):
     function = "has_sequence_privilege" if sequence else "has_table_privilege"
     rights = (
         "USAGE,UPDATE"
@@ -52,9 +61,9 @@ def require_select_only(connection, oid, *, sequence=False):
     )
     query = f"""SELECT EXISTS(
         SELECT 1 FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_class c
-        WHERE c.oid=%s AND (r.rolname=current_user OR pg_catalog.pg_has_role(current_user,r.oid,'MEMBER'))
+        WHERE c.oid=ANY(%s::oid[]) AND (r.rolname=current_user OR pg_catalog.pg_has_role(current_user,r.oid,'MEMBER'))
           AND (r.oid=c.relowner OR pg_catalog.{function}(r.oid,c.oid,%s) {column_rights}))"""
-    if connection.execute(query, (oid, rights)).fetchone()[0]:
+    if connection.execute(query, (list(oids), rights)).fetchone()[0]:
         raise ContractError(
             "Dataset reader must have SELECT-only rights, including role memberships"
         )
