@@ -11,6 +11,7 @@ from postgres_business import PROBE_INSERT, TABLES
 from postgres_world import PostgresWorld
 import psycopg
 from psycopg import sql
+from psycopg.pq import TransactionStatus
 import pytest
 
 from sova.adapters.postgres_handoff_probes import PostgresHandoffProbes
@@ -101,6 +102,24 @@ def test_writer_logins_overlap_but_probes_roll_back_before_the_catalog_read(busi
     assert all(row["open_sessions"] == 0 for row in evidence["outcomes"].values())
     with business["connect"](source) as conn:
         assert conn.execute("SELECT count(*) FROM public.orders").fetchone() == (rows,)
+
+
+@pytest.mark.parametrize("caller_transaction", [False, True])
+def test_catalog_observation_preserves_the_administrative_connection_mode(business, caller_transaction):
+    @contextmanager
+    def administrative(database):
+        with business["connect"](database) as conn:
+            expected = TransactionStatus.IDLE
+            if caller_transaction:
+                conn.execute("BEGIN READ ONLY")
+                expected = TransactionStatus.INTRANS
+            assert conn.autocommit is False and conn.info.transaction_status == expected
+            yield conn
+            assert conn.autocommit is False and conn.info.transaction_status == expected
+
+    denied, evidence = probes(business, connect=administrative).write_denied("source")
+    role = evidence["outcomes"][business["app"]]
+    assert not denied and role["attempt"] == "write_accepted" and role["may_write"]
 
 
 def test_a_lost_session_after_login_cannot_confirm_write_denial(business):

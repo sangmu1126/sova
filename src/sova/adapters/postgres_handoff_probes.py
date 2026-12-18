@@ -27,6 +27,7 @@ from threading import Lock
 
 import psycopg
 from psycopg import sql
+from psycopg.pq import TransactionStatus
 
 from sova.adapters.postgres_digest import read_only_digest_snapshot, set_portable_row_format, table_digest
 from sova.adapters.postgres_row_copy import copy_public_rows
@@ -84,18 +85,27 @@ class PostgresHandoffProbes:
         """Read catalog grants and session existence for all tested writer roles."""
         tables = [table for table, _ in self.tables]
         with self.admin_connect(self._db(which)) as conn:
-            rows = conn.execute(
-                """SELECT r.rolname, r.rolcanlogin, has_database_privilege(r.oid, current_database(), 'CONNECT'),
-                    (SELECT count(*) FROM pg_stat_activity a
-                     WHERE a.usename=r.rolname AND a.datname=current_database()),
-                    ARRAY(SELECT name FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS t(name, ref, ordinal)
-                          CROSS JOIN LATERAL (SELECT to_regclass(ref)::oid AS relation) AS resolved
-                          WHERE has_table_privilege(r.oid, relation, 'INSERT,UPDATE,DELETE,TRUNCATE')
-                             OR has_any_column_privilege(r.oid, relation, 'INSERT,UPDATE')
-                          ORDER BY ordinal)
-                FROM pg_roles r WHERE r.rolname::text=ANY(%s::text[])""",
-                (tables, [sql.Identifier("public", table).as_string(conn) for table in tables], list(roles)),
-            ).fetchall()
+            # This is one read-only catalog snapshot. Preserve an existing
+            # transaction if the connection provider already opened one.
+            use_autocommit = not conn.autocommit and conn.info.transaction_status == TransactionStatus.IDLE
+            if use_autocommit:
+                conn.autocommit = True
+            try:
+                rows = conn.execute(
+                    """SELECT r.rolname, r.rolcanlogin, has_database_privilege(r.oid, current_database(), 'CONNECT'),
+                        (SELECT count(*) FROM pg_stat_activity a
+                         WHERE a.usename=r.rolname AND a.datname=current_database()),
+                        ARRAY(SELECT name FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS t(name, ref, ordinal)
+                              CROSS JOIN LATERAL (SELECT to_regclass(ref)::oid AS relation) AS resolved
+                              WHERE has_table_privilege(r.oid, relation, 'INSERT,UPDATE,DELETE,TRUNCATE')
+                                 OR has_any_column_privilege(r.oid, relation, 'INSERT,UPDATE')
+                              ORDER BY ordinal)
+                    FROM pg_roles r WHERE r.rolname::text=ANY(%s::text[])""",
+                    (tables, [sql.Identifier("public", table).as_string(conn) for table in tables], list(roles)),
+                ).fetchall()
+            finally:
+                if use_autocommit and not conn.closed and not conn.broken:
+                    conn.autocommit = False
         views = {role: {"may_write": False, "role_exists": False} for role in roles}
         for role, can_login, can_connect, sessions, writable in rows:
             session = bool(can_login and can_connect) or sessions > 0
