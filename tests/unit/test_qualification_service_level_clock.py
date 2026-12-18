@@ -1,10 +1,15 @@
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
+import httpx
 import pytest
 
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.migration_program import MigrationProgramReference
 from sova.qualification import service_level
+from sova.qualification.service_level_https import _get_and_verify
 
 
 @pytest.mark.parametrize("wall_lag,pass_expected", [(.015, True), (1.5, False), (-1.5, False)])
@@ -37,3 +42,34 @@ def test_both_clocks_must_reach_the_window_end_with_bounded_disagreement(monkeyp
     else:
         with pytest.raises(ContractError, match="clock differs"):
             service_level.measure_request_window(reference, scope, policy, requests=2, probe=lambda: True)
+
+
+@pytest.mark.parametrize("elapsed,expected", [(0.49, True), (0.5, False), (0.51, False)])
+def test_https_probe_checks_deadline_after_response_cleanup(monkeypatch, elapsed, expected):
+    body = b"expected order readback"
+    clock = 100.0
+
+    class Response:
+        status_code = 200
+        headers = httpx.Headers({"x-sova-environment": "target"})
+
+        async def aiter_raw(self, *, chunk_size):
+            yield body
+
+    class Client:
+        @asynccontextmanager
+        async def stream(self, method, url, *, headers, timeout):
+            nonlocal clock
+            yield Response()
+            clock += elapsed
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "time", lambda: clock)
+            return await _get_and_verify(
+                Client(), "https://orders.example.test/observed-order", headers={},
+                expected_environment="target", expected_digest=sha256(body).hexdigest(), timeout=0.5,
+            )
+
+    assert asyncio.run(run()) is expected

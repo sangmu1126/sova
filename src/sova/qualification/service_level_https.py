@@ -48,8 +48,10 @@ def read_probe(raw, policy, *, requests):
 
 
 async def _get_and_verify(client, url, *, headers, expected_environment, expected_digest, timeout):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout_at(deadline):
             async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
                 if (response.status_code != 200
                         or response.headers.get_list("x-sova-environment") != [expected_environment]
@@ -61,7 +63,8 @@ async def _get_and_verify(client, url, *, headers, expected_environment, expecte
                     if length > 65536:
                         return False
                     hashed.update(chunk)
-                return length > 0 and hashed.hexdigest() == expected_digest
+                matches = length > 0 and hashed.hexdigest() == expected_digest
+        return matches and loop.time() < deadline
     except (httpx.HTTPError, TimeoutError):
         return False
 
