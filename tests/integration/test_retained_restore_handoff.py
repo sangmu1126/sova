@@ -1,5 +1,6 @@
 """Exercise the actual retained restore condition of an admitted PostgreSQL handoff."""
 
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
@@ -25,7 +26,7 @@ from test_service_worker import admitted, publish_program_proofs, worker
 from sova.adapters.postgres_plans import PostgresLifecycleRepository
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.application.service_contracts import example_service_contract
-from sova.domain import retained_restore
+from sova.domain import audit_continuity, retained_restore
 from sova.domain.evidence import Gate
 from sova.qualification.__main__ import main as qualify
 from sova.service.api import create_app
@@ -72,7 +73,22 @@ def plan_restore_drill(directory):
     return archive_scope, bucket, policy
 
 
-def restore_and_publish(directory, h, reader, archive_scope, bucket, policy, capsys):
+class RehearsalAudit:
+    """Enroll after the baseline closes and before the retained backup is restored."""
+
+    def __init__(self, admit):
+        self.admit = admit
+
+    def enroll(self, scope, baseline_sha256):
+        self.plan = self.admit({"baseline_sha256": baseline_sha256, "stream_id": scope["stream_id"],
+                                "minimum_records": 2, "maximum_age_seconds": 360})
+
+    def seal_audit(self, baseline, snapshot):
+        self.baseline = baseline.read_text()
+        self.snapshot = snapshot
+
+
+def capture_rehearsal(directory, archive_scope, bucket, *, audit=None):
     tools = json.loads(os.environ["SOVA_TEST_RETAINED_HANDOFF_TOOLS"])
     pg = Path(tools["pg"])
     archive_tools = tuple(Path(tools[key]) for key in ("age", "age-keygen"))
@@ -82,13 +98,12 @@ def restore_and_publish(directory, h, reader, archive_scope, bucket, policy, cap
     process_env.update(LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
     with TemporaryDirectory(prefix="sova-enrolled-rehearsal-") as owned:
         rehearsal = run_owned(Path(owned), outputs, pg, process_env, archive_tools,
-                              archive_bucket=bucket, archive_scope=archive_scope)
+                              archive_bucket=bucket, archive_scope=archive_scope, paired_program=audit)
     assert not Path(owned).exists()
-    pinned_archive = policy["archive_profile_sha256"]
-    assert rehearsal["retained_backup"]["archive_profile_sha256"] == pinned_archive
-    capsys.readouterr()
-    signed, report_hash = signed_restore(directory, h, rehearsal, pinned_archive, capsys)
+    return rehearsal
 
+
+def publish_rehearsal_evidence(h, reader, signed, obligation, summary_field, count_field):
     tenant, app = h["tenant"], h["app"]
     issuer = Issuer()
     auth = BearerAuthenticator(issuer=ISSUER, audience=AUDIENCE, fetch_jwks=issuer.jwks)
@@ -99,15 +114,46 @@ def restore_and_publish(directory, h, reader, archive_scope, bucket, policy, cap
         assert response.status_code == 201, response.text
         assert response.json()["authorizes_execution"] is False
         readiness = api.get(base + "/migration-readiness", headers=issuer.token(tenant, "auditor"))
-        restore, = [row for area in readiness.json()["report"]["areas"] for row in area["requirements"]
-                    if row["id"] == retained_restore.OBLIGATION]
-        assert restore["result"] == "pass" and restore["proof"]["retained_restore"]["recovered_rows"] == 2
+        observed, = [row for area in readiness.json()["report"]["areas"] for row in area["requirements"]
+                     if row["id"] == obligation]
+        assert observed["result"] == "pass" and observed["proof"][summary_field][count_field] == 2
+
+
+def publish_restore(directory, h, reader, rehearsal, policy, capsys):
+    pinned_archive = policy["archive_profile_sha256"]
+    assert rehearsal["retained_backup"]["archive_profile_sha256"] == pinned_archive
+    capsys.readouterr()
+    signed, report_hash = signed_restore(directory, h, rehearsal, pinned_archive, capsys)
+    publish_rehearsal_evidence(h, reader, signed, retained_restore.OBLIGATION, "retained_restore", "recovered_rows")
     return signed, {
         "archive_profile_sha256": pinned_archive, "retained_restore_report_sha256": report_hash,
         "restored_rehearsal_rows": rehearsal["recovered_rows"],
         "excluded_rehearsal_rows": rehearsal["source_rows"] - rehearsal["recovered_rows"],
-        "rehearsal_database_removed": not Path(owned).exists(), "isolated_rehearsal_data": True,
+        "rehearsal_database_removed": True, "isolated_rehearsal_data": True,
     }
+
+
+def publish_audit(directory, h, reader, audit, capsys):
+    program, _, reference = h["program_gate"]
+    contract = h["world"]["contract"]
+    signer, key = h["audit_verifier"]
+    binding = {"program_sha256": program.fingerprint, "run": reference.run}
+    candidate = json.dumps(binding | {"version": 1, "contract_sha256": contract.fingerprint,
+                                       "target": asdict(program.target_scope), "snapshot": audit.snapshot})
+    with TemporaryDirectory(prefix="sova-rehearsal-audit-", dir=directory) as staging:
+        stage = Path(staging)
+        files = {"program": json.dumps(program.document), "contract": contract.canonical,
+                 "run-binding": json.dumps(binding), "audit-baseline": audit.baseline, "audit-candidate": candidate,
+                 "key-file": key.private_bytes_raw().hex()}
+        inputs = [argument for name, contents in files.items() for argument in
+                  ("--" + name, str(private_file(stage / (name + ".private"), contents)))]
+        output = stage / "signed-audit.json"
+        assert qualify(["sign-audit-continuity", *inputs, "--audit-candidate-sha256", sha256(candidate.encode()).hexdigest(),
+                        "--key-id", signer.key_id, "--issuer", signer.issuer_id, "--output", str(output)]) == 0
+        signed = json.loads(output.read_text())
+    assert json.loads(capsys.readouterr().out)["authorizes_execution"] is False
+    publish_rehearsal_evidence(h, reader, signed, audit_continuity.OBLIGATION, "audit_continuity", "matched_records")
+    return signed
 
 
 def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, now, tmp_path, capsys):
@@ -139,7 +185,8 @@ def test_retained_restore_is_required_by_the_actual_handoff(postgres_database, n
     auditor = h["people"][Role.AUDITOR]
     assert h["plane"].plan_detail(auditor, app, h["plan"].plan_id)["recorded_gate_checks"] == []
 
-    signed, restore_proof = restore_and_publish(tmp_path, h, reader, archive_scope, bucket, policy, capsys)
+    rehearsal = capture_rehearsal(tmp_path, archive_scope, bucket)
+    signed, restore_proof = publish_restore(tmp_path, h, reader, rehearsal, policy, capsys)
 
     tls = tmp_path / "orders-health"
     tls.mkdir(mode=0o700)

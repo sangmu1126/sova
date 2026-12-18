@@ -62,7 +62,7 @@ def pinned_prometheus(parser, runtime):
 
 def same_run_observability(output, image, slo_reports, *, require_restore=False):
     from sova.adapters.postgres_evidence_observations import observation_text
-    from sova.domain import post_change_slo, retained_restore, telemetry_window
+    from sova.domain import audit_continuity, post_change_slo, retained_restore, telemetry_window
 
     raw = (output / "same-run-observability.json").read_bytes()
     proof = json.loads(raw)
@@ -74,7 +74,8 @@ def same_run_observability(output, image, slo_reports, *, require_restore=False)
         ("stabilization_client", "migration:client-receipts", "pass"),
     )
     if require_restore:
-        expected += (("retained_restore", retained_restore.OBLIGATION, "pass"),)
+        expected += (("retained_restore", retained_restore.OBLIGATION, "pass"),
+                     ("audit_continuity", audit_continuity.OBLIGATION, "pass"))
     for name, obligation, result in expected:
         candidate = proof[name]
         record = candidate["envelope"]["evidence"]
@@ -99,23 +100,43 @@ def same_run_observability(output, image, slo_reports, *, require_restore=False)
         observed = proof["retained_restore"]["artifact"]["observation"]
         signed = proof["retained_restore"]["envelope"]["evidence"]
         restore = proof["restore_summary"]
+        audit = proof["audit_continuity"]
+        audit_record = audit["envelope"]["evidence"]
+        audit_observation = audit["artifact"]["observation"]
+        recovered_audit = proof["audit_recovery"]
         for phase in ("before_activation", "stabilized"):
-            selection = proof["gate_selections"][phase][retained_restore.OBLIGATION]
-            if (selection["artifact_sha256"] != signed["artifact_digest"]
-                    or selection["evidence_id"] != signed["evidence_id"]):
-                raise ValueError("A recorded gate did not select the retained restore observation")
+            for record in (signed, audit_record):
+                selection = proof["gate_selections"][phase][record["obligation_id"]]
+                if (selection["artifact_sha256"] != record["artifact_digest"]
+                        or selection["evidence_id"] != record["evidence_id"]):
+                    raise ValueError("A recorded gate did not select the independent recovery observation")
         if (not all(proof[field] is True for field in (
-            "missing_restore_preserved_source_writer", "restore_signature_selected_at_both_gates",
-            "old_restore_rejected_after_hold_release",
+            "missing_restore_preserved_source_writer", "missing_audit_preserved_source_writer",
+            "restore_signature_selected_at_both_gates", "old_restore_rejected_after_hold_release",
+            "old_audit_rejected_after_hold_release",
         )) or observed["report_sha256"] != restore["retained_restore_report_sha256"]
                 or observed["archive_profile_sha256"] != restore["archive_profile_sha256"]
                 or observed["recovered_rows"] != restore["restored_rehearsal_rows"] or observed["recovered_rows"] != 2
                 or observed["excluded_later_rows"] != restore["excluded_rehearsal_rows"] or observed["excluded_later_rows"] != 1
                 or restore["rehearsal_database_removed"] is not True or restore["isolated_rehearsal_data"] is not True):
             raise ValueError("Same-run retained recovery rehearsal evidence is incomplete")
+        if (audit["envelope"]["issuer_id"] == proof["retained_restore"]["envelope"]["issuer_id"]
+                or audit_observation["matched_records"] != recovered_audit["matched_records"] or audit_observation["matched_records"] != 2
+                or audit_observation["provider_coverage"] != "UNKNOWN" or recovered_audit["state"] != "verified"
+                or not all(recovered_audit[field] is True for field in (
+                    "outside_scope_and_later_rows_excluded", "inherited_source_login_refused",
+                    "foreign_client_certificate_refused", "audit_table_access_denied",
+                ))):
+            raise ValueError("Same-run restored audit continuity evidence is incomplete")
         summary["retained_restore"] = {
             **restore, "artifact_sha256": signed["artifact_digest"], "selected_at_both_gates": True,
             "old_restore_rejected_after_hold_release": True,
+        }
+        summary["audit_continuity"] = {
+            "artifact_sha256": audit_record["artifact_digest"], "baseline_sha256": audit_observation["baseline_sha256"],
+            "report_sha256": audit_observation["report_sha256"], "matched_records": audit_observation["matched_records"],
+            "provider_coverage": audit_observation["provider_coverage"], "selected_at_both_gates": True,
+            "missing_audit_preserved_source_writer": True, "old_audit_rejected_after_hold_release": True,
         }
     return summary
 
@@ -1121,6 +1142,11 @@ def main(argv=None):
                 "src/sova/adapters/s3_recovery_archive.py", "src/sova/interfaces/recovery_archive.py",
                 "src/sova/domain/retained_restore.py", "src/sova/qualification/order_app.py",
             ))
+            if program_prometheus:
+                sources.extend(repo / path for path in (
+                    "src/sova/domain/audit_continuity.py", "src/sova/interfaces/lifecycle_audit.py",
+                    "src/sova/qualification/audit_continuity.py",
+                ))
             report["retained_handoff_toolchain_sha256"] = sha256(args.retained_handoff_tools.read_bytes()).hexdigest()
     if args.suite == "telemetry-window" and identity_owner:
         sources.extend(repo / "tests" / name for name in ("qualification_gate_receipt_browser.py",

@@ -46,7 +46,7 @@ from sova.adapters.postgres_verifier_registry import PostgresVerifierRegistry
 from sova.adapters.registration.registry_codec import encode
 from sova.application.handoff_coordinator import ProtectionBlocked
 from sova.application.service_contracts import example_service_contract
-from sova.domain import post_change_slo, retained_restore, telemetry_window
+from sova.domain import audit_continuity, post_change_slo, retained_restore, telemetry_window
 from sova.domain.contracts import ContractError, ResourceScope
 from sova.domain.change_impact import PlanReevaluationRequired
 from sova.domain.evidence import EvidenceRecord, Gate, RevisionSet, VerificationObligation, VerificationResult
@@ -95,7 +95,7 @@ def protection_for(tenant, app, now):
 def admitted(postgres_database, now, business, *, witness_dir, protected=False, pause_budget_ms=None,
              program_gate=False, service_level_policy=None, telemetry_window_policy=None,
              independent_placement=False, client_workload_profile=None, client_completion_budget_ms=None,
-             strategy="offline-copy", valid_for=timedelta(minutes=4), tenant_id=None, restore_policy=None):
+             strategy="offline-copy", valid_for=timedelta(minutes=4), tenant_id=None, restore_policy=None, audit_policy=None):
     """A handoff admitted through the service, its evidence producer trusted."""
     dsn, role = postgres_database
     tenant = tenant_id or ("tenant-" + uuid4().hex)
@@ -119,6 +119,8 @@ def admitted(postgres_database, now, business, *, witness_dir, protected=False, 
         data["spec"]["availability"][telemetry_window.POLICY_FIELD] = telemetry_window_policy
     if restore_policy is not None:
         data["spec"]["operations"][retained_restore.POLICY_FIELD] = restore_policy
+    if audit_policy is not None:
+        data["spec"]["operations"][audit_continuity.POLICY_FIELD] = audit_policy
     policy = None
     if protected:
         app = ServiceContract.from_document(data).service_id
@@ -213,9 +215,15 @@ def prepare_program(service, registry, request, now, *, deadline):
     source = ResourceScope(service["tenant"], service["app"], world["source"].profile_id, "orders")
     target = replace(source, environment_id=world["target"].profile_id)
     revisions = RevisionSet(*(world[key].fingerprint for key in ("contract", "manifest", "qualification", "snapshot")))
-    program = six_area_program(source, target, revisions, issued_at=now - timedelta(seconds=1), valid_until=deadline)
+    audited = audit_continuity.POLICY_FIELD in world["contract"].document["spec"]["operations"]
+    # The audit baseline has already closed. The new program must be issued before the candidate capture.
+    issued_at = now if audited else now - timedelta(seconds=1)
+    program = six_area_program(source, target, revisions, issued_at=issued_at, valid_until=deadline)
     client_evidence = VerificationObligation("migration:client-receipts", target, Gate.POSTFLIGHT, CLIENT_COMPLETION_VERIFIER)
     requirements = program.requirements + (ProgramRequirement(MigrationArea.MIGRATION, client_evidence, "Independent client receipts"),)
+    if audited:
+        audit_evidence = VerificationObligation(audit_continuity.OBLIGATION, target, Gate.PROTECTION, audit_continuity.VERIFIER)
+        requirements += (ProgramRequirement(MigrationArea.DESTINATION, audit_evidence, "Independent audit comparison"),)
     service["program_signing_key"] = Ed25519PrivateKey.generate()
     signer = Ed25519EvidenceSigner(service["program_signing_key"], issuer_id="program-verifier", key_id="program-key")
     issuers = {item.obligation.verifier_version: signer.issuer_id for item in requirements}
@@ -246,6 +254,15 @@ def prepare_program(service, registry, request, now, *, deadline):
                                       (target,), (retained_restore.VERIFIER,), now - timedelta(seconds=2), deadline)
         registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, restore_trust, "security-requester",
                                              "security-approver", "Independent retained restore verifier", now, deadline))
+    if audited:
+        audit_key = Ed25519PrivateKey.generate()
+        audit_signer = Ed25519EvidenceSigner(audit_key, issuer_id="audit-observer", key_id="audit-key")
+        issuers[audit_continuity.VERIFIER] = audit_signer.issuer_id
+        service["audit_verifier"] = audit_signer, audit_key
+        audit_trust = VerifierTrust(audit_signer.issuer_id, audit_signer.key_id, audit_signer.public_key_hex,
+                                    (target,), (audit_continuity.VERIFIER,), issued_at, deadline)
+        registry.publish(VerifierTrustChange(service["tenant"], service["app"], 1, audit_trust, "security-requester",
+                                             "security-approver", "Independent recovered audit verifier", now, deadline))
     program = replace(program, requirements=requirements, run_digest=program_run_digest(run),
                       verifier_issuers=tuple(sorted(issuers.items())), service_contract_digest=world["contract"].fingerprint)
     trust = VerifierTrust(signer.issuer_id, signer.key_id, signer.public_key_hex, (target,),
@@ -453,10 +470,12 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
     restore_drill = None
     fixture_exclusions = set()
     if metrics_image and os.environ.get("SOVA_TEST_RETAINED_HANDOFF_TOOLS"):
-        from test_retained_restore_handoff import plan_restore_drill, restore_and_publish
+        from test_retained_restore_handoff import (
+            RehearsalAudit, capture_rehearsal, plan_restore_drill, publish_audit, publish_restore,
+        )
 
         restore_drill = plan_restore_drill(tmp_path)
-        fixture_exclusions.add(retained_restore.OBLIGATION)
+        fixture_exclusions.update((retained_restore.OBLIGATION, audit_continuity.OBLIGATION))
     if metrics_image:
         from test_telemetry_window_live import scraped_canaries, telemetry_commands
 
@@ -475,10 +494,20 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                 for side, environment in zip(revisions, profiles(), strict=True)
             },
         }
-    h = admitted(postgres_database, now, business, witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
-                 client_workload_profile=workload_profile, telemetry_window_policy=metrics_policy,
-                 tenant_id=restore_drill[0]["tenant_id"] if restore_drill else None,
-                 restore_policy=restore_drill[2] if restore_drill else None)
+    def admit_case(audit_policy=None):
+        return admitted(postgres_database, datetime.now(UTC) if audit_policy else now, business,
+                        witness_dir=tmp_path, program_gate=True, service_level_policy=policy,
+                        client_workload_profile=workload_profile, telemetry_window_policy=metrics_policy,
+                        tenant_id=restore_drill[0]["tenant_id"] if restore_drill else None,
+                        restore_policy=restore_drill[2] if restore_drill else None, audit_policy=audit_policy)
+
+    if restore_drill:
+        scope, bucket, archive_policy = restore_drill
+        audit = RehearsalAudit(admit_case)
+        rehearsal = capture_rehearsal(tmp_path, scope, bucket, audit=audit)
+        h = audit.plan
+    else:
+        h = admit_case()
     lifecycle = PostgresLifecycleRepository(h["connect"], tenant_id=h["tenant"])
     holds = PostgresSecurityHolds(h["connect"], tenant_id=h["tenant"])
     program, _, reference = h["program_gate"]
@@ -591,7 +620,15 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
         with business["connect_as"](business["names"]["src"], business["app"]) as source_db:
             assert source_db.execute(
                 "SELECT has_table_privilege(current_user,'public.orders','INSERT')").fetchone() == (True,)
-        signed_restore, restore_summary = restore_and_publish(tmp_path, h, metrics_model, *restore_drill, capsys)
+        signed_restore, restore_summary = publish_restore(tmp_path, h, metrics_model, rehearsal, archive_policy, capsys)
+        with pytest.raises(ProtectionBlocked, match="observations are incomplete"):
+            drive()
+        assert h["route"].get() == business["names"]["src"]
+        with business["connect_as"](business["names"]["src"], business["app"]) as source_db:
+            assert source_db.execute(
+                "SELECT has_table_privilege(current_user,'public.orders','INSERT')").fetchone() == (True,)
+        signed_audit = publish_audit(tmp_path, h, metrics_model, audit, capsys)
+        assert signed_audit["envelope"]["issuer_id"] != signed_restore["envelope"]["issuer_id"]
     if metrics_image:
         publish_live_window("before-fence")
     with pytest.raises(ProtectionBlocked, match="predates its required handoff step"):
@@ -878,7 +915,7 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
                 (h["tenant"], h["app"], h["unit"], h["plan"].fingerprint)).fetchall()
         (activated,), (stabilized,) = selected
         assert activated["gate"] == Gate.PREFLIGHT and stabilized["gate"] == Gate.POSTFLIGHT
-        restore_documents = (signed_restore,) if restore_drill else ()
+        restore_documents = (signed_restore, signed_audit) if restore_drill else ()
         gate_selections = {}
         for phase, recorded, documents in (
             ("before_activation", activated, (activation_window, *restore_documents)),
@@ -977,15 +1014,20 @@ def test_opted_in_worker_requires_current_and_causal_program_evidence(
         publish_live_window("after-final-hold-release")
     if restore_drill:
         current = h["plane"].migration_readiness(auditor, h["app"], profile)["report"]
-        restore, = (row for area in current["areas"] for row in area["requirements"]
-                    if row["id"] == retained_restore.OBLIGATION)
-        assert current["run_verification"]["status"] == "incomplete" and restore["result"] == "unknown"
+        recovery = {row["id"]: row["result"] for area in current["areas"] for row in area["requirements"]
+                    if row["id"] in fixture_exclusions}
+        assert current["run_verification"]["status"] == "incomplete"
+        assert recovery[retained_restore.OBLIGATION] == recovery[audit_continuity.OBLIGATION] == "unknown"
+        assert recovery[telemetry_window.OBLIGATION] == "pass"
         assert cost_review(h["unit"])["reason"] == "qualified_handoff_required"
         if parent := os.environ.get("SOVA_TEST_QUALIFICATION_ARTIFACTS"):
-            telemetry_proof.update(retained_restore=signed_restore, restore_summary=restore_summary,
+            telemetry_proof.update(retained_restore=signed_restore, audit_continuity=signed_audit,
+                                   audit_recovery=rehearsal["retained_backup"]["audit_recovery"], restore_summary=restore_summary,
                                    missing_restore_preserved_source_writer=True,
+                                   missing_audit_preserved_source_writer=True,
                                    restore_signature_selected_at_both_gates=True,
-                                   old_restore_rejected_after_hold_release=True)
+                                   old_restore_rejected_after_hold_release=True,
+                                   old_audit_rejected_after_hold_release=True)
             private_file(Path(parent) / "same-run-observability.json", json.dumps(telemetry_proof, sort_keys=True))
         return
     assert report()["status"] == "verified"
