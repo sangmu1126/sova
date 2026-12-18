@@ -124,9 +124,14 @@ def create_telemetry_ingress(producers, credential, writer, *, clock=lambda: dat
         if length > _LIMIT:
             return Response(status_code=413)
         raw = bytearray()
+        loop = asyncio.get_running_loop()
         try:
-            async with asyncio.timeout(2.5):
+            async with asyncio.timeout(2.5) as timeout:
+                deadline = timeout.when()
                 async for chunk in request.stream():
+                    # The receive task can resume before an expired timer is dispatched.
+                    if loop.time() >= deadline:
+                        raise TimeoutError
                     if len(raw) + len(chunk) > length:
                         return Response(status_code=400)
                     raw.extend(chunk)
