@@ -1,0 +1,160 @@
+{
+  "diagnostics_off": {
+    "registered_profile_sha256": "7390d385f52c799251cbb14f847b08e03874ad5b8bcc91fe5f9b45c47182b5f4",
+    "artifacts_sha256": {
+      "durable-order-independent-arrivals.json": "30d129071a9541a860c9165971172b1dfa829a32003e11172046f148b3b98a40",
+      "intake-client-evidence.json": "d3a806018a92f58fe4fc60d18d3e0dab14054157cf2ab71bd53660a649b75020",
+      "intake-program-client-report.json": "df2087b6afa5f24243f409640bb525235122880aa85fb66863cc63fe1e71ff23",
+      "intake-program-signed-receipt.json": "e39025276cc1467a3cd812a5946ac980da0b6699ea4a86cfcf8e8a72ab16d423",
+      "result.json": "c36c99178780074cd0be5d25d16400225e1a065d9cb3ef078e3e0a5d145ecabf",
+      "run.json": "8ca5661082239ecc0ad13258ffdcb0373664187707ef038158fce7127329c180"
+    },
+    "clients": 4,
+    "slots_per_client": 900,
+    "writer_slots": 2,
+    "page_bytes": 4096,
+    "functional_tests": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 21
+    },
+    "all_scheduled_slots_verified": true,
+    "off_schedule_journal_refused": true,
+    "first_attempt_accepted": 3600,
+    "orders_confirmed": 3600,
+    "late_requests": 11,
+    "worst_first_send_ms": 153.83058,
+    "pause_upper_bound_ms": 2178,
+    "submission_retries": 0,
+    "submission_refusals_by_status": {},
+    "qualification_issued": false,
+    "signed_result": "fail",
+    "signed_run_state": "incomplete",
+    "signed_timing_overage_present": true,
+    "stage_latency_ms": {
+      "initial_journal_sqlite_commit": {
+        "max_ms": 24.48,
+        "p95_ms": 0.31,
+        "samples": 3600
+      },
+      "initial_journal_runnable_wait": {
+        "max_ms": null,
+        "p95_ms": null,
+        "samples": 0
+      },
+      "writer_slot_wait": {
+        "max_ms": 2.7,
+        "p95_ms": 0.04,
+        "samples": 3600
+      },
+      "writer_slot_to_transport": {
+        "max_ms": 81.51,
+        "p95_ms": 2.98,
+        "samples": 3600
+      }
+    },
+    "worst_retained_late_request": {
+      "first_journal_before_commit_ms": 0.326128,
+      "first_journal_commit_ms": 1.870187,
+      "first_journal_queue_ms": 0.771259,
+      "first_journal_resume_ms": 0.632298,
+      "first_journal_runnable_wait_ms": null,
+      "first_journal_sqlite_commit_ms": 0.140502,
+      "first_journal_thread_cpu_ms": 0.463833,
+      "first_journal_transaction_wall_ms": 0.46663,
+      "first_journal_worker_gc_ms": null,
+      "first_upload_client_call_to_transport_ms": 32.62294199998905,
+      "first_upload_delay_ms": 153.83058,
+      "first_upload_tcp_started": false,
+      "first_upload_writer_slot_to_transport_ms": 32.61227499999109,
+      "first_upload_writer_slot_wait_ms": 0.010666999997965831,
+      "launch_delay_ms": 117.79714299999,
+      "other_writer_calls_at_first_post": 0,
+      "scheduler_wake_delay_ms": 27.402141999999685
+    },
+    "vm_disk_removed": true,
+    "database_files_removed": true,
+    "cloud_resources_created": false
+  },
+  "diagnostics_on": {
+    "registered_profile_sha256": "44e6f17aae0df2fb81186f32e0a282a37ce1296f89289dd8feb5483360f39255",
+    "artifacts_sha256": {
+      "durable-order-independent-arrivals.json": "8c9f4db31ff1984eca9af942775470696516a3b06a6b51947e8bf041534c0455",
+      "intake-client-evidence.json": "8610624a78ebc4a948896c3aa446c2a0a3e2d0b7a8f326265b4624ddfd217da6",
+      "intake-program-client-report.json": "1f0b67b980addb0c54c39de20b016284316a1e58b40e7939496e2d7d97d5bc63",
+      "intake-program-signed-receipt.json": "69810e72609d45ed5f81f3a0499dee361f9b0150c13fae59a4871d5e0a7b061d",
+      "result.json": "4f70529d242c6ad9cbeb399d120dd5b6805428c38586da78a06289551cc4d746",
+      "run.json": "01c1fae7a5eed27ebd9b621e553f8e770b311bb620d3626bbb8e7a56385d85be"
+    },
+    "clients": 4,
+    "slots_per_client": 900,
+    "writer_slots": 2,
+    "page_bytes": 4096,
+    "functional_tests": {
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "tests": 21
+    },
+    "all_scheduled_slots_verified": true,
+    "off_schedule_journal_refused": true,
+    "first_attempt_accepted": 3600,
+    "orders_confirmed": 3600,
+    "late_requests": 38,
+    "worst_first_send_ms": 914.556866,
+    "pause_upper_bound_ms": 1256,
+    "submission_retries": 0,
+    "submission_refusals_by_status": {},
+    "qualification_issued": false,
+    "signed_result": "fail",
+    "signed_run_state": "incomplete",
+    "signed_timing_overage_present": true,
+    "stage_latency_ms": {
+      "initial_journal_sqlite_commit": {
+        "max_ms": 110.29,
+        "p95_ms": 0.17,
+        "samples": 3600
+      },
+      "initial_journal_runnable_wait": {
+        "max_ms": 28.02,
+        "p95_ms": 0.0,
+        "samples": 3600
+      },
+      "writer_slot_wait": {
+        "max_ms": 613.76,
+        "p95_ms": 0.02,
+        "samples": 3600
+      },
+      "writer_slot_to_transport": {
+        "max_ms": 284.91,
+        "p95_ms": 1.51,
+        "samples": 3600
+      }
+    },
+    "worst_retained_late_request": {
+      "first_journal_before_commit_ms": 13.055184,
+      "first_journal_commit_ms": 17.61181,
+      "first_journal_queue_ms": 2.446956,
+      "first_journal_resume_ms": 1.76826,
+      "first_journal_runnable_wait_ms": 6.211042,
+      "first_journal_sqlite_commit_ms": 0.34141,
+      "first_journal_thread_cpu_ms": 1.710497,
+      "first_journal_transaction_wall_ms": 13.396594,
+      "first_journal_worker_gc_ms": 0.0,
+      "first_upload_client_call_to_transport_ms": 603.3026300000301,
+      "first_upload_delay_ms": 914.556866,
+      "first_upload_tcp_started": false,
+      "first_upload_writer_slot_to_transport_ms": 37.321541000039815,
+      "first_upload_writer_slot_wait_ms": 565.9810889999903,
+      "launch_delay_ms": 291.8110420000062,
+      "other_writer_calls_at_first_post": 2,
+      "scheduler_wake_delay_ms": 291.3041759999828
+    },
+    "vm_disk_removed": true,
+    "database_files_removed": true,
+    "cloud_resources_created": false
+  },
+  "same_source": "371ca63fc8ff848977c9e41b21d9f95da34caee7",
+  "same_workload_except_optional_journal_diagnostics": true
+}

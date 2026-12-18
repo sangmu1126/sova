@@ -1,0 +1,58 @@
+{
+  "artifact_sha256": {
+    "azure-blob-parity-acceptance.json": "1f8e6a622353c990a2f9a3c94c12fe87c3126424008321cfd972daaab756b2e4",
+    "azure-vault-parity-acceptance.json": "3374f379961a165dd16ec75f5547c58034b234150a6f55bca5a3bc33d9abf347",
+    "independent-program-client-report.json": "d730527f6c0004682a709738311c7935a063c1f5cc7305cafebd78bc5409b07b",
+    "independent-program-slo-observation.json": "25950033ba4dc464611557b8d2a2f3e5b344572528c93d68ce3e25f37ab02196",
+    "independent-program-slo-source.json": "bfed4a90fad6ef74a744720676d3e7b4f0dfa103c1494a67a9bd21bfb1fde968",
+    "independent-program-slo-target.json": "7599fd73d3c6ac7c587da4d87e25a96dc361af840dd5f889155b927ef63d1eae",
+    "model-quality-latency.json": "4adef553a780f83c26c32d5c6030dbdf2579484ded9796b2c8eb3eec7550eb7a",
+    "model-quality-pass.json": "1ad95d1dee77006fd9db4e121787fdc50f9dc8bfce6ad0c5abb7e1aae0aab679",
+    "model-quality-wrong-output.json": "36015241e1445674efed71afd74c8ddadd2b6f8cdfb525741db19fbbecdfef4b",
+    "priced-comparison-acceptance.json": "090b86538e64003779338b6b2ded66222cf2ff17d82391030179ee2ab1117463",
+    "registered-client-command.json": "473018b019972ec6e6bc3eeffb65afbf1dd07b5ba43004bf2bc7e80d4a2adc2b",
+    "registered-client-mismatch.json": "88b4e5fc23003e0ecad15f6434e797b02457503836ff5f89c97a17e58044172b",
+    "results.xml": "47cbe63a7c02451b6422bf3806c8a5f77c3d784dce0e7660d711a81f6d4dd20e",
+    "run.json": "3d65cc9faa0cddf9231f02e5e5c00e7f5737019d3749f67f4aff3bd9fcfba77b"
+  },
+  "cleanup": {
+    "cloud_resources_created": false,
+    "database_files_removed": true
+  },
+  "cost_receipt_input": "synthetic_estimates",
+  "destination_provider_observation": {
+    "blob_objects": 1,
+    "input": "controlled_provider_observation",
+    "vault_versions": 1
+  },
+  "environment": "owned local TLS PostgreSQL, authenticated program API and controlled provider and model evidence",
+  "model_quality_receipt_results": {
+    "latency": "fail",
+    "pass": "pass",
+    "wrong-output": "fail"
+  },
+  "registered_receipts": {
+    "accepted_during_write_fence": 1,
+    "changed_order_amount_blocked_run_verification": true,
+    "total": 2
+  },
+  "service_level": {
+    "after": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    },
+    "before": {
+      "errors": 0,
+      "requests": 10,
+      "within_latency": 10
+    }
+  },
+  "source_commit": "610924fe157e8749a60ee3d8f3f298b3f4237254",
+  "tests": {
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 14
+  }
+}
