@@ -80,6 +80,49 @@
       "trial_receipt_observed": true
     }
   },
+  "local_admin_pool_regression": {
+    "interval_ms": 250,
+    "profile_sha256": "41d309a4825cf799a734879cea2d5800b119bf214360d9672f0dd787450784f4",
+    "requests_per_run": 360,
+    "trials": {
+      "deployed_admin_reuse": {
+        "confirmation_result": "pass",
+        "confirmed": 360,
+        "database_files_removed": true,
+        "first_uploads_within_interval": 360,
+        "handoff_admin_connections": {
+          "leased": 70,
+          "opened": 4
+        },
+        "run_sha256": "10ed35dd9b80673d16a0c67ecc682783716a145f14b1d65ee797d917952d9a1e",
+        "signed_receipt_sha256": "d46beff284ba6e779ad42029bf1e6f171e08a79658d74857fdcb34a878071373",
+        "source_commit": "f1069905cbdc524b5ccc216e01ced5359be08bac",
+        "test_counts": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 21
+        },
+        "write_admission_pause_upper_bound_ms": 1462
+      },
+      "prior_harness": {
+        "confirmation_result": "pass",
+        "confirmed": 360,
+        "database_files_removed": true,
+        "first_uploads_within_interval": 360,
+        "run_sha256": "770f411955a5a01e20ba39ae6eb32894e5c8be0961c8c96c329d7e01f3f80965",
+        "signed_receipt_sha256": "4ac716ea2446f0690a46f7bd76f6bfba02e8c7adc5440cf73503deee13e61ae9",
+        "source_commit": "c0bae35245241a5533d623e91d9d1be80e3ccc26",
+        "test_counts": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 21
+        },
+        "write_admission_pause_upper_bound_ms": 2450
+      }
+    }
+  },
   "observed_guard": {
     "activation_possible": false,
     "authority_remained_source": true,
