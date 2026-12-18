@@ -89,6 +89,38 @@ def test_digest_uses_registered_public_table_without_shadowing_or_inheritance(da
         assert table_digest(conn, 'records', server_limit_bytes=server_limit_bytes) == expected
 
 
+def test_relation_over_disk_budget_skips_the_server_row_scan(database):
+    from sova.adapters.postgres_digest import _server_digest
+
+    with database() as conn:
+        conn.execute("CREATE TABLE disk_budget_orders (id int)")
+        conn.execute("INSERT INTO disk_budget_orders SELECT n FROM generate_series(1, 1000) AS n")
+        size, = conn.execute("SELECT pg_total_relation_size('disk_budget_orders')").fetchone()
+        assert size > 1
+
+        class Explain:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def execute(self, statement, parameters):
+                return conn.execute(sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) ") + statement, parameters)
+
+        for budget, expected_loops in ((1, 0), (size + 100_000, 1)):
+            plan, = _server_digest(Explain(), sql.Identifier("public", "disk_budget_orders"), budget).fetchone()
+            queue = [plan[0]["Plan"]]
+            scans = []
+            while queue:
+                node = queue.pop()
+                if node.get("Relation Name") == "disk_budget_orders":
+                    scans.append(node["Actual Loops"])
+                queue.extend(node.get("Plans", []))
+            assert scans == [expected_loops]
+
+        expected = client_side(conn, "disk_budget_orders")
+        assert table_digest(conn, "disk_budget_orders", server_limit_bytes=1) == expected
+        assert table_digest(conn, "disk_budget_orders") == expected
+
+
 def test_compressed_table_streams_when_the_framed_rows_exceed_the_server_budget(database):
     limit = 131072
     copy_cursors = []
