@@ -31,6 +31,320 @@
       "tests": 21
     }
   },
+  "batched_probes_cloud_repeat": {
+    "atomic_worker_proofs_followup": {
+      "aborted_batch_leaves_no_partial_observations": true,
+      "cloud_qualification": false,
+      "individual_signature_and_scope": true,
+      "source_commit": "6579dbc13b66f8194be07b2758de4d4acb982bb5",
+      "tests": {
+        "core": {
+          "observed_case": "test_a_lost_session_after_login_cannot_confirm_write_denial",
+          "run_sha256": "de16f6247ddf48b50eeafe30a2e8e950ee83955d50463b4eec1ded89f17b0d16",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 11,
+            "tests": 347
+          }
+        },
+        "cutover-budget": {
+          "observed_case": "test_a_worker_takes_an_admitted_handoff_to_completion",
+          "run_sha256": "9276eef4c1af5100f0a7789baf28e12a29465056ff25fb349ab3888e6198acfe",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 6
+          }
+        },
+        "plan-evidence": {
+          "observed_case": "test_workspace_worker_evidence_commits_signed_snapshot_or_rolls_back",
+          "run_sha256": "d43962dc0a7264bba15ab80ba8f0b7c87c519ff923709d513719b0f0ae45ddcf",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 4
+          }
+        },
+        "unit": {
+          "junit_sha256": "5e46421581a436be80eafa66bac79d29ecbd5f3818ef669f160a6841eabda621",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 2,
+            "tests": 2634
+          }
+        }
+      }
+    },
+    "attempt": {
+      "cloud_resources_created": true,
+      "control_process_stopped": true,
+      "findings": {
+        "source": {
+          "access_role": "temporary_requested",
+          "provider": "aws",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        },
+        "target": {
+          "provider": "gcp",
+          "readback_passed": true,
+          "ready_to_attempt": true
+        }
+      },
+      "local_db_files_removed": true,
+      "provider_direction": {
+        "source": "aws",
+        "target": "gcp"
+      },
+      "qualification_issued": false,
+      "ready_to_attempt": true,
+      "run_sha256": "4a6a2a75287b1cfa675753e49b527222ae4d765c5bb42fe6b8d2cdd2e770de9d",
+      "supervisor_failure_type": null,
+      "tests": {
+        "errors": 0,
+        "failures": 1,
+        "skipped": 0,
+        "tests": 21
+      }
+    },
+    "authority_witness": {
+      "activation_possible": false,
+      "hash_chain_verified": true,
+      "owner_remained_source": true,
+      "sha256": "dd8c30a23040e949ede3d642c513c0f5625e8c310abaade4f37910d2bf45a4aa",
+      "source_fence_verified": true,
+      "state": "SAFE_HOLD"
+    },
+    "cleanup": {
+      "aws": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "8e869b530b12bbd9a92a69aa8cb2f6bc5cb11dfe23056ccaf83bf50b50e2f05b",
+        "remaining_owned_resources": {
+          "endpoint": 0,
+          "gateway": 0,
+          "instance": 0,
+          "security_group": 0,
+          "subnet": 0,
+          "volume": 0,
+          "vpc": 0
+        },
+        "runner_reported_cleanup": true,
+        "service_linked_role_absent": true,
+        "temporary_role_created": true,
+        "trial_lifetime_seconds": 844,
+        "trial_receipt_observed": true
+      },
+      "gcp": {
+        "local_private_key_absent": true,
+        "provisioning_started": true,
+        "ready_receipt": true,
+        "receipt_sha256": "505fefeb7807f810b2064fa4a1719fddccd0ddbcfc28f9a783f70602167335d3",
+        "remaining_owned_resources": {
+          "disks": 0,
+          "firewall-rules": 0,
+          "instances": 0,
+          "networks": 0,
+          "networks subnets": 0
+        },
+        "runner_reported_cleanup": true,
+        "trial_lifetime_seconds": 316,
+        "trial_receipt_observed": true
+      }
+    },
+    "control_path": {
+      "authorizes_execution": false,
+      "boundaries": "pause_effect_claim_start_through_activation_budget_evaluation_end",
+      "by_group_ms": {
+        "adapter": 4576.507,
+        "authority": 58.167,
+        "authorization": 107.318,
+        "effect_journal": 57.212,
+        "worker_evidence": 1909.191
+      },
+      "clock": "worker_monotonic",
+      "duration_ms": 6713.494,
+      "independent_gate_ms": {
+        "capture_fenced_witness": null,
+        "publish_preflight_evidence": null,
+        "wait_for_fenced_order": null
+      },
+      "independent_gate_reached": false,
+      "phase_by_step_ms": {
+        "apply_final_changes": {
+          "adapter": 2990.981,
+          "authority": 10.788,
+          "authorization": 29.174,
+          "effect_journal": 16.03
+        },
+        "fence_source_writes": {
+          "adapter": 487.216,
+          "authority": 14.495,
+          "authorization": 20.693,
+          "effect_journal": 15.267,
+          "worker_evidence": 1098.554
+        },
+        "pause_admission": {
+          "adapter": 449.233,
+          "authority": 8.118,
+          "authorization": 34.489,
+          "effect_journal": 9.51
+        },
+        "record_activation_intent": {
+          "authority": 5.898
+        },
+        "verify_final_state": {
+          "adapter": 649.077,
+          "authority": 18.867,
+          "authorization": 22.962,
+          "effect_journal": 16.405,
+          "worker_evidence": 810.637
+        }
+      },
+      "post_final_confirmation_to_budget_end_ms": 835.504,
+      "raw_record_sha256": "301c1e6b9414255b124e51b334dac1de22e7d77ebab1bcd26d3efe7b264d823c",
+      "unmeasured_ms": 5.099,
+      "verified_disjoint_spans": true
+    },
+    "held": {
+      "action": "cutover_budget_expired_before_activation",
+      "activation_possible": false,
+      "authorizes_execution": false,
+      "clock": "control_database",
+      "confirmed_write_steps": [
+        "pause_admission",
+        "fence_source_writes",
+        "apply_final_changes",
+        "verify_final_state"
+      ],
+      "diagnostic_sha256": "301c1e6b9414255b124e51b334dac1de22e7d77ebab1bcd26d3efe7b264d823c",
+      "handoff_admin_connections_opened": 4,
+      "pause_to_confirmation_ms": {
+        "apply_final_changes": 5173,
+        "fence_source_writes": 1022,
+        "pause_admission": 488,
+        "verify_final_state": 5873
+      },
+      "pause_to_hold_ms": 6709,
+      "reason": "CONTRACT_BREACH",
+      "source_fence_verified": true,
+      "stage": "before_activation",
+      "state": "SAFE_HOLD"
+    },
+    "local_tls_regression": {
+      "run_sha256": "0badc2dda8f3d205e4d8c46169fd59a75da7ad6e9b05d85cc4deaec88a468682",
+      "test_counts": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 6
+      }
+    },
+    "local_write_denial_followup": {
+      "after": {
+        "administrator_checkouts": 1,
+        "administrator_sync_messages": 3,
+        "median_ms": 15.864,
+        "writer_attempts": 2
+      },
+      "before": {
+        "administrator_checkouts": 3,
+        "administrator_sync_messages": 9,
+        "median_ms": 28.344,
+        "writer_attempts": 2
+      },
+      "cloud_qualification": false,
+      "observation_sha256": "04966b0f77243e831afe10fee8d4a2218a4930a0733f81a154e44c41ab223c14",
+      "observations_per_version": 5,
+      "source_commit": "2ec7981a1e5126bcc37cded82503c6bdb32ef2cb",
+      "source_session_loss_rejected": true,
+      "tests": {
+        "core": {
+          "run_sha256": "b3d0dbd042342e97de7e740cc02487e2b6e90d5aea5c455b233602337377d48b",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 11,
+            "tests": 347
+          }
+        },
+        "cutover-budget": {
+          "run_sha256": "0dc6e969c0f298f7a37e4c7350d453311510267b2c231b47fb35fedc119e1722",
+          "test_counts": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 6
+          }
+        }
+      },
+      "wire_metric": "libpq front-end Query plus Sync for administrative reads, including commit",
+      "wire_report_sha256": "369a7284bb3f91d19050ff22880a62e46078d685c9addbd87f1027ccce83bcd4"
+    },
+    "measured_replication": {
+      "authorizes_execution": false,
+      "clock": "worker_monotonic",
+      "complete": true,
+      "phases_ms": [
+        {
+          "elapsed_ms": 191.688,
+          "phase": "source_fence"
+        },
+        {
+          "elapsed_ms": 283.732,
+          "phase": "replication_registration"
+        },
+        {
+          "elapsed_ms": 75.401,
+          "phase": "wal_acknowledgement"
+        },
+        {
+          "elapsed_ms": 480.601,
+          "phase": "sequence_copy"
+        },
+        {
+          "elapsed_ms": 638.86,
+          "phase": "parity_before_release"
+        },
+        {
+          "elapsed_ms": 564.017,
+          "phase": "replication_release"
+        },
+        {
+          "elapsed_ms": 725.607,
+          "phase": "post_release_checkpoint"
+        },
+        {
+          "elapsed_ms": 648.811,
+          "phase": "independent_final_state"
+        }
+      ]
+    },
+    "registered_contract": {
+      "arrival_interval_ms": 62.5,
+      "max_write_admission_pause_ms": 5000,
+      "scheduled_requests": 3600,
+      "sha256": "ec70d065377928d0ebdd68e8a14c7062d445c47c606c1ea66bb17d059fb578f8"
+    },
+    "sample_comparison": {
+      "causal_latency_improvement_claimed": false,
+      "final_state_worker_evidence_ms": {
+        "observed": 810.637,
+        "previous": 2378.989
+      },
+      "pause_effect_claim_to_activation_budget_ms": {
+        "observed": 6713.494,
+        "previous": 8278.229
+      },
+      "samples_per_version": 1
+    },
+    "source_commit": "b1bfd92625a16088d84720fa5151abea78d86dfa"
+  },
   "budget_diagnostics_regression": {
     "database_files_removed": true,
     "run_sha256": "4d1673b3c4d41fb2eae776d2bc8e113e0f68d102c76869542efce30c02e192ca",
