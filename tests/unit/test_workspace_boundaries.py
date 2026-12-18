@@ -161,6 +161,42 @@ def test_body_is_bounded_before_inner_app(headers, chunks, status):
     assert seen == ([b"12345"] if status == 200 else [])
 
 
+@pytest.mark.parametrize("delivery_delay, status", [(0.1, 200), (1.1, 408)])
+def test_body_delivery_is_bounded_even_when_ready_before_the_timeout_callback(monkeypatch, delivery_delay, status):
+    delivered = []
+    sent = []
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        elapsed = 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
+
+        async def receive():
+            body = loop.create_future()
+
+            def deliver():
+                nonlocal elapsed
+                elapsed += delivery_delay
+                body.set_result({"type": "http.request", "body": b"data"})
+
+            loop.call_soon(deliver)
+            return await body
+
+        async def inner(scope, receive, send):
+            delivered.append((await receive())["body"])
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        async def send(event):
+            sent.append(event)
+
+        await RequestBodyBoundary(inner, seconds=1)({"type": "http", "headers": []}, receive, send)
+
+    asyncio.run(exercise())
+    assert sent[0]["status"] == status
+    assert delivered == ([b"data"] if status == 200 else [])
+
+
 def bundle(tmp_path):
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets/app.js").write_text("export {}")

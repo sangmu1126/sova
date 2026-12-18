@@ -25,12 +25,17 @@ class RequestBodyBoundary:
                 {"error": "request too large or invalid"}, status_code=413
             )(scope, receive, send)
         data = bytearray()
+        loop = asyncio.get_running_loop()
         try:
-            async with asyncio.timeout(self.seconds):
+            async with asyncio.timeout(self.seconds) as timeout:
+                deadline = timeout.when()
                 while True:
                     event = await receive()
                     if event["type"] == "http.disconnect":
                         return
+                    # A newly ready body can wake this task before the expired timer runs.
+                    if deadline is not None and loop.time() >= deadline:
+                        raise TimeoutError
                     chunk = event.get("body", b"")
                     if len(data) + len(chunk) > self.limit:
                         return await JSONResponse(
