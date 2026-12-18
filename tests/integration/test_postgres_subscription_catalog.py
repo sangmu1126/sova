@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+from threading import Barrier
 from time import perf_counter_ns
 
 import psycopg
@@ -152,6 +153,35 @@ def test_registered_subscription_uses_tls_and_a_separate_source_role(postgres_da
                 "SELECT rolsuper, rolreplication, has_table_privilege(rolname, 'orders', 'INSERT') "
                 "FROM pg_roles WHERE rolname=%s", (reader,),
             ).fetchone() == (False, True, False)
+        # A bad publisher registration must leave the valid subscriber and slot
+        # in place, even when the two catalog checks finish concurrently.
+        original_source_read = adapter._read_source_replication_state
+        original_target_read = adapter._read_subscription
+        checks_started = Barrier(2, timeout=5)
+
+        def read_source(conn):
+            checks_started.wait()
+            return original_source_read(conn)
+
+        def read_target(conn):
+            subscription = original_target_read(conn)
+            checks_started.wait()
+            return subscription
+
+        with world["connect"](source) as conn:
+            conn.execute(sql.SQL("ALTER PUBLICATION {} SET (publish = 'insert')").format(publication))
+        try:
+            with monkeypatch.context() as concurrent_checks:
+                concurrent_checks.setattr(adapter, "_read_source_replication_state", read_source)
+                concurrent_checks.setattr(adapter, "_read_subscription", read_target)
+                with pytest.raises(ContractError, match="publication differs from the registered PostgreSQL tables"):
+                    adapter.release_replication()
+            assert adapter._subscription()["enabled"] is True
+            assert adapter._slot() is not None
+        finally:
+            with world["connect"](source) as conn:
+                conn.execute(sql.SQL("ALTER PUBLICATION {} SET (publish = 'insert, update, delete, truncate')")
+                             .format(publication))
         with world["connect"](target) as conn:
             (stored,) = conn.execute(
                 "SELECT subconninfo FROM pg_subscription WHERE subname=%s", (adapter.name,),

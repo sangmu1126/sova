@@ -403,9 +403,14 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
         """Remove this handoff's subscription, slot and publication (idempotent)."""
         name = sql.Identifier(self.name)
         with self._autocommit("source") as source:
-            self._read_source_replication_state(source)
             with self._autocommit("target") as target:
-                if self._read_subscription(target) is not None:
+                # Observe both registrations before either database is changed.
+                # Keep the connections checked out through the validated teardown.
+                with ThreadPoolExecutor(max_workers=1) as readers:
+                    target_registration = readers.submit(self._read_subscription, target)
+                    self._read_source_replication_state(source)
+                    subscription = target_registration.result()
+                if subscription is not None:
                     # Commit disable and detach together, before the separate DROP.
                     # The target must never drop the publisher's slot implicitly.
                     target.execute(sql.SQL(
