@@ -40,7 +40,7 @@ import time
 from psycopg import Pipeline, sql
 
 from sova.adapters.evidence_bounds import bounded
-from sova.adapters.postgres_digest import set_portable_row_format, table_digests
+from sova.adapters.postgres_digest import read_only_digest_snapshot, set_portable_row_format, table_digests
 from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.adapters.row_digest import client_digest
 from sova.adapters.postgres_sequences import read_sequence_state
@@ -188,11 +188,7 @@ class PostgresOfflineCopyAdapter:
 
     def _digests(self, which):
         with self.connect(self._db(which)) as conn:
-            return self._table_digests(conn)
-
-    def _table_digests(self, conn, *, within_transaction=False):
-        # Compare on the servers: only row counts and hashes travel.
-        return table_digests(conn, (table for table, _ in self.tables), within_transaction=within_transaction)
+            return table_digests(conn, (table for table, _ in self.tables))
 
     def _unsupported_table_topology(self, conn):
         return self._unsupported_table_topology_rows(conn).fetchone()[0]
@@ -261,14 +257,14 @@ class PostgresOfflineCopyAdapter:
     def _sequence_states(conn, definitions):
         return {name: list(read_sequence_state(conn, "public", name)) for name, *_ in definitions}
 
-    def _read_content_and_sequences(self, conn):
+    def _read_content_and_sequences(self, conn, read_digests):
         definitions = self._sequence_definitions(conn)
-        return self._table_digests(conn, within_transaction=True), self._sequence_states(conn, definitions), definitions
+        digests = read_digests(table for table, _ in self.tables)
+        return digests, self._sequence_states(conn, definitions), definitions
 
     def _content_and_sequences(self, which):
-        with self.connect(self._db(which)) as conn:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            return self._read_content_and_sequences(conn)
+        with self.connect(self._db(which)) as conn, read_only_digest_snapshot(conn) as read_digests:
+            return self._read_content_and_sequences(conn, read_digests)
 
     def _final_contents(self):
         """Read both fenced peers with independent, read-only connections."""

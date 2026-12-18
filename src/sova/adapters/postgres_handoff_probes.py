@@ -25,7 +25,7 @@ import hashlib
 import psycopg
 from psycopg import sql
 
-from sova.adapters.postgres_digest import set_portable_row_format, table_digest, table_digests
+from sova.adapters.postgres_digest import read_only_digest_snapshot, set_portable_row_format, table_digest
 from sova.adapters.postgres_row_copy import copy_public_rows
 from sova.domain.contracts import ContractError, canonical_json
 
@@ -172,9 +172,8 @@ class PostgresHandoffProbes:
             raise ContractError("Registered tables required")
 
         def digests(database):
-            with self.admin_connect(database) as conn:
-                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                return table_digests(conn, tables, within_transaction=True)
+            with self.admin_connect(database) as conn, read_only_digest_snapshot(conn) as read_digests:
+                return read_digests(tables)
 
         with ThreadPoolExecutor(max_workers=2) as observers:
             source = observers.submit(digests, self.source_db)

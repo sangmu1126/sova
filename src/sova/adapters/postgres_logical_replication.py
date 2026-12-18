@@ -42,6 +42,7 @@ import time
 from psycopg import Pipeline, sql
 from psycopg.conninfo import conninfo_to_dict
 
+from sova.adapters.postgres_digest import read_only_digest_snapshot
 from sova.adapters.postgres_offline_copy import PostgresOfflineCopyAdapter
 from sova.domain.contracts import ContractError
 
@@ -434,9 +435,8 @@ class PostgresLogicalReplicationAdapter(PostgresOfflineCopyAdapter):
             "same_sequence_definitions": same_definitions}
 
     def _read_checkpoint_peer(self, which):
-        with self.connect(self._db(which)) as conn:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            contents = self._read_content_and_sequences(conn)
+        with self.connect(self._db(which)) as conn, read_only_digest_snapshot(conn) as read_digests:
+            contents = self._read_content_and_sequences(conn, read_digests)
             # Collect catalog evidence in the same peer transaction as the parity read.
             # An unavailable peer or a scope mismatch still prevents confirmation.
             if which == "source":

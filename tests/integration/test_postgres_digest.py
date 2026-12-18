@@ -11,8 +11,9 @@ import psycopg
 from psycopg import Pipeline, sql
 import pytest
 
-from sova.adapters.postgres_digest import table_digest, table_digests
+from sova.adapters.postgres_digest import read_only_digest_snapshot, table_digest, table_digests
 from sova.adapters.row_digest import client_digest
+from sova.domain.contracts import ContractError
 
 pytestmark = pytest.mark.postgres
 
@@ -87,6 +88,35 @@ def test_digest_uses_registered_public_table_without_shadowing_or_inheritance(da
         conn.execute('INSERT INTO shadow.records VALUES (777)')
         conn.execute('SET LOCAL search_path=shadow,public')
         assert table_digest(conn, 'records', server_limit_bytes=server_limit_bytes) == expected
+
+
+def test_snapshot_pins_format_and_reads_one_repeatable_read_only_version(database):
+    with database() as conn, database() as writer:
+        conn.execute("CREATE TABLE orders_snapshot (n int, at timestamptz)")
+        conn.execute("INSERT INTO orders_snapshot VALUES (1, '2026-12-01 09:00+09')")
+        conn.execute("SET TimeZone TO 'Asia/Seoul'")
+        conn.commit()
+        expected = table_digest(conn, "orders_snapshot")
+
+        with read_only_digest_snapshot(conn) as read:
+            assert conn.execute("SHOW transaction_isolation").fetchone() == ("repeatable read",)
+            assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
+            assert conn.execute("SHOW TimeZone").fetchone() == ("UTC",)
+            assert read(("orders_snapshot",)) == {"orders_snapshot": expected}
+            writer.execute("INSERT INTO orders_snapshot VALUES (2, '2026-12-02 09:00+09')")
+            writer.commit()
+            assert read(("orders_snapshot",)) == {"orders_snapshot": expected}
+
+        assert conn.execute("SHOW TimeZone").fetchone() == ("Asia/Seoul",)
+        assert conn.execute("SHOW transaction_read_only").fetchone() == ("off",)
+        with pytest.raises(ContractError, match="fresh PostgreSQL digest transaction"), read_only_digest_snapshot(conn):
+            pytest.fail("A digest must not reuse a caller's already active transaction")
+        conn.rollback()
+
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction), read_only_digest_snapshot(conn):
+            conn.execute("INSERT INTO orders_snapshot VALUES (3, now())")
+        with read_only_digest_snapshot(conn) as read:
+            assert read(("orders_snapshot",))["orders_snapshot"]["rows"] == 2
 
 
 def test_relation_over_disk_budget_skips_the_server_row_scan(database):

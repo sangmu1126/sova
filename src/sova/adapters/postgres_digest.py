@@ -16,9 +16,10 @@ style, float digits, bytea output). Two servers with different defaults would
 show equal data differently, so both ways pin them for the transaction.
 """
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 from psycopg import Pipeline, sql
+from psycopg.pq import TransactionStatus
 
 from sova.adapters.row_digest import client_digest as client_digest, ordered_digest
 from sova.domain.contracts import ContractError
@@ -83,28 +84,50 @@ def table_digest(conn, table, *, server_limit_bytes=SERVER_LIMIT_BYTES):
         return _read_digest(conn, name, min(server_limit_bytes, SERVER_LIMIT_BYTES))
 
 
-def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES, within_transaction=False):
-    """Read table digests, optionally inside the caller's snapshot.
-
-    The caller owns rollback and transaction-local settings when reusing a snapshot.
-    """
+def _relations(tables):
     tables = tuple(tables)
     names = {table: _relation(table) for table in tables}
     if len(names) != len(tables):
         raise ContractError("Distinct PostgreSQL table names required")
+    return names
+
+
+def _read_table_digests(conn, names, server_limit_bytes):
+    tables = tuple(names)
     server_limit_bytes = min(server_limit_bytes, SERVER_LIMIT_BYTES)
+    if len(names) <= 1 or not Pipeline.is_supported():
+        return {table: _read_digest(conn, name, server_limit_bytes) for table, name in names.items()}
     digests = {}
+    for first in range(0, len(tables), _PIPELINE_BATCH):
+        batch = tables[first:first + _PIPELINE_BATCH]
+        with conn.pipeline():
+            pending = {table: _server_digest(conn, names[table], server_limit_bytes) for table in batch}
+        for table in batch:
+            digest, = pending[table].fetchone()
+            digests[table] = digest if digest is not None else _stream_digest(conn, names[table])
+    return digests
+
+
+def table_digests(conn, tables, *, server_limit_bytes=SERVER_LIMIT_BYTES, within_transaction=False):
+    """Read table digests, optionally inside the caller's transaction."""
+    names = _relations(tables)
     if not names:
-        return digests
+        return {}
     with nullcontext() if within_transaction else conn.transaction():
         set_portable_row_format(conn)
-        if len(names) == 1 or not Pipeline.is_supported():
-            return {table: _read_digest(conn, name, server_limit_bytes) for table, name in names.items()}
-        for first in range(0, len(tables), _PIPELINE_BATCH):
-            batch = tables[first:first + _PIPELINE_BATCH]
-            with conn.pipeline():
-                pending = {table: _server_digest(conn, names[table], server_limit_bytes) for table in batch}
-            for table in batch:
-                digest, = pending[table].fetchone()
-                digests[table] = digest if digest is not None else _stream_digest(conn, names[table])
-    return digests
+        return _read_table_digests(conn, names, server_limit_bytes)
+
+
+@contextmanager
+def read_only_digest_snapshot(conn):
+    """Bind canonical digest reads to a fresh read-only repeatable snapshot."""
+    if conn.info.transaction_status != TransactionStatus.IDLE:
+        raise ContractError("A fresh PostgreSQL digest transaction is required")
+    with conn.transaction():
+        setup = ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", *_SETTINGS)
+        conn.execute("; ".join(setup), prepare=False)
+
+        def read(tables):
+            return _read_table_digests(conn, _relations(tables), SERVER_LIMIT_BYTES)
+
+        yield read
